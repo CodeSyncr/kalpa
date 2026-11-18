@@ -1,0 +1,423 @@
+// Command kalpa is Kalpa OS's build tool.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/build"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/recipe"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/repo"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/sandbox"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/sign"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/source"
+)
+
+const usage = `kalpa — the Kalpa OS build tool
+
+Usage:
+  kalpa check [target...]           validate recipes and the dependency graph
+  kalpa graph [target...]           print the dependency graph (Graphviz DOT)
+  kalpa build [flags] target...     build recipes into signed .kpk packages
+  kalpa repo index [--arch A]       write a signed index.json for built packages
+  kalpa verify file.kpk...          check a package's signature and show it
+  kalpa keygen [--out keys/name]    create a signing key pair
+
+A target is a recipe name or @group (any folder under recipes/).
+With no target, check and graph use every recipe.
+
+Environment:
+  KALPA_ROOT   repo root (default: found by walking up from the current directory)
+  KALPA_KEY    signing key (default: keys/kalpa-dev.key)
+  KALPA_CACHE  source cache (default: .cache/sources)
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "kalpa:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(stdout, usage)
+		return nil
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "check":
+		return cmdCheck(rest, stdout, stderr)
+	case "graph":
+		return cmdGraph(rest, stdout, stderr)
+	case "build":
+		return cmdBuild(rest, stdout, stderr)
+	case "repo":
+		if len(rest) == 0 || rest[0] != "index" {
+			return errors.New("usage: kalpa repo index [--arch A]")
+		}
+		return cmdRepoIndex(rest[1:], stdout)
+	case "verify":
+		return cmdVerify(rest, stdout)
+	case "keygen":
+		return cmdKeygen(rest, stdout)
+	default:
+		return fmt.Errorf("unknown command %q (run kalpa --help)", cmd)
+	}
+}
+
+// parse lets flags appear before or after positional arguments.
+func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func repoRoot() (string, error) {
+	if r := os.Getenv("KALPA_ROOT"); r != "" {
+		return filepath.Abs(r)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if fi, err := os.Stat(filepath.Join(dir, "recipes")); err == nil && fi.IsDir() {
+			if _, err := os.Stat(filepath.Join(dir, "CLAUDE.md")); err == nil {
+				return dir, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("not inside the Kalpa repo (no recipes/ + CLAUDE.md found); set KALPA_ROOT")
+		}
+		dir = parent
+	}
+}
+
+func loadSet() (string, *recipe.Set, error) {
+	root, err := repoRoot()
+	if err != nil {
+		return "", nil, err
+	}
+	set, err := recipe.LoadAll(filepath.Join(root, "recipes"))
+	return root, set, err
+}
+
+func hostArch() string {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x86_64"
+	case "arm64":
+		return "aarch64"
+	}
+	return runtime.GOARCH
+}
+
+func selectOrAll(set *recipe.Set, targets []string) ([]*recipe.Recipe, error) {
+	if len(targets) == 0 {
+		return set.Select(set.Names())
+	}
+	return set.Select(targets)
+}
+
+func cmdCheck(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	targets, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	_, set, err := loadSet()
+	if err != nil {
+		return err
+	}
+	rs, err := selectOrAll(set, targets)
+	if err != nil {
+		return err
+	}
+	rs = set.Closure(rs, recipe.BuildDep, recipe.RuntimeDep)
+	warnings, err := set.Check(rs)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	ext := map[string]bool{}
+	for _, e := range set.Edges(rs) {
+		if e.External {
+			ext[e.To] = true
+		}
+	}
+	fmt.Fprintf(stdout, "%d recipes OK, build graph has no cycles\n", len(rs))
+	if len(ext) > 0 {
+		names := make([]string, 0, len(ext))
+		for n := range ext {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		fmt.Fprintf(stdout, "%d dependencies have no recipe yet (host tools for now): %s\n", len(names), strings.Join(names, ", "))
+	}
+	return nil
+}
+
+func cmdGraph(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("graph", flag.ContinueOnError)
+	format := fs.String("format", "dot", "dot | order")
+	targets, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	_, set, err := loadSet()
+	if err != nil {
+		return err
+	}
+	rs, err := selectOrAll(set, targets)
+	if err != nil {
+		return err
+	}
+	all := set.Closure(rs, recipe.BuildDep, recipe.RuntimeDep)
+	warnings, err := set.Check(all)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	switch *format {
+	case "dot":
+		title := "kalpa"
+		if len(targets) > 0 {
+			title = strings.Join(targets, " ")
+		}
+		return set.Dot(stdout, rs, title)
+	case "order":
+		order, err := set.Order(set.Closure(rs, recipe.BuildDep), recipe.BuildDep)
+		if err != nil {
+			return err
+		}
+		for i, r := range order {
+			fmt.Fprintf(stdout, "%3d  %s %s-%d\n", i+1, r.Name, r.Version, r.Release)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown --format %q", *format)
+	}
+}
+
+func keyPath(root string) string {
+	if k := os.Getenv("KALPA_KEY"); k != "" {
+		return k
+	}
+	return filepath.Join(root, "keys", "kalpa-dev.key")
+}
+
+func loadSigner(root string) (*sign.Signer, error) {
+	s, err := sign.LoadSigner(keyPath(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no signing key at %s: run `kalpa keygen` first", keyPath(root))
+	}
+	return s, err
+}
+
+func cmdBuild(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	arch := fs.String("arch", hostArch(), "target arch: x86_64 | aarch64")
+	jobs := fs.Int("jobs", runtime.NumCPU(), "parallel jobs per build")
+	hostTools := fs.Bool("host-tools", false, "stage 0: build with the host's /usr instead of a sysroot from our packages")
+	keep := fs.Bool("keep-work", false, "keep the work directory after a build")
+	noDeps := fs.Bool("no-deps", false, "build only the named recipes, not their in-repo build dependencies")
+	force := fs.Bool("force", false, "rebuild even when an up-to-date package exists")
+	targets, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return errors.New("usage: kalpa build [flags] target...")
+	}
+	root, set, err := loadSet()
+	if err != nil {
+		return err
+	}
+	rs, err := set.Select(targets)
+	if err != nil {
+		return err
+	}
+	if !*noDeps {
+		rs = set.Closure(rs, recipe.BuildDep)
+	}
+	order, err := set.Order(rs, recipe.BuildDep)
+	if err != nil {
+		return err
+	}
+	signer, err := loadSigner(root)
+	if err != nil {
+		return err
+	}
+	sb, err := sandbox.New()
+	if err != nil {
+		return err
+	}
+	cacheDir := os.Getenv("KALPA_CACHE")
+	if cacheDir == "" {
+		cacheDir = filepath.Join(root, ".cache", "sources")
+	}
+	opts := build.Options{
+		Arch:      *arch,
+		PkgDir:    filepath.Join(root, "out", "packages", *arch),
+		WorkDir:   filepath.Join(root, "out", "work", *arch),
+		Cache:     &source.Cache{Dir: cacheDir, Log: stderr},
+		Signer:    signer,
+		Sandbox:   sb,
+		Jobs:      *jobs,
+		HostTools: *hostTools,
+		KeepWork:  *keep,
+		Log:       stderr,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	for _, r := range order {
+		if !*force {
+			if p, ok := upToDate(opts.PkgDir, r, *arch); ok {
+				fmt.Fprintf(stdout, "up to date  %s\n", filepath.Base(p))
+				continue
+			}
+		}
+		files, err := build.Recipe(ctx, set, r, opts)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			sum, err := repo.FileSHA256(f)
+			if err != nil {
+				return err
+			}
+			pkg, err := repo.Open(f)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "built  %s  kpk %s  payload %s\n", filepath.Base(f), sum, pkg.Meta.PayloadSHA256)
+		}
+	}
+	return nil
+}
+
+// upToDate reports whether r's main package exists and was built from the
+// same recipe and source.
+func upToDate(dir string, r *recipe.Recipe, arch string) (string, bool) {
+	m := repo.Meta{Name: r.Name, Version: r.Version, Release: r.Release, Arch: arch}
+	p := filepath.Join(dir, m.FileName())
+	pkg, err := repo.Open(p)
+	if err != nil {
+		return "", false
+	}
+	h, err := r.Hash()
+	if err != nil || h != pkg.Meta.RecipeSHA256 || pkg.Meta.SourceSHA256 != r.Source.SHA256 || pkg.Meta.SourceDateEpoch != build.Epoch(r) {
+		return "", false
+	}
+	return p, true
+}
+
+func cmdRepoIndex(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("repo index", flag.ContinueOnError)
+	arch := fs.String("arch", hostArch(), "arch directory to index")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	signer, err := loadSigner(root)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(root, "out", "packages", *arch)
+	idx, err := repo.BuildIndex(dir, *arch, signer.Public(), signer)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "indexed %d packages in %s (signed by %s)\n", len(idx.Packages), dir, signer.KeyID())
+	return nil
+}
+
+func cmdVerify(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	pub := fs.String("key", "", "public key (default: the .pub next to the signing key)")
+	files, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return errors.New("usage: kalpa verify file.kpk...")
+	}
+	if *pub == "" {
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		*pub = strings.TrimSuffix(keyPath(root), ".key") + ".pub"
+	}
+	v, err := sign.LoadVerifier(*pub)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		pkg, err := repo.Open(f)
+		if err != nil {
+			return err
+		}
+		if err := pkg.Verify(v); err != nil {
+			return err
+		}
+		m := pkg.Meta
+		fmt.Fprintf(stdout, "OK  %s  %s %s-%d %s  %d files, %d bytes installed, key %s\n",
+			filepath.Base(f), m.Name, m.Version, m.Release, m.Arch, m.Files, m.InstalledSize, pkg.Sig.KeyID)
+	}
+	return nil
+}
+
+func cmdKeygen(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	out := fs.String("out", "", "key path without extension (default keys/kalpa-dev)")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	if *out == "" {
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		*out = strings.TrimSuffix(keyPath(root), ".key")
+	}
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return err
+	}
+	id, err := sign.Generate(*out)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "wrote %s.key (private, keep it out of git) and %s.pub, key id %s\n", *out, *out, id)
+	return nil
+}

@@ -1,0 +1,310 @@
+// Package recipe reads and validates recipe.toml files (CLAUDE.md §6.1).
+package recipe
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Arches Kalpa builds for.
+var Arches = []string{"x86_64", "aarch64"}
+
+// Systems are the build-system drivers a recipe may name.
+var Systems = []string{"meson", "cmake", "autotools", "cargo", "go", "make", "custom"}
+
+// Recipe is one component's recipe.toml.
+type Recipe struct {
+	Name        string   `toml:"name"`
+	Version     string   `toml:"version"`
+	Release     int      `toml:"release"`
+	License     []string `toml:"license"`
+	Description string   `toml:"description"`
+	Arch        []string `toml:"arch"`
+
+	Source Source              `toml:"source"`
+	Deps   Deps                `toml:"deps"`
+	Build  Build               `toml:"build"`
+	Split  map[string][]string `toml:"split"`
+
+	// Filled by Load, not by the file.
+	Dir    string   `toml:"-"` // directory holding recipe.toml
+	Groups []string `toml:"-"` // folders between recipes/ and Dir
+}
+
+type Source struct {
+	URL     string   `toml:"url"`
+	SHA256  string   `toml:"sha256"`
+	Patches []string `toml:"patches"`
+}
+
+type Deps struct {
+	Build   []string `toml:"build"`
+	Runtime []string `toml:"runtime"`
+}
+
+type Build struct {
+	System        string   `toml:"system"`
+	ConfigureArgs []string `toml:"configure_args"`
+	Script        string   `toml:"script"`
+}
+
+var (
+	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]*$`)
+	versionRe = regexp.MustCompile(`^[A-Za-z0-9._+~]+$`)
+	sha256Re  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Error lists every problem found in one recipe file.
+type Error struct {
+	File     string
+	Problems []string
+}
+
+func (e *Error) Error() string {
+	return e.File + ":\n  - " + strings.Join(e.Problems, "\n  - ")
+}
+
+// Load reads dir/recipe.toml, validates it and returns it.
+// root is the recipes/ directory and is used to derive the recipe's groups;
+// pass "" when the recipe isn't inside a recipes tree.
+func Load(root, dir string) (*Recipe, error) {
+	file := filepath.Join(dir, "recipe.toml")
+	var r Recipe
+	md, err := toml.DecodeFile(file, &r)
+	if err != nil {
+		return nil, &Error{File: file, Problems: []string{err.Error()}}
+	}
+	r.Dir = dir
+	if root != "" {
+		if rel, err := filepath.Rel(root, dir); err == nil && !strings.HasPrefix(rel, "..") {
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			r.Groups = parts[:len(parts)-1]
+		}
+	}
+	var problems []string
+	for _, k := range md.Undecoded() {
+		problems = append(problems, fmt.Sprintf("unknown key %q", k.String()))
+	}
+	problems = append(problems, r.validate()...)
+	if len(problems) > 0 {
+		return nil, &Error{File: file, Problems: problems}
+	}
+	return &r, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Recipe) validate() []string {
+	var p []string
+	add := func(format string, a ...any) { p = append(p, fmt.Sprintf(format, a...)) }
+
+	switch {
+	case r.Name == "":
+		add("name is required")
+	case !nameRe.MatchString(r.Name):
+		add("name %q must match %s", r.Name, nameRe)
+	case r.Dir != "" && filepath.Base(r.Dir) != r.Name:
+		add("name %q must match its directory %q", r.Name, filepath.Base(r.Dir))
+	}
+	switch {
+	case r.Version == "":
+		add("version is required")
+	case !versionRe.MatchString(r.Version):
+		add("version %q may only use letters, digits and . _ + ~ (no '-')", r.Version)
+	}
+	if r.Release < 1 {
+		add("release must be 1 or more")
+	}
+	if len(r.License) == 0 {
+		add("license needs at least one entry")
+	}
+	if strings.TrimSpace(r.Description) == "" {
+		add("description is required")
+	} else if len(r.Description) > 140 {
+		add("description is %d characters; keep it to 140", len(r.Description))
+	}
+	if len(r.Arch) == 0 {
+		add("arch needs at least one of %v", Arches)
+	}
+	for _, a := range r.Arch {
+		if !contains(Arches, a) {
+			add("arch %q is not one of %v", a, Arches)
+		}
+	}
+
+	// source
+	switch u := r.Source.URL; {
+	case u == "":
+		add("source.url is required")
+	case !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "file://"):
+		add("source.url must be https:// (or file:// for local sources)")
+	}
+	if !sha256Re.MatchString(r.Source.SHA256) {
+		add("source.sha256 must be 64 lowercase hex characters (got %q)", r.Source.SHA256)
+	}
+	for _, patch := range r.Source.Patches {
+		if patch != filepath.Base(patch) || !strings.HasSuffix(patch, ".patch") {
+			add("patch %q must be a bare file name ending in .patch", patch)
+			continue
+		}
+		if r.Dir != "" {
+			if _, err := os.Stat(filepath.Join(r.Dir, "patches", patch)); err != nil {
+				add("patch %q not found in patches/", patch)
+			}
+		}
+	}
+
+	// deps
+	for _, d := range append(append([]string{}, r.Deps.Build...), r.Deps.Runtime...) {
+		if !nameRe.MatchString(d) {
+			add("dependency %q is not a valid package name", d)
+		}
+	}
+	if dup := duplicates(r.Deps.Build); dup != "" {
+		add("deps.build lists %q twice", dup)
+	}
+	if dup := duplicates(r.Deps.Runtime); dup != "" {
+		add("deps.runtime lists %q twice", dup)
+	}
+
+	// build
+	switch {
+	case r.Build.System == "":
+		add("build.system is required, one of %v", Systems)
+	case !contains(Systems, r.Build.System):
+		add("build.system %q is not one of %v", r.Build.System, Systems)
+	case r.Build.System == "custom" && r.Build.Script == "":
+		add(`build.script is required when build.system = "custom"`)
+	case r.Build.System != "custom" && r.Build.Script != "":
+		add(`build.script is only allowed when build.system = "custom"`)
+	}
+	if s := r.Build.Script; s != "" {
+		if s != filepath.Base(s) {
+			add("build.script %q must be a file next to recipe.toml", s)
+		} else if r.Dir != "" {
+			if _, err := os.Stat(filepath.Join(r.Dir, s)); err != nil {
+				add("build.script %q not found", s)
+			}
+		}
+	}
+
+	// split
+	for _, name := range r.SplitNames() {
+		globs := r.Split[name]
+		if !nameRe.MatchString(name) {
+			add("split package %q is not a valid package name", name)
+		}
+		if name == r.Name {
+			add("split package %q has the recipe's own name", name)
+		}
+		if len(globs) == 0 {
+			add("split package %q has no file patterns", name)
+		}
+		for _, g := range globs {
+			if strings.HasPrefix(g, "/") || strings.Contains(g, "..") {
+				add("split pattern %q must be relative to the install root, without ..", g)
+			} else if _, err := path.Match(g, ""); err != nil {
+				add("split pattern %q: %v", g, err)
+			}
+		}
+	}
+	return p
+}
+
+func duplicates(list []string) string {
+	seen := map[string]bool{}
+	for _, s := range list {
+		if seen[s] {
+			return s
+		}
+		seen[s] = true
+	}
+	return ""
+}
+
+// SplitNames returns the split package names in sorted order.
+func (r *Recipe) SplitNames() []string {
+	names := make([]string, 0, len(r.Split))
+	for n := range r.Split {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Provides lists every package name this recipe produces: itself, then its splits.
+func (r *Recipe) Provides() []string {
+	return append([]string{r.Name}, r.SplitNames()...)
+}
+
+// Supports reports whether the recipe builds for arch.
+func (r *Recipe) Supports(arch string) bool { return contains(r.Arch, arch) }
+
+// Expand replaces ${name}, ${version} and ${release} in s.
+func (r *Recipe) Expand(s string) string {
+	return strings.NewReplacer(
+		"${name}", r.Name,
+		"${version}", r.Version,
+		"${release}", fmt.Sprint(r.Release),
+	).Replace(s)
+}
+
+// SourceURL is source.url with variables expanded.
+func (r *Recipe) SourceURL() string { return r.Expand(r.Source.URL) }
+
+// Args is build.configure_args with variables expanded.
+func (r *Recipe) Args() []string {
+	out := make([]string, len(r.Build.ConfigureArgs))
+	for i, a := range r.Build.ConfigureArgs {
+		out[i] = r.Expand(a)
+	}
+	return out
+}
+
+// Hash is a sha256 over recipe.toml, its patches and its build script, so a
+// package records exactly which recipe produced it.
+func (r *Recipe) Hash() (string, error) {
+	h := sha256.New()
+	files := []string{"recipe.toml"}
+	for _, p := range r.Source.Patches {
+		files = append(files, filepath.Join("patches", p))
+	}
+	if r.Build.Script != "" {
+		files = append(files, r.Build.Script)
+	}
+	for _, f := range files {
+		fh, err := os.Open(filepath.Join(r.Dir, f))
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s\x00", filepath.ToSlash(f))
+		_, err = io.Copy(h, fh)
+		fh.Close()
+		if err != nil {
+			return "", err
+		}
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ErrNotFound is returned when a recipe or group name matches nothing.
+var ErrNotFound = errors.New("not found")
