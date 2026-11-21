@@ -15,7 +15,7 @@ boot partition was inspected, but it has not run on hardware and QEMU can't emul
 |---|---|
 | PC image boots in QEMU (OVMF) to a TTY login, with networking up | **Pass**: systemd-boot → UKI → systemd initrd → EROFS `/usr` + btrfs root made by systemd-repart on first boot; `running`, no failed units, Ethernet routable, ping + DNS |
 | PC image boots on a PC-like virtual machine | **Pass**: from a 16 GB USB stick (xHCI, usb-storage) beside an empty 64 GB NVMe disk, Intel e1000e network, VGA screen; login shown on the screen; NVMe disk untouched (0 bytes written) |
-| PC image boots on the real test PC | **Open**: needs the test PC (see below) |
+| PC image boots on the real test PC | **Skipped** at the user's request (2026-11-21): no x86_64 PC at hand; the virtual PC above stands in. The only machine here is an Apple M1 Mac, which can't run an x86_64 image natively |
 | RPi 5 boots from SD/NVMe, Ethernet + Wi-Fi, our kernel | **Deferred** by the user |
 | Boot timing (`systemd-analyze`) for both | PC (QEMU, emulated): 3.2 s kernel + 7.5 s initrd + 15.0 s userspace = 25.6 s; virtual PC from USB: 3.3 + 7.5 + 16.9 = 27.8 s. Real PC and Pi: open |
 
@@ -121,7 +121,7 @@ sda     usb    14.9G
 nvme0n1 nvme     64G
 ```
 
-## The real PC (open)
+## The real PC (skipped; steps for when one is available)
 
 Needs: an x86_64 PC with UEFI (most from 2012 on), a USB stick of 8 GB or more, a screen, a keyboard and Ethernet.
 

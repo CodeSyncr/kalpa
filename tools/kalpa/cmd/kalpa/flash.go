@@ -323,3 +323,27 @@ func checkDeviceLinux(dev string) (string, string, int64, error) {
 	model, _ := os.ReadFile(sys + "/device/model")
 	return dev, fmt.Sprintf("%s, %.1f GB", strings.TrimSpace(string(model)), float64(sectors*512)/1e9), sectors * 512, nil
 }
+
+// exportTo streams a composed image (path relative to the output folder) to dst.
+func exportTo(root, rel, dst string) error {
+	r, size, wait, err := openComposed(root, rel)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	f, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if werr := wait(); err == nil {
+		err = werr
+	}
+	if err == nil && n != size {
+		err = fmt.Errorf("copied %d of %d bytes", n, size)
+	}
+	return err
+}
