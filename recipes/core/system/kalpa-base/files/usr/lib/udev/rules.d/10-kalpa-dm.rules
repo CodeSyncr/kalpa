@@ -2,7 +2,9 @@
 # ready only once DM_NAME is set (99-systemd.rules), which lvm2's udev rules
 # normally do. We build device-mapper without udev support (that would be a
 # build cycle: systemd -> cryptsetup -> lvm2 -> libudev), so set it here from
-# sysfs once the device is resumed, i.e. its table is loaded and live.
+# sysfs once the device is resumed, i.e. its table is loaded and live, and
+# probe it with blkid (systemd's storage rules skip dm-*, and systemd also
+# waits for a file system type on CRYPT-* devices such as verity).
 SUBSYSTEM!="block", GOTO="kalpa_dm_end"
 KERNEL!="dm-[0-9]*", GOTO="kalpa_dm_end"
 ACTION!="add|change", GOTO="kalpa_dm_end"
@@ -11,4 +13,6 @@ ACTION=="add", ATTR{size}=="0", GOTO="kalpa_dm_end"
 ENV{DM_NAME}=="", ATTR{dm/name}=="?*", ENV{DM_NAME}="$attr{dm/name}"
 ENV{DM_UUID}=="", ATTR{dm/uuid}=="?*", ENV{DM_UUID}="$attr{dm/uuid}"
 ENV{DM_NAME}=="?*", SYMLINK+="mapper/$env{DM_NAME}"
+ENV{DM_NAME}=="?*", IMPORT{builtin}="blkid"
+ENV{DM_NAME}=="?*", ENV{ID_FS_UUID_ENC}=="?*", SYMLINK+="disk/by-uuid/$env{ID_FS_UUID_ENC}"
 LABEL="kalpa_dm_end"

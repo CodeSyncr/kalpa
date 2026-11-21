@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgmp-dev libmpfr-dev libmpc-dev \
       autoconf automake libtool pkgconf meson ninja-build cmake \
       qemu-user graphviz \
-      qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 \
+      qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 python3-virt-firmware \
       dosfstools mtools erofs-utils kmod openssl \
       libssl-dev libelf-dev \
     && rm -rf /var/lib/apt/lists/* \

@@ -194,3 +194,33 @@ func TestUKI(t *testing.T) {
 		t.Error("accepted a duplicate section")
 	}
 }
+
+func TestSecureBootSign(t *testing.T) {
+	dir := t.TempDir()
+	if err := GenerateSecureBootKeys(dir, "Kalpa test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateSecureBootKeys(dir, "Kalpa test"); err == nil {
+		t.Error("keys replaced")
+	}
+	s, err := LoadPESigner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uki, err := BuildUKI(fakeStub(400), []UKISection{{Name: ".linux", Data: bytes.Repeat([]byte{7}, 100000)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Sign(uki)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Verify(a); err != nil {
+		t.Errorf("verify: %v", err)
+	}
+	bad := append([]byte{}, a...)
+	bad[len(uki)/2] ^= 1
+	if err := s.Verify(bad); err == nil {
+		t.Error("tampered binary verified")
+	}
+}
