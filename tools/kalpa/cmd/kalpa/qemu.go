@@ -404,6 +404,9 @@ func enrollKeys(root, in, out string) error {
 // firmware (with Kalpa's keys enrolled when secure).
 func firmwareArgs(root string, im *image.Image, work, mem string, secure, native bool) ([]string, error) {
 	var qargs []string
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return nil, err
+	}
 	switch im.Arch {
 	case "x86_64":
 		vars := filepath.Join(work, "OVMF_VARS.fd")
