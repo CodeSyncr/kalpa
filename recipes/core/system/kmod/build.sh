@@ -1,6 +1,6 @@
-cd "$BUILD"
-"$SRC/configure" --prefix=/usr --libdir=/usr/lib --bindir=/usr/bin --sysconfdir=/etc \
-  --with-openssl --with-xz --with-zstd --with-zlib --disable-manpages --disable-static
-make -j"$KALPA_JOBS"
-make DESTDIR="$DESTDIR" install
+# kmod 34 builds with meson (the shipped configure script is stale).
+meson setup "$BUILD" "$SRC" --prefix=/usr --libdir=lib --bindir=bin --sbindir=bin --sysconfdir=/etc \
+  --buildtype=release -Dmanpages=false -Dzstd=enabled -Dxz=enabled -Dzlib=enabled -Dopenssl=enabled -Dtools=true
+meson compile -C "$BUILD" -j "$KALPA_JOBS"
+meson install -C "$BUILD" --no-rebuild --destdir "$DESTDIR"
 for t in depmod insmod modinfo modprobe rmmod lsmod; do ln -sf kmod "$DESTDIR/usr/bin/$t"; done

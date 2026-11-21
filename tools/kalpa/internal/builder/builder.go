@@ -46,8 +46,9 @@ func Env(r *recipe.Recipe, arch string, epoch int64, jobs int) []string {
 	return []string{
 		"PATH=" + ToolsDir + "/bin:/usr/bin:/usr/sbin:/bin:/sbin",
 		"HOME=" + HomeDir,
-		"LANG=C.UTF-8",
-		"LC_ALL=C.UTF-8",
+		// The POSIX locale: always present, and the same everywhere.
+		"LANG=C",
+		"LC_ALL=C",
 		"TZ=UTC",
 		"SOURCE_DATE_EPOCH=" + strconv.FormatInt(epoch, 10),
 		"KALPA_NAME=" + r.Name,
