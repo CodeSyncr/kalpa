@@ -1,0 +1,17 @@
+name        = "glibc-locales"
+version     = "2.44"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Compiled C.UTF-8 and en_US.UTF-8 locales"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

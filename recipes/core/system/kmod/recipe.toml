@@ -10,7 +10,7 @@ url    = "https://www.kernel.org/pub/linux/utils/kernel/kmod/kmod-${version}.tar
 sha256 = "12e7884484151fbd432b6a520170ea185c159f4393c7a2c2a886ab820313149a"
 
 [deps]
-build   = ["openssl"]
+build   = ["openssl", "python", "meson", "ninja"]
 runtime = ["glibc", "zlib", "xz", "zstd", "openssl"]
 
 [build]
