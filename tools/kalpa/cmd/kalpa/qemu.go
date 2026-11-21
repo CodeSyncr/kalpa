@@ -80,6 +80,9 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		"-drive", "file="+disk+",format=raw,if=virtio",
 		"-nic", "user,model=virtio-net-pci",
 		"-device", "virtio-rng-pci",
+		// First-boot answers as systemd credentials, so nothing waits on
+		// the (headless) screen; on real hardware the questions show there.
+		"-smbios", "type=11,value=io.systemd.credential:firstboot.timezone=UTC",
 		"-nographic", "-serial", "mon:stdio", "-no-reboot")
 	if !*test {
 		cmd := exec.Command(qargs[0], qargs[1:]...)
