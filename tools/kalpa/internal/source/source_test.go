@@ -11,10 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
 )
+
+var archiveTime = time.Date(2025, 7, 1, 12, 0, 0, 0, time.UTC)
 
 type entry struct {
 	name, body, link string
@@ -26,7 +29,7 @@ func mkTar(t *testing.T, entries []entry) []byte {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, e := range entries {
-		h := &tar.Header{Name: e.name, Mode: 0o644, Typeflag: e.typ, Linkname: e.link}
+		h := &tar.Header{Name: e.name, Mode: 0o644, Typeflag: e.typ, Linkname: e.link, ModTime: archiveTime}
 		if e.typ == 0 {
 			h.Typeflag = tar.TypeReg
 		}
@@ -145,5 +148,22 @@ func TestExtractRejectsEscapes(t *testing.T) {
 				t.Fatalf("want ErrUnsafe, got %v", err)
 			}
 		})
+	}
+}
+
+func TestExtractKeepsModTimes(t *testing.T) {
+	p, _ := save(t, mkTar(t, project))
+	dst := t.TempDir()
+	if err := Extract(p, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"Makefile", "src/main.c"} { // src/ has no entry of its own
+		fi, err := os.Stat(filepath.Join(dst, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.ModTime().Equal(archiveTime) {
+			t.Errorf("%s: mtime %v, want %v from the archive", f, fi.ModTime(), archiveTime)
+		}
 	}
 }
