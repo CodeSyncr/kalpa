@@ -2,9 +2,9 @@
 
 - Date: 2026-11-21
 - Build host: Docker Desktop on an Apple M1 (ADR-0002); x86_64 packages built natively under Rosetta binfmt
-- Commit: de11bb8
-- Image: `kalpa compose pc --root-password …` → `kalpa-pc.raw`, sha256 `5598b04394207adbbc3b8c94bd31fa482d6df81f5adf5429c3a65984a1415845`, 47 packages, kernel 7.3.5-kalpa (compose is reproducible: two runs give the same hash)
-- Test: `kalpa qemu pc --test --password …` (q35 + OVMF, 4 vCPUs, 2 GiB, fully emulated x86_64 on arm64)
+- Commit: see `git log docs/gates/phase1.md`
+- Image: `kalpa compose pc --root-password …` → `kalpa-pc.raw`, sha256 `0c6664b40a94b2d6b91e44880012ec386472d413bf5b551b309a213d711eb286`, 47 packages, kernel 7.3.5-kalpa (compose is reproducible: two runs give the same hash)
+- Tests: `kalpa qemu pc --test` (q35 + OVMF, virtio disk and network, serial console) and `kalpa qemu pc --hardware --test` (the virtual PC below); 4 vCPUs, 2 GiB, fully emulated x86_64 on arm64
 
 The Raspberry Pi 5 is set aside for now, at the user's request: the image composes (`kalpa compose rpi5`) and its
 boot partition was inspected, but it has not run on hardware and QEMU can't emulate a Pi 5.
@@ -14,9 +14,10 @@ boot partition was inspected, but it has not run on hardware and QEMU can't emul
 | Check | Result |
 |---|---|
 | PC image boots in QEMU (OVMF) to a TTY login, with networking up | **Pass**: systemd-boot → UKI → systemd initrd → EROFS `/usr` + btrfs root made by systemd-repart on first boot; `running`, no failed units, Ethernet routable, ping + DNS |
+| PC image boots on a PC-like virtual machine | **Pass**: from a 16 GB USB stick (xHCI, usb-storage) beside an empty 64 GB NVMe disk, Intel e1000e network, VGA screen; login shown on the screen; NVMe disk untouched (0 bytes written) |
 | PC image boots on the real test PC | **Open**: needs the test PC (see below) |
 | RPi 5 boots from SD/NVMe, Ethernet + Wi-Fi, our kernel | **Deferred** by the user |
-| Boot timing (`systemd-analyze`) for both | PC (QEMU, emulated): 3.2 s kernel + 7.5 s initrd + 15.0 s userspace = 25.6 s. Real PC and Pi: open |
+| Boot timing (`systemd-analyze`) for both | PC (QEMU, emulated): 3.2 s kernel + 7.5 s initrd + 15.0 s userspace = 25.6 s; virtual PC from USB: 3.3 + 7.5 + 16.9 = 27.8 s. Real PC and Pi: open |
 
 ## What the image is
 
@@ -100,6 +101,24 @@ graphical.target reached after 15.020s in userspace.
 [   24.853493] kalpa dbus-daemon[354]: Failed to drop supplementary groups: Operation not permitted
 ### all checks ran
 
+```
+
+## Virtual PC (`--hardware`)
+
+Built to match the real test: firmware boots the USB stick, the kernel finds it over USB (xHCI + usb-storage, built
+in), systemd-repart grows the root partition on the stick (10.4 GB of the 16 GB), the e1000e module loads for the
+network card, and the screen shows the login. This run found that the screen stayed on the firmware's last frame:
+the kernel lacked `efidrm`, the driver for the framebuffer UEFI leaves behind; added in `kernel/pc.config`.
+
+![The virtual PC's screen after boot](phase1-pc-screen.png)
+
+```
+NAME    TRAN    SIZE FSTYPE PARTLABEL   MOUNTPOINTS
+sda     usb    14.9G
+├─sda1          512M vfat   ESP         /boot
+├─sda2            4G erofs  kalpa-usr-a /usr
+└─sda3         10.4G btrfs  kalpa-var   /
+nvme0n1 nvme     64G
 ```
 
 ## The real PC (open)
