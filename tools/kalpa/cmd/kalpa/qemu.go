@@ -26,12 +26,19 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	password := fs.String("password", "", "root password the image was composed with")
 	mem := fs.String("m", "2048", "memory in MiB")
 	hw := fs.Bool("hardware", false, "PC only: boot from a 16 GB USB stick next to an empty NVMe disk, Intel e1000e network, a screen (screenshot saved)")
+	vnc := fs.Bool("vnc", false, "PC only: the --hardware machine with its screen on vnc://localhost:5900 (password kalpa), to use yourself")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
+	if *vnc {
+		if *test {
+			return errors.New("--vnc is for using the machine yourself; drop --test")
+		}
+		*hw = true
+	}
 	if len(pos) != 1 {
-		return errors.New("usage: kalpa qemu [--test --password PW] pc|aarch64")
+		return errors.New("usage: kalpa qemu [--test --password PW] [--hardware | --vnc] pc|aarch64")
 	}
 	root, err := repoRoot()
 	if err != nil {
@@ -115,9 +122,16 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			"-device", "nvme,serial=KALPATEST0001,drive=internal",
 			"-device", "usb-kbd,bus=xhci.0",
 			"-nic", "user,model=e1000e",
-			"-vga", "std", "-display", "none",
+			"-vga", "std",
 			"-monitor", "unix:"+monitor+",server=on,wait=off")
-		qargs = append(qargs, creds...)
+		if *vnc {
+			// No first-boot answers: you get the questions on the screen,
+			// as on a real PC.
+			qargs = append(qargs, "-vnc", "0.0.0.0:0,password=on")
+		} else {
+			qargs = append(qargs, "-display", "none")
+			qargs = append(qargs, creds...)
+		}
 	} else {
 		qargs = append(qargs,
 			"-drive", "file="+disk+",format=raw,if=virtio",
@@ -133,8 +147,20 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	if !*test {
 		cmd := exec.Command(qargs[0], qargs[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		if *vnc {
+			// QEMU takes a VNC password only through its monitor.
+			time.Sleep(2 * time.Second)
+			if err := monitorCmd(monitor, "change vnc password kalpa"); err != nil {
+				cmd.Process.Kill()
+				return fmt.Errorf("setting the VNC password: %w", err)
+			}
+			fmt.Fprintln(stderr, "Screen: open vnc://localhost:5900 (password: kalpa). The machine stops when you power it off.")
+		}
 		fmt.Fprintln(stderr, "QEMU: Ctrl-A X quits")
-		return cmd.Run()
+		return cmd.Wait()
 	}
 	if *password == "" {
 		return errors.New("--test needs --password (the --root-password the image was composed with)")
