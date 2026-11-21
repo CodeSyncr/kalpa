@@ -1,0 +1,18 @@
+name        = "zlib"
+version     = "1.4"
+release     = 1
+license     = ["Zlib"]
+description = "Deflate compression library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/madler/zlib/releases/download/v${version}/zlib-${version}.tar.xz"
+sha256 = "4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

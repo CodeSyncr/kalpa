@@ -317,6 +317,16 @@ func (p *Package) Verify(v *sign.Verifier) error {
 	return nil
 }
 
+// Headers lists the payload's tar headers (paths, types, link targets).
+func (p *Package) Headers() ([]*tar.Header, error) {
+	var out []*tar.Header
+	err := p.walk(func(h *tar.Header, _ io.Reader) error {
+		out = append(out, h)
+		return nil
+	})
+	return out, err
+}
+
 // Entries lists the payload's paths.
 func (p *Package) Entries() ([]string, error) {
 	var out []string

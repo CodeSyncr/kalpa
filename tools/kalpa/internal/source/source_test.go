@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,5 +166,12 @@ func TestExtractKeepsModTimes(t *testing.T) {
 		if !fi.ModTime().Equal(archiveTime) {
 			t.Errorf("%s: mtime %v, want %v from the archive", f, fi.ModTime(), archiveTime)
 		}
+	}
+}
+
+func TestPlainFileIsNotAnArchive(t *testing.T) {
+	p, _ := save(t, []byte("-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n"+strings.Repeat("x", 600)))
+	if err := Extract(p, t.TempDir()); !errors.Is(err, ErrNotArchive) {
+		t.Fatalf("got %v", err)
 	}
 }

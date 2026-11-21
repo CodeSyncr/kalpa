@@ -1,0 +1,18 @@
+name        = "diffutils"
+version     = "3.12"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU diff, cmp and friends"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/diffutils/diffutils-${version}.tar.xz"
+sha256 = "7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

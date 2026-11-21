@@ -1,0 +1,18 @@
+name        = "gawk"
+version     = "5.4.2"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU awk"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/gawk/gawk-${version}.tar.xz"
+sha256 = "b95e4909533b5f988c6b5e5539b3b3ddf76e7d7df02ca2e5b5b7d6f62db78e6a"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

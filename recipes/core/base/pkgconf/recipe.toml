@@ -1,0 +1,19 @@
+name        = "pkgconf"
+version     = "3.0.11"
+release     = 1
+license     = ["ISC"]
+description = "Package compiler and linker metadata; also pkg-config"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://distfiles.ariadne.space/pkgconf/pkgconf-${version}.tar.xz"
+sha256 = "d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"
+configure_args = ["--disable-static"]

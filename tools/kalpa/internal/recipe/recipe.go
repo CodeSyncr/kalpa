@@ -152,14 +152,28 @@ func (r *Recipe) validate() []string {
 	}
 
 	// source
-	switch u := r.Source.URL; {
-	case u == "":
-		add("source.url is required")
-	case !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "file://"):
-		add("source.url must be https:// (or file:// for local sources)")
-	}
-	if !sha256Re.MatchString(r.Source.SHA256) {
-		add("source.sha256 must be 64 lowercase hex characters (got %q)", r.Source.SHA256)
+	if dir, ok := r.LocalSource(); ok {
+		// Files kept in the recipe folder: already covered by the recipe hash.
+		if dir == "" || dir != filepath.Base(dir) {
+			add("source.url local:<folder> must name a folder next to recipe.toml")
+		} else if r.Dir != "" {
+			if fi, err := os.Stat(filepath.Join(r.Dir, dir)); err != nil || !fi.IsDir() {
+				add("local source folder %q not found", dir)
+			}
+		}
+		if r.Source.SHA256 != "" {
+			add("source.sha256 must be empty for a local: source")
+		}
+	} else {
+		switch u := r.Source.URL; {
+		case u == "":
+			add("source.url is required")
+		case !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "file://"):
+			add("source.url must be https://, file:// or local:<folder>")
+		}
+		if !sha256Re.MatchString(r.Source.SHA256) {
+			add("source.sha256 must be 64 lowercase hex characters (got %q)", r.Source.SHA256)
+		}
 	}
 	for _, patch := range r.Source.Patches {
 		if patch != filepath.Base(patch) || !strings.HasSuffix(patch, ".patch") {
@@ -268,6 +282,11 @@ func (r *Recipe) Expand(s string) string {
 	).Replace(s)
 }
 
+// LocalSource returns the folder for a "local:<folder>" source.
+func (r *Recipe) LocalSource() (string, bool) {
+	return strings.CutPrefix(r.Source.URL, "local:")
+}
+
 // SourceURL is source.url with variables expanded.
 func (r *Recipe) SourceURL() string { return r.Expand(r.Source.URL) }
 
@@ -289,7 +308,7 @@ func (r *Recipe) Hash() (string, error) {
 		if err != nil {
 			return err
 		}
-		if d.Type().IsRegular() && d.Name() != ".DS_Store" {
+		if (d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0) && d.Name() != ".DS_Store" {
 			rel, err := filepath.Rel(r.Dir, p)
 			if err != nil {
 				return err
@@ -304,7 +323,12 @@ func (r *Recipe) Hash() (string, error) {
 	sort.Strings(files)
 	h := sha256.New()
 	for _, f := range files {
-		fh, err := os.Open(filepath.Join(r.Dir, filepath.FromSlash(f)))
+		full := filepath.Join(r.Dir, filepath.FromSlash(f))
+		if t, err := os.Readlink(full); err == nil {
+			fmt.Fprintf(h, "%s\x00-> %s\x00", f, t)
+			continue
+		}
+		fh, err := os.Open(full)
 		if err != nil {
 			return "", err
 		}

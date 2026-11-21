@@ -1,0 +1,19 @@
+name        = "make"
+version     = "4.4.1"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU make"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/make/make-${version}.tar.gz"
+sha256 = "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"
+configure_args = ["--without-guile"]

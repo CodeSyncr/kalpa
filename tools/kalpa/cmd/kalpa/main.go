@@ -16,6 +16,9 @@ import (
 	"strings"
 
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/build"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/compose"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/config"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/image"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/recipe"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/repo"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/sandbox"
@@ -33,6 +36,8 @@ Usage:
   kalpa verify file.kpk...          check a package's signature and show it
   kalpa unpack DIR pkg...           verify packages (names or files) and unpack them into DIR
   kalpa keygen [--out keys/name]    create a signing key pair
+  kalpa compose images/T.toml       build a bootable disk image from packages
+  kalpa qemu images/T.toml [--test] boot a composed image in QEMU (serial console)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
 
 On macOS, build and shell run inside the Docker build container (docs/adr/0002-build-host.md).
@@ -64,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "build" || cmd == "shell") && needsBuilder() {
+	if (cmd == "build" || cmd == "shell" || cmd == "compose" || cmd == "qemu") && needsBuilder() {
 		return inBuilder(args, stderr)
 	}
 	switch cmd {
@@ -92,6 +97,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdKeygen(rest, stdout)
 	case "unpack":
 		return cmdUnpack(rest, stdout)
+	case "compose":
+		return cmdCompose(rest, stdout, stderr)
+	case "qemu":
+		return cmdQemu(rest, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q (run kalpa --help)", cmd)
 	}
@@ -144,7 +153,15 @@ func loadSet() (string, *recipe.Set, error) {
 		return "", nil, err
 	}
 	set, err := recipe.LoadAll(filepath.Join(root, "recipes"))
-	return root, set, err
+	if err != nil {
+		return "", nil, err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return "", nil, err
+	}
+	set.SetHostPolicy(cfg.HostBuild, cfg.Build.HostTools)
+	return root, set, nil
 }
 
 func hostArch() string {
@@ -199,7 +216,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) error {
 			names = append(names, n)
 		}
 		sort.Strings(names)
-		fmt.Fprintf(stdout, "%d dependencies have no recipe yet (host tools for now): %s\n", len(names), strings.Join(names, ", "))
+		fmt.Fprintf(stdout, "%d dependencies come from the build host: %s\n", len(names), strings.Join(names, ", "))
 	}
 	return nil
 }
@@ -274,7 +291,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	arch := fs.String("arch", hostArch(), "target arch: x86_64 | aarch64")
 	jobs := fs.Int("jobs", runtime.NumCPU(), "parallel jobs per build")
-	hostTools := fs.Bool("host-tools", false, "stage 0: build with the host's /usr instead of a sysroot from our packages")
+	hostTools := fs.Bool("host-tools", false, "build every target with the host's tools, overriding kalpa.toml build.host")
 	keep := fs.Bool("keep-work", false, "keep the work directory after a build")
 	noDeps := fs.Bool("no-deps", false, "build only the named recipes, not their in-repo build dependencies")
 	force := fs.Bool("force", false, "rebuild even when an up-to-date package exists")
@@ -300,6 +317,10 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return err
+	}
 	signer, err := loadSigner(root)
 	if err != nil {
 		return err
@@ -313,27 +334,35 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 		cacheDir = filepath.Join(root, ".cache", "sources")
 	}
 	opts := build.Options{
-		Arch:      *arch,
-		PkgDir:    filepath.Join(outDir(root), "packages", *arch),
-		WorkDir:   filepath.Join(outDir(root), "work", *arch),
-		Cache:     &source.Cache{Dir: cacheDir, Log: stderr},
-		Signer:    signer,
-		Sandbox:   sb,
-		Jobs:      *jobs,
-		HostTools: *hostTools,
-		KeepWork:  *keep,
-		Log:       stderr,
+		Arch:     *arch,
+		PkgDir:   filepath.Join(outDir(root), "packages", *arch),
+		WorkDir:  filepath.Join(outDir(root), "work", *arch),
+		Cache:    &source.Cache{Dir: cacheDir, Log: stderr},
+		Signer:   signer,
+		Sandbox:  sb,
+		Jobs:     *jobs,
+		Base:     cfg.Build.Base,
+		KeepWork: *keep,
+		Log:      stderr,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	for _, r := range order {
+		hash, err := cfg.RecipeHash(r)
+		if err != nil {
+			return err
+		}
 		if !*force {
-			if p, ok := upToDate(opts.PkgDir, r, *arch); ok {
+			if p, ok := upToDate(opts.PkgDir, r, *arch, hash); ok {
 				fmt.Fprintf(stdout, "up to date  %s\n", filepath.Base(p))
 				continue
 			}
 		}
-		files, err := build.Recipe(ctx, set, r, opts)
+		ro := opts
+		ro.HostTools = *hostTools || cfg.HostBuild(r)
+		ro.Inputs = cfg.InputDirs(r)
+		ro.Hash = hash
+		files, err := build.Recipe(ctx, set, r, ro)
 		if err != nil {
 			return err
 		}
@@ -354,15 +383,14 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 
 // upToDate reports whether r's main package exists and was built from the
 // same recipe and source.
-func upToDate(dir string, r *recipe.Recipe, arch string) (string, bool) {
+func upToDate(dir string, r *recipe.Recipe, arch, h string) (string, bool) {
 	m := repo.Meta{Name: r.Name, Version: r.Version, Release: r.Release, Arch: arch}
 	p := filepath.Join(dir, m.FileName())
 	pkg, err := repo.Open(p)
 	if err != nil {
 		return "", false
 	}
-	h, err := r.Hash()
-	if err != nil || h != pkg.Meta.RecipeSHA256 || pkg.Meta.SourceSHA256 != r.Source.SHA256 || pkg.Meta.SourceDateEpoch != build.Epoch(r) {
+	if h != pkg.Meta.RecipeSHA256 || pkg.Meta.SourceSHA256 != r.Source.SHA256 || pkg.Meta.SourceDateEpoch != build.Epoch(r) {
 		return "", false
 	}
 	return p, true
@@ -496,5 +524,51 @@ func cmdUnpack(args []string, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "unpacked %s\n", filepath.Base(f))
 	}
+	return nil
+}
+
+func cmdCompose(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("compose", flag.ContinueOnError)
+	rootPW := fs.String("root-password", "", "development images: set this root password (never for releases)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: kalpa compose [--root-password PW] images/<target>.toml")
+	}
+	root, set, err := loadSet()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return err
+	}
+	im, err := image.Load(filepath.Join(root, pos[0]))
+	if err != nil {
+		return err
+	}
+	v, err := sign.LoadVerifier(strings.TrimSuffix(keyPath(root), ".key") + ".pub")
+	if err != nil {
+		return err
+	}
+	hash := ""
+	if *rootPW != "" {
+		if hash, err = compose.HashPassword(*rootPW, im.Name); err != nil {
+			return err
+		}
+	}
+	res, err := compose.Run(compose.Options{
+		Image: im, Set: set, Config: cfg, RepoRoot: root,
+		PkgDir:   filepath.Join(outDir(root), "packages", im.Arch),
+		OutDir:   filepath.Join(outDir(root), "images", im.Name),
+		WorkDir:  filepath.Join(outDir(root), "work", "compose-"+im.Name),
+		Verifier: v, RootPassword: hash, Log: stderr,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "composed %s  sha256 %s  kernel %s  %d packages\n", res.Disk, res.SHA256, res.Kernel, len(res.Packages))
 	return nil
 }
