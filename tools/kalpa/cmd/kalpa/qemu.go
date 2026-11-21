@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +27,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	password := fs.String("password", "", "root password the image was composed with")
 	mem := fs.String("m", "2048", "memory in MiB")
 	hw := fs.Bool("hardware", false, "PC only: boot from a 16 GB USB stick next to an empty NVMe disk, Intel e1000e network, a screen (screenshot saved)")
+	native := fs.Bool("native", false, "macOS, aarch64 image: run on this Mac's own CPU (Apple hypervisor), screen in a Mac window; needs brew install qemu")
 	vnc := fs.Bool("vnc", false, "PC only: the --hardware machine with its screen on vnc://localhost:5900 (password kalpa), to use yourself")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -51,6 +53,9 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	if *hw && im.Arch != "x86_64" {
 		return errors.New("--hardware is for the pc image")
 	}
+	if *native && (runtime.GOOS != "darwin" || im.Arch != "aarch64") {
+		return errors.New("--native runs the aarch64 image on a Mac with Apple silicon")
+	}
 	if im.Boot.Method != image.BootUEFI {
 		return fmt.Errorf("%s boots through %s firmware, which QEMU can't emulate; use the aarch64 image for ARM", im.Name, im.Boot.Method)
 	}
@@ -63,7 +68,12 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	disk := filepath.Join(work, "disk.raw")
 	// A fresh copy every run, with 16 GiB of free space for the root partition
 	// systemd-repart creates on first boot.
-	if err := exec.Command("cp", "--sparse=always", src, disk).Run(); err != nil {
+	if *native {
+		// The image lives in the Docker volume; stream it out.
+		if err := exportTo(root, filepath.Join("images", im.Name, im.Name+".raw"), disk); err != nil {
+			return err
+		}
+	} else if err := exec.Command("cp", "--sparse=always", src, disk).Run(); err != nil {
 		return fmt.Errorf("copy %s: %w (compose it first)", src, err)
 	}
 	if fi, err := os.Stat(disk); err == nil {
@@ -95,12 +105,23 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	case "aarch64":
 		code := filepath.Join(work, "AAVMF_CODE.fd")
 		vars := filepath.Join(work, "AAVMF_VARS.fd")
-		if exec.Command("cp", "/usr/share/AAVMF/AAVMF_CODE.fd", code).Run() != nil || exec.Command("cp", "/usr/share/AAVMF/AAVMF_VARS.fd", vars).Run() != nil {
+		fwCode, fwVars := "/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"
+		if *native {
+			fwCode, fwVars = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd", "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
+		}
+		if exec.Command("cp", fwCode, code).Run() != nil || exec.Command("cp", fwVars, vars).Run() != nil {
+			if *native {
+				return errors.New("QEMU's UEFI firmware not found: brew install qemu")
+			}
 			return errors.New("AAVMF not found in the build container")
 		}
-		qargs = []string{"qemu-system-aarch64", "-machine", "virt", "-cpu", "max", "-smp", "4", "-m", *mem,
-			"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
-			"-drive", "if=pflash,format=raw,file=" + vars}
+		cpu := []string{"-cpu", "max"}
+		if *native {
+			cpu = []string{"-accel", "hvf", "-cpu", "host"} // the M1 itself, not emulated
+		}
+		qargs = append(append([]string{"qemu-system-aarch64", "-machine", "virt"}, cpu...), "-smp", "4", "-m", *mem,
+			"-drive", "if=pflash,format=raw,readonly=on,file="+code,
+			"-drive", "if=pflash,format=raw,file="+vars)
 	}
 	serial := map[string]string{"x86_64": "ttyS0", "aarch64": "ttyAMA0"}[im.Arch]
 	// First-boot answers as systemd credentials, so nothing waits on the
@@ -132,6 +153,16 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			qargs = append(qargs, "-display", "none")
 			qargs = append(qargs, creds...)
 		}
+	} else if *native && !*test {
+		// A Mac window as the screen, USB keyboard and mouse; the first-boot
+		// questions show on it, as on real hardware.
+		qargs = append(qargs,
+			"-drive", "file="+disk+",format=raw,if=virtio",
+			"-nic", "user,model=virtio-net-pci",
+			"-device", "virtio-rng-pci",
+			"-device", "virtio-gpu-pci",
+			"-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet",
+			"-display", "cocoa,zoom-to-fit=on")
 	} else {
 		qargs = append(qargs,
 			"-drive", "file="+disk+",format=raw,if=virtio",
