@@ -76,6 +76,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
 			"-drive", "if=pflash,format=raw,file=" + vars}
 	}
+	serial := map[string]string{"x86_64": "ttyS0", "aarch64": "ttyAMA0"}[im.Arch]
 	qargs = append(qargs,
 		"-drive", "file="+disk+",format=raw,if=virtio",
 		"-nic", "user,model=virtio-net-pci",
@@ -83,6 +84,11 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		// First-boot answers as systemd credentials, so nothing waits on
 		// the (headless) screen; on real hardware the questions show there.
 		"-smbios", "type=11,value=io.systemd.credential:firstboot.timezone=UTC",
+		"-smbios", "type=11,value=io.systemd.credential:firstboot.locale=C.UTF-8",
+		"-smbios", "type=11,value=io.systemd.credential:firstboot.keymap=us",
+		// QEMU runs headless: make the serial port /dev/console for this run
+		// (systemd-stub appends this to the image's command line).
+		"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200", // ",," is a literal comma to QEMU
 		"-nographic", "-serial", "mon:stdio", "-no-reboot")
 	if !*test {
 		cmd := exec.Command(qargs[0], qargs[1:]...)
@@ -98,9 +104,10 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 
 // console scans QEMU's serial output while copying it to the log.
 type console struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	out io.Writer
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	out    io.Writer
+	exited bool // QEMU is gone: stop waiting
 }
 
 func (c *console) Write(p []byte) (int, error) {
@@ -130,9 +137,13 @@ func (c *console) waitForAny(ss []string, from int, timeout time.Duration) (int,
 				}
 			}
 		}
+		exited := c.exited
 		c.mu.Unlock()
 		if which >= 0 {
 			return from + best + len(ss[which]), which, nil
+		}
+		if exited {
+			return from, -1, fmt.Errorf("QEMU exited while waiting for %q", ss)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -151,7 +162,13 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		return err
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		con.mu.Lock()
+		con.exited = true
+		con.mu.Unlock()
+		done <- err
+	}()
 	fail := func(err error) error {
 		cmd.Process.Kill()
 		<-done
