@@ -224,3 +224,22 @@ func TestSecureBootSign(t *testing.T) {
 		t.Error("tampered binary verified")
 	}
 }
+
+func TestReadGPTRoundTrip(t *testing.T) {
+	size := int64(64 * MiB)
+	m := &mem{b: make([]byte, size)}
+	parts := []Partition{
+		{Type: TypeESP, ID: DerivedGUID("a"), Label: "ESP", Start: MiB, Size: 8 * MiB},
+		{Type: TypeUsrX86_64, ID: DerivedGUID("b"), Label: "kalpa-usr-a", Start: 9 * MiB, Size: 16 * MiB},
+	}
+	if err := WriteGPT(m, size, DerivedGUID("disk"), parts); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadGPT(bytes.NewReader(m.b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].Label != "kalpa-usr-a" || got[1].Start != 9*MiB || got[1].Size != 16*MiB || got[0].Type != TypeESP {
+		t.Fatalf("read back %+v", got)
+	}
+}

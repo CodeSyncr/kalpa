@@ -198,3 +198,66 @@ func AlignUp(n, a int64) int64 { return (n + a - 1) / a * a }
 
 // MiB is a mebibyte.
 const MiB = 1 << 20
+
+// PartInfo is one entry read back from a GPT.
+type PartInfo struct {
+	Label string
+	Type  string
+	Start int64 // bytes
+	Size  int64 // bytes
+}
+
+// ReadGPT reads the primary GPT of a disk image (512-byte sectors).
+func ReadGPT(r io.ReaderAt) ([]PartInfo, error) {
+	hdr := make([]byte, 92)
+	if _, err := r.ReadAt(hdr, 512); err != nil {
+		return nil, err
+	}
+	if string(hdr[0:8]) != "EFI PART" {
+		return nil, errors.New("no GPT header")
+	}
+	entLBA := int64(binary.LittleEndian.Uint64(hdr[72:]))
+	n := int(binary.LittleEndian.Uint32(hdr[80:]))
+	sz := int(binary.LittleEndian.Uint32(hdr[84:]))
+	if sz < 128 || n > 1024 {
+		return nil, errors.New("bad GPT entry table")
+	}
+	tbl := make([]byte, n*sz)
+	if _, err := r.ReadAt(tbl, entLBA*512); err != nil {
+		return nil, err
+	}
+	var out []PartInfo
+	for i := 0; i < n; i++ {
+		e := tbl[i*sz : (i+1)*sz]
+		if allZero(e[0:16]) {
+			continue
+		}
+		first := int64(binary.LittleEndian.Uint64(e[32:]))
+		last := int64(binary.LittleEndian.Uint64(e[40:]))
+		var name []rune
+		for j := 56; j+1 < 128; j += 2 {
+			c := binary.LittleEndian.Uint16(e[j:])
+			if c == 0 {
+				break
+			}
+			name = append(name, rune(c))
+		}
+		out = append(out, PartInfo{Label: string(name), Type: guidString(e[0:16]), Start: first * 512, Size: (last - first + 1) * 512})
+	}
+	return out, nil
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// guidString formats GPT's mixed-endian GUID bytes.
+func guidString(b []byte) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%x-%x", binary.LittleEndian.Uint32(b[0:]), binary.LittleEndian.Uint16(b[4:]),
+		binary.LittleEndian.Uint16(b[6:]), b[8:10], b[10:16])
+}

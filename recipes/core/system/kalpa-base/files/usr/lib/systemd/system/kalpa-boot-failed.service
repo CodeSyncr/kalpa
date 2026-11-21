@@ -1,0 +1,13 @@
+# A boot entry still on trial (systemd-boot is counting its tries) that drops
+# to emergency mode reboots instead, so the next try or the previous release
+# runs (ADR-0011). Without a counter, the emergency shell stays for debugging.
+[Unit]
+Description=Reboot a failed trial boot
+DefaultDependencies=no
+ConditionPathExists=/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/echo "kalpa: this trial boot failed; rebooting in 10 s to try again or fall back"
+ExecStartPre=/usr/bin/sleep 10
+ExecStart=/usr/bin/systemctl reboot --force
