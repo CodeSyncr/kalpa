@@ -15,4 +15,4 @@ runtime = ["glibc", "libxcrypt"]
 
 [build]
 system = "meson"
-configure_args = ["-Dvendordir=/usr/lib", "-Ddocs=disabled", "-Di18n=disabled", "-Dnis=disabled", "-Dselinux=disabled", "-Daudit=disabled", "-Deconf=disabled", "-Dlogind=disabled", "-Delogind=disabled", "-Dpam_userdb=disabled", "-Ddb=disabled", "-Dexamples=false", "-Dxtests=false", "-Dpam_lastlog=disabled", "-Dopenssl=disabled", "-Dpwaccess=disabled"]
+configure_args = ["-Dvendordir=/usr/lib", "-Ddocs=disabled", "-Di18n=disabled", "-Dnis=disabled", "-Dselinux=disabled", "-Daudit=disabled", "-Deconf=disabled", "-Dlogind=disabled", "-Delogind=disabled", "-Dpam_userdb=disabled", "-Dexamples=false", "-Dxtests=false", "-Dpam_lastlog=disabled", "-Dopenssl=disabled", "-Dpwaccess=disabled"]
