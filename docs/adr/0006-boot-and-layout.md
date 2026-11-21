@@ -7,7 +7,11 @@
 
 **Hermetic /usr.** Everything the OS ships lives in `/usr`, a read-only EROFS image (`usr-a`). Anything packages
 install into `/etc` or `/var` is moved to `/usr/share/factory/{etc,var}` by `kalpa compose`, with a generated
-tmpfiles.d file that copies each entry into place when it's missing. `/usr/lib/os-release` identifies the image.
+tmpfiles.d file that copies each entry into place when it's missing. `/usr/lib/os-release` identifies the image. Where systemd
+already ships a factory file, the package's own `/etc` copy wins. `/usr/sbin` is folded into `/usr/bin` and left as
+a `sbin -> bin` link, so `PATH=/usr/local/bin:/usr/bin` finds every command; compose refuses an image where both
+hold the same name. Empty directories under `/run` are dropped (it's a tmpfs; tmpfiles.d recreates them); files
+there are an error.
 
 **Partitions (GPT).**
 
