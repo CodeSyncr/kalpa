@@ -1,0 +1,14 @@
+gzip.h defines a macro named "head". On arm64, <signal.h> pulls in the
+kernel's asm/sigcontext.h, whose structs have members named "head", so it
+must be included before gzip.h.
+
+--- a/gzip.c
++++ b/gzip.c
+@@ -58,6 +58,7 @@
+ 
+ #include "tailor.h"
+ 
++#include <signal.h>
+ #include "gzip.h"
+ #include "lzw.h"
+ #include "revision.h"

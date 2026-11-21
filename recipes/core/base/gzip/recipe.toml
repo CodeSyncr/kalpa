@@ -7,6 +7,7 @@ arch        = ["x86_64", "aarch64"]
 
 [source]
 url    = "https://mirrors.kernel.org/gnu/gzip/gzip-${version}.tar.xz"
+patches = ["signal-before-gzip-h.patch"]
 sha256 = "9aa0cc780dec156b8282844833b342ab7cb08c25d2cd9a1869cdd0df31deff48"
 
 [deps]
