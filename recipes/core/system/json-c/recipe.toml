@@ -1,0 +1,18 @@
+name        = "json-c"
+version     = "0.19"
+release     = 1
+license     = ["MIT"]
+description = "JSON library in C (cryptsetup's LUKS2 and token metadata)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://s3.amazonaws.com/json-c_releases/releases/json-c-${version}.tar.gz"
+sha256 = "37ad0249902e301bd9052bf712e511fcc6acff4ecaad4b5900aad9ce564e26de"
+
+[deps]
+build   = ["cmake", "ninja"]
+runtime = ["glibc"]
+
+[build]
+system = "cmake"
+configure_args = ["-DBUILD_STATIC_LIBS=OFF", "-DBUILD_TESTING=OFF", "-DDISABLE_WERROR=ON", "-DENABLE_THREADING=ON"]
