@@ -30,7 +30,8 @@ type Manifest struct {
 	RootHash string `json:"root_hash"` // dm-verity root hash of usr
 	Usr      File   `json:"usr"`
 	Verity   File   `json:"verity"`
-	UKI      File   `json:"uki"`
+	// UKIs per target slot ("a", "b"): each boots its own slot (ADR-0011).
+	UKIs map[string]File `json:"ukis"`
 }
 
 // File is one image file as a list of chunks.

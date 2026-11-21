@@ -545,6 +545,11 @@ func cmdUnpack(args []string, stdout io.Writer) error {
 func cmdCompose(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("compose", flag.ContinueOnError)
 	rootPW := fs.String("root-password", "", "development images: set this root password (never for releases)")
+	version := fs.String("version", "", "IMAGE_VERSION (default: newest package date, YYYYMMDD.HHMMSS)")
+	server := fs.String("update-server", "", "update server URL written into the image")
+	channel := fs.String("channel", "dev", "update channel written into the image")
+	relKey := fs.String("release-key", "keys/kalpa-release-dev.pub", "public release key put into the image")
+	add := fs.String("add", "", "extra packages, comma-separated (tests)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -580,10 +585,22 @@ func cmdCompose(args []string, stdout, stderr io.Writer) error {
 		OutDir:   filepath.Join(outDir(root), "images", im.Name),
 		WorkDir:  filepath.Join(outDir(root), "work", "compose-"+im.Name),
 		Verifier: v, RootPassword: hash, Log: stderr,
+		Version: *version, UpdateServer: *server, Channel: *channel,
+		ReleaseKey: filepath.Join(root, *relKey), Extra: splitList(*add),
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "composed %s  sha256 %s  kernel %s  %d packages\n", res.Disk, res.SHA256, res.Kernel, len(res.Packages))
+	fmt.Fprintf(stdout, "composed %s  version %s  sha256 %s  kernel %s  %d packages\n", res.Disk, res.Version, res.SHA256, res.Kernel, len(res.Packages))
 	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }

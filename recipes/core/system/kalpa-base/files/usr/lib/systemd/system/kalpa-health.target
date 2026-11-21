@@ -1,0 +1,5 @@
+[Unit]
+Description=Kalpa boot is healthy
+Requires=kalpa-health.service
+After=kalpa-health.service
+Before=boot-complete.target

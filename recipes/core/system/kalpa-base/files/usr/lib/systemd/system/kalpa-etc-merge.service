@@ -1,0 +1,16 @@
+# Three-way merge of /etc with this release's defaults, in the initrd before
+# anything in the real root reads /etc (ADR-0013).
+[Unit]
+Description=Merge /etc with the defaults of this release
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionPathExists=/usr/bin/kalpad
+RequiresMountsFor=/sysroot/usr/share/factory/etc /sysroot/var/lib
+After=initrd-root-fs.target initrd-usr-fs.target
+Before=initrd-fs.target initrd-parse-etc.service
+OnFailure=emergency.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/kalpad etc-merge --root /sysroot

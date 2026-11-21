@@ -75,6 +75,9 @@ func Load(path string) (*Image, error) {
 	if im.Rootfs.Format != "erofs" {
 		p = append(p, `rootfs.format must be "erofs"`)
 	}
+	if !im.Rootfs.Verity {
+		p = append(p, "rootfs.verity must be true: /usr is always verity-checked (ADR-0011)")
+	}
 	if im.Rootfs.SizeMB < 256 {
 		p = append(p, "rootfs.size_mb must be at least 256")
 	}

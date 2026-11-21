@@ -6,7 +6,7 @@
 **Decision:** an update is a signed **manifest** plus a store of **chunks**. `kalpa publish` splits each
 release's `/usr` image and verity image into content-defined chunks (FastCDC; 16 KiB min, 64 KiB average,
 256 KiB max), compresses each with zstd and stores it under its sha256. The manifest lists, per image, its size,
-sha256 and ordered chunk list, plus the release's UKI and the verity root hash; it is signed with the release key
+sha256 and ordered chunk list, plus one UKI per target slot (each names its slot on its command line) and the verity root hash; it is signed with the release key
 (ADR-0012).
 
 The client (`kalpad update`) chunks the slot it is running from with the same parameters, downloads only chunks
