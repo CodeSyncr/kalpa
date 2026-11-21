@@ -1,0 +1,18 @@
+name        = "btrfs-progs"
+version     = "7.3"
+release     = 1
+license     = ["GPL-2.0-only"]
+description = "Btrfs file system tools"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v${version}.tar.xz"
+sha256 = "d37b63403d25fe025704c758e6a3da0979ae50c30c5f02aa78e4410e7b346e3a"
+
+[deps]
+build   = ["util-linux", "lzo"]
+runtime = ["glibc", "util-linux", "zlib", "zstd", "lzo"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-documentation", "--disable-convert", "--disable-python", "--disable-libudev", "--disable-backtrace"]

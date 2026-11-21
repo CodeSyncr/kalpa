@@ -1,0 +1,18 @@
+name        = "flex"
+version     = "2.7.3"
+release     = 1
+license     = ["BSD-2-Clause"]
+description = "Fast lexical analyser generator"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/westes/flex/releases/download/v${version}/flex-${version}.tar.gz"
+sha256 = "b18bbc3622b2b9ebecd0423f4e110adfad8db51d0c5ada3f26660c7cb7c735ec"
+
+[deps]
+build   = []
+runtime = ["glibc", "m4"]
+
+[build]
+system = "custom"
+script = "build.sh"

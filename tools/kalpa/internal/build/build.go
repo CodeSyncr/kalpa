@@ -182,6 +182,13 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		return nil, err
 	}
 
+	// Libtool archives record build paths and break later links; info/dir is
+	// rebuilt per system and differs with install order. Never package them.
+	las, _ := filepath.Glob(filepath.Join(dirs["dest"], "usr/lib/*.la"))
+	for _, f := range append(las, filepath.Join(dirs["dest"], "usr/share/info/dir")) {
+		os.Remove(f)
+	}
+
 	parts, err := Split(dirs["dest"], r)
 	if err != nil {
 		return nil, err

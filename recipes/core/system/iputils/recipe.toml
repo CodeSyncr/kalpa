@@ -1,0 +1,18 @@
+name        = "iputils"
+version     = "20250605"
+release     = 1
+license     = ["BSD-3-Clause", "GPL-2.0-or-later"]
+description = "ping, tracepath and arping"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/iputils/iputils/releases/download/${version}/iputils-${version}.tar.xz"
+sha256 = "6f213700dbf96b5cc4499ca70cb15ecd69c09f405b06785bb4a1a10b572b6276"
+
+[deps]
+build   = ["python", "meson", "ninja", "libcap"]
+runtime = ["glibc", "libcap"]
+
+[build]
+system = "meson"
+configure_args = ["-DBUILD_MANS=false", "-DBUILD_HTML_MANS=false", "-DUSE_IDN=false", "-DUSE_GETTEXT=false", "-DSKIP_TESTS=true", "-DNO_SETCAP_OR_SUID=true"]

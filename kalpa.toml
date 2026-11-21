@@ -25,3 +25,14 @@ linux-rpi = ["kernel"]
 [compose]
 # Build-only: never in an image.
 never = ["@stage0", "filesystem"]
+
+[sets]
+# Package sets image definitions refer to as "@name". Runtime dependencies
+# are added automatically.
+core = [
+  "kalpa-base", "systemd", "dbus", "linux-pam", "util-linux", "kmod",
+  "bash", "coreutils", "findutils", "grep", "sed", "gawk", "diffutils", "gzip", "tar", "xz", "zstd", "file",
+  "iproute2", "iputils", "iwd", "wireless-regdb", "openssh",
+  "e2fsprogs", "btrfs-progs", "erofs-utils",
+  "ca-certificates", "tzdata", "linux-firmware",
+]

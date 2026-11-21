@@ -1,0 +1,18 @@
+name        = "erofs-utils"
+version     = "1.9.4"
+release     = 1
+license     = ["GPL-2.0-or-later"]
+description = "EROFS file system tools"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/erofs/erofs-utils/archive/refs/tags/v${version}.tar.gz"
+sha256 = "7d135aa2550326a5acf20f53c518aea5a8900015ce50700044e40f818c31dd80"
+
+[deps]
+build   = ["autoconf", "automake", "libtool", "lz4", "util-linux"]
+runtime = ["glibc", "lz4", "xz", "zlib", "util-linux"]
+
+[build]
+system = "custom"
+script = "build.sh"

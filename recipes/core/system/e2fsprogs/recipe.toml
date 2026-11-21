@@ -1,0 +1,18 @@
+name        = "e2fsprogs"
+version     = "1.47.4"
+release     = 1
+license     = ["GPL-2.0-only"]
+description = "ext2/3/4 file system tools"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v${version}/e2fsprogs-${version}.tar.xz"
+sha256 = "fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b"
+
+[deps]
+build   = ["util-linux"]
+runtime = ["glibc", "util-linux"]
+
+[build]
+system = "custom"
+script = "build.sh"

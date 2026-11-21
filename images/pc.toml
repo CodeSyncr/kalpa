@@ -1,0 +1,8 @@
+name    = "kalpa-pc"
+arch    = "x86_64"
+kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.config"] }
+boot    = { method = "uefi-sdboot" }
+rootfs  = { format = "erofs", verity = false, size_mb = 4096 }   # verity: Phase 2
+var     = { fs = "btrfs", grow = true }
+packages = ["@core"]
+profile  = "pc"

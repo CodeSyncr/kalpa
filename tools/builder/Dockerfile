@@ -13,10 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       qemu-user graphviz \
       qemu-system-x86 qemu-system-arm ovmf qemu-efi-aarch64 \
       dosfstools mtools erofs-utils kmod openssl \
+      libssl-dev libelf-dev \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 
 # GNU release signing keys, for checking tarball signatures.
-RUN curl -fsSL https://ftp.gnu.org/gnu/gnu-keyring.gpg -o /usr/share/gnu-keyring.gpg
+RUN curl -fsSL https://mirrors.kernel.org/gnu/gnu-keyring.gpg -o /usr/share/gnu-keyring.gpg
 
 WORKDIR /kalpa

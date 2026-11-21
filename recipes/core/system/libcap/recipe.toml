@@ -1,0 +1,18 @@
+name        = "libcap"
+version     = "2.78"
+release     = 1
+license     = ["BSD-3-Clause", "GPL-2.0-only"]
+description = "POSIX capabilities library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-${version}.tar.xz"
+sha256 = "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11"
+
+[deps]
+build   = ["perl"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

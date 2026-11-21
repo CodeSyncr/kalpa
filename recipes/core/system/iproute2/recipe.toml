@@ -1,0 +1,18 @@
+name        = "iproute2"
+version     = "7.3.0"
+release     = 1
+license     = ["GPL-2.0-or-later"]
+description = "ip, ss, tc and friends"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/utils/net/iproute2/iproute2-${version}.tar.xz"
+sha256 = "5c1789d290bba048a6135ed1ab81b0402dd0fb528d1f1421765c42b1fc3d6289"
+
+[deps]
+build   = ["bison", "flex", "libcap"]
+runtime = ["glibc", "libcap"]
+
+[build]
+system = "custom"
+script = "build.sh"

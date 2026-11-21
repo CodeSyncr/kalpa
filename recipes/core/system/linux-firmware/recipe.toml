@@ -1,0 +1,18 @@
+name        = "linux-firmware"
+version     = "20261019"
+release     = 1
+license     = ["LicenseRef-linux-firmware"]
+description = "Firmware for common network chips (Raspberry Pi Wi-Fi, Realtek, Intel); more in Phase 3"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://cdn.kernel.org/pub/linux/kernel/firmware/linux-firmware-${version}.tar.xz"
+sha256 = "a10d1ab5baf2c74ba92e8c7cf313e691696c26bddfa6df00db795e48d70cd4ca"
+
+[deps]
+build   = ["python"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

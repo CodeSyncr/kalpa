@@ -1,0 +1,18 @@
+name        = "python"
+version     = "3.15.2"
+release     = 1
+license     = ["PSF-2.0"]
+description = "Python 3"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.python.org/ftp/python/${version}/Python-${version}.tar.xz"
+sha256 = "8b5536d280142ecf6cdfe15d12a21ba1c65e300bbf7b28a8d0cdb849575797de"
+
+[deps]
+build   = ["expat", "libffi", "openssl", "readline"]
+runtime = ["glibc", "expat", "libffi", "openssl", "zlib", "bzip2", "xz", "ncurses", "readline", "gcc-libs"]
+
+[build]
+system = "custom"
+script = "build.sh"

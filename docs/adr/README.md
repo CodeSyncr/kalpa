@@ -9,3 +9,8 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0002](0002-build-host.md) | Build host | Accepted |
 | [0003](0003-package-format.md) | Package format and reproducibility | Accepted |
 | [0004](0004-toolchain-bootstrap.md) | Toolchain bootstrap | Accepted |
+| [0005](0005-native-builds.md) | Native builds after the bootstrap | Accepted |
+| [0006](0006-boot-and-layout.md) | Boot flow and disk layout | Accepted |
+| [0007](0007-networking.md) | Networking stack | Accepted |
+| [0008](0008-kernel.md) | Kernel sources | Accepted |
+| [0009](0009-images.md) | Composing images | Accepted |
