@@ -1,6 +1,6 @@
 name        = "kalpa-base"
 version     = "1"
-release     = 5
+release     = 6
 license     = ["MIT"]
 description = "Kalpa defaults: PAM, networkd, presets, first-boot repart, shell profile, update units"
 arch        = ["x86_64", "aarch64"]
