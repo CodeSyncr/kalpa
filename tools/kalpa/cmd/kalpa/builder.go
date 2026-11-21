@@ -102,6 +102,14 @@ func inBuilder(argv []string, stderr io.Writer) error {
 		"-e", "KALPA_CACHE=/work/cache",
 		"-w", "/kalpa",
 	}
+	if argv[0] == "qemu" {
+		for _, a := range argv[1:] {
+			if a == "--vnc" || a == "-vnc" {
+				// The VM's screen, reachable from the Mac only.
+				args = append(args, "-p", "127.0.0.1:5900:5900")
+			}
+		}
+	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
 		args = append(args, "-it")
 	}
