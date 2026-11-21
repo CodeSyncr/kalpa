@@ -508,7 +508,7 @@ func initrdKeep(rel string) bool {
 		switch base {
 		case "bash", "sh", "systemctl", "udevadm", "journalctl", "mount", "umount", "sulogin", "blkid",
 			"btrfs", "kmod", "modprobe", "insmod", "rmmod", "lsmod", "ls", "cat", "mkdir", "ln", "rm", "cp",
-			"echo", "sleep", "true", "false", "uname", "dmesg", "less", "loadkeys", "setfont", "e2fsck":
+			"echo", "sleep", "true", "false", "uname", "dmesg", "less", "loadkeys", "setfont", "e2fsck", "ldconfig":
 			return true
 		}
 	}
@@ -652,6 +652,7 @@ sgx:x:99:
 lp:x:7:
 adm:x:4:
 systemd-journal:x:190:
+clock:x:96:
 nogroup:x:65534:
 `
 

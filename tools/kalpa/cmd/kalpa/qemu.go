@@ -193,6 +193,7 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		"ping -c 3 -W 3 10.0.2.2",
 		"resolvectl query kernel.org",
 		"systemd-analyze",
+		"journalctl -b -p warning --no-pager -o short-monotonic | tail -n 60",
 	}
 	for _, c := range checks {
 		io.WriteString(in, "echo '### "+c+"'; "+c+"\n")
@@ -212,6 +213,9 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 	out := con.buf.String()
 	if strings.Contains(out, "Kernel panic") {
 		return errors.New("kernel panic during the run")
+	}
+	if strings.Contains(out, "[FAILED]") || strings.Contains(out, "FAILED \x1b") || strings.Contains(out, "\x1b[0;1;31mFAILED") {
+		return errors.New("a unit failed during boot (see [FAILED] in the log)")
 	}
 	return nil
 }
