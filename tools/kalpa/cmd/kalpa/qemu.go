@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/image"
@@ -23,6 +25,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	test := fs.Bool("test", false, "log in, run checks, power off (needs --password)")
 	password := fs.String("password", "", "root password the image was composed with")
 	mem := fs.String("m", "2048", "memory in MiB")
+	hw := fs.Bool("hardware", false, "PC only: boot from a 16 GB USB stick next to an empty NVMe disk, Intel e1000e network, a screen (screenshot saved)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -37,6 +40,9 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	im, err := image.Load(filepath.Join(root, imagePath(pos[0])))
 	if err != nil {
 		return err
+	}
+	if *hw && im.Arch != "x86_64" {
+		return errors.New("--hardware is for the pc image")
 	}
 	if im.Boot.Method != image.BootUEFI {
 		return fmt.Errorf("%s boots through %s firmware, which QEMU can't emulate; use the aarch64 image for ARM", im.Name, im.Boot.Method)
@@ -54,7 +60,20 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("copy %s: %w (compose it first)", src, err)
 	}
 	if fi, err := os.Stat(disk); err == nil {
-		os.Truncate(disk, fi.Size()+16<<30)
+		if *hw {
+			os.Truncate(disk, 16_000_000_000) // a "16 GB" stick
+		} else {
+			os.Truncate(disk, fi.Size()+16<<30)
+		}
+	}
+	nvme := filepath.Join(work, "nvme.raw")
+	if *hw {
+		f, err := os.Create(nvme)
+		if err != nil {
+			return err
+		}
+		f.Truncate(64 << 30) // the PC's own disk: empty, and must stay that way
+		f.Close()
 	}
 	var qargs []string
 	switch im.Arch {
@@ -77,19 +96,40 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			"-drive", "if=pflash,format=raw,file=" + vars}
 	}
 	serial := map[string]string{"x86_64": "ttyS0", "aarch64": "ttyAMA0"}[im.Arch]
-	qargs = append(qargs,
-		"-drive", "file="+disk+",format=raw,if=virtio",
-		"-nic", "user,model=virtio-net-pci",
-		"-device", "virtio-rng-pci",
-		// First-boot answers as systemd credentials, so nothing waits on
-		// the (headless) screen; on real hardware the questions show there.
+	// First-boot answers as systemd credentials, so nothing waits on the
+	// headless screen; on real hardware the questions show there.
+	creds := []string{
 		"-smbios", "type=11,value=io.systemd.credential:firstboot.timezone=UTC",
 		"-smbios", "type=11,value=io.systemd.credential:firstboot.locale=C.UTF-8",
 		"-smbios", "type=11,value=io.systemd.credential:firstboot.keymap=us",
-		// QEMU runs headless: make the serial port /dev/console for this run
+	}
+	monitor := filepath.Join(work, "monitor.sock")
+	if *hw {
+		// Like the real test: USB stick on xHCI, an NVMe internal disk, an
+		// Intel NIC, a VGA screen as /dev/console (the image's own cmdline).
+		qargs = append(qargs,
+			"-device", "qemu-xhci,id=xhci",
+			"-drive", "if=none,id=stick,format=raw,file="+disk,
+			"-device", "usb-storage,bus=xhci.0,drive=stick,removable=on",
+			"-drive", "if=none,id=internal,format=raw,file="+nvme,
+			"-device", "nvme,serial=KALPATEST0001,drive=internal",
+			"-device", "usb-kbd,bus=xhci.0",
+			"-nic", "user,model=e1000e",
+			"-vga", "std", "-display", "none",
+			"-monitor", "unix:"+monitor+",server=on,wait=off")
+		qargs = append(qargs, creds...)
+	} else {
+		qargs = append(qargs,
+			"-drive", "file="+disk+",format=raw,if=virtio",
+			"-nic", "user,model=virtio-net-pci",
+			"-device", "virtio-rng-pci")
+		qargs = append(qargs, creds...)
+		// Headless: make the serial port /dev/console for this run
 		// (systemd-stub appends this to the image's command line).
-		"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200", // ",," is a literal comma to QEMU
-		"-nographic", "-serial", "mon:stdio", "-no-reboot")
+		qargs = append(qargs, "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200", // ",," is a literal comma to QEMU
+			"-nographic")
+	}
+	qargs = append(qargs, "-serial", "mon:stdio", "-no-reboot")
 	if !*test {
 		cmd := exec.Command(qargs[0], qargs[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
@@ -99,7 +139,49 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	if *password == "" {
 		return errors.New("--test needs --password (the --root-password the image was composed with)")
 	}
-	return qemuTest(qargs, *password, stdout)
+	opt := testOptions{}
+	if *hw {
+		opt.monitor = monitor
+		opt.screenshot = filepath.Join(outDir(root), "images", im.Name, "screen.png")
+		opt.checks = []string{
+			"cat /proc/cmdline",
+			"lsblk -o NAME,TRAN,SIZE,FSTYPE,PARTLABEL,MOUNTPOINTS",
+			"ls /sys/class/net/*/device/driver -l | sed 's|.*/||'",
+			"dmesg | grep -iE 'usb-storage|uas|nvme|e1000e' | head -n 12",
+		}
+	}
+	if err := qemuTest(qargs, *password, stdout, opt); err != nil {
+		return err
+	}
+	if *hw {
+		// The internal disk must still be untouched (no blocks written).
+		if used, err := allocatedBytes(nvme); err != nil || used != 0 {
+			return fmt.Errorf("the internal NVMe disk was written to (%d bytes allocated)", used)
+		}
+		fmt.Fprintf(stdout, "\n[kalpa qemu] internal NVMe disk untouched (0 bytes written)\n[kalpa qemu] screen saved to %s\n", opt.screenshot)
+	}
+	return nil
+}
+
+type testOptions struct {
+	monitor    string   // QEMU monitor socket, for the screenshot
+	screenshot string   // where to save the screen once the login prompt shows
+	checks     []string // extra checks
+}
+
+// monitorCmd sends one command to QEMU's human monitor.
+func monitorCmd(sock, cmd string) error {
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(c, cmd+"\n")
+	time.Sleep(time.Second)
+	buf := make([]byte, 4096)
+	c.Read(buf) // banner and echo
+	return nil
 }
 
 // console scans QEMU's serial output while copying it to the log.
@@ -150,7 +232,7 @@ func (c *console) waitForAny(ss []string, from int, timeout time.Duration) (int,
 	return from, -1, fmt.Errorf("timed out after %s waiting for %q", timeout, ss)
 }
 
-func qemuTest(qargs []string, password string, stdout io.Writer) error {
+func qemuTest(qargs []string, password string, stdout io.Writer, opt testOptions) error {
 	cmd := exec.Command(qargs[0], qargs[1:]...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -193,6 +275,13 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\n[kalpa qemu] login prompt after %s (emulated)\n", time.Since(start).Round(time.Second))
 	time.Sleep(2 * time.Second)
+	if opt.screenshot != "" {
+		time.Sleep(5 * time.Second) // let the getty on tty1 draw
+		os.Remove(opt.screenshot)
+		if err := monitorCmd(opt.monitor, "screendump "+opt.screenshot+" -f png"); err != nil {
+			return fail(fmt.Errorf("screenshot: %w", err))
+		}
+	}
 	io.WriteString(in, "root\n")
 	if pos, err = con.waitFor("Password:", pos, time.Minute); err != nil {
 		return fail(err)
@@ -215,8 +304,9 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		"systemd-analyze",
 		"journalctl -b -p warning --no-pager -o short-monotonic | tail -n 60",
 	}
+	checks = append(opt.checks, checks...)
 	for _, c := range checks {
-		io.WriteString(in, "echo '### "+c+"'; "+c+"\n")
+		io.WriteString(in, "echo '### "+strings.ReplaceAll(c, "'", `'\''`)+"'; "+c+"\n")
 		time.Sleep(300 * time.Millisecond)
 	}
 	// The quotes keep the typed command from matching the marker.
@@ -238,4 +328,17 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		return errors.New("a unit failed during boot (see [FAILED] in the log)")
 	}
 	return nil
+}
+
+// allocatedBytes is how much of a sparse file has been written.
+func allocatedBytes(p string) (int64, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return 0, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, errors.New("no block count")
+	}
+	return st.Blocks * 512, nil
 }
