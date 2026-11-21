@@ -1,0 +1,18 @@
+name        = "cross-binutils"
+version     = "2.47"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "Stage 0: binutils for the target, running on the build host (/tools)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/binutils/binutils-${version}.tar.xz"
+sha256 = "154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff"
+
+[deps]
+build   = ["make", "bison", "texinfo"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

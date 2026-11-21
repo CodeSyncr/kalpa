@@ -1,0 +1,18 @@
+name        = "cross-gcc"
+version     = "16.2.0"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "Stage 0: C/C++ cross GCC against our glibc, running on the build host (/tools)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/gcc/gcc-${version}/gcc-${version}.tar.xz"
+sha256 = "e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e"
+
+[deps]
+build   = ["cross-binutils", "linux-headers", "glibc", "make"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

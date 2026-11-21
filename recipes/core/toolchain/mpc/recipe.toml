@@ -1,0 +1,18 @@
+name        = "mpc"
+version     = "1.4.1"
+release     = 1
+license     = ["LGPL-3.0-or-later"]
+description = "Multiple-precision complex arithmetic library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/mpc/mpc-${version}.tar.xz"
+sha256 = "91204cd32f164bd3b7c992d4a6a8ce6519511aadab30f78b6982d0bf8d73e931"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers", "gmp", "mpfr", "make"]
+runtime = ["glibc", "gmp", "mpfr"]
+
+[build]
+system = "custom"
+script = "build.sh"

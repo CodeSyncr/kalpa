@@ -1,0 +1,18 @@
+name        = "glibc"
+version     = "2.44"
+release     = 1
+license     = ["LGPL-2.1-or-later", "GPL-2.0-or-later"]
+description = "GNU C library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/glibc/glibc-${version}.tar.xz"
+sha256 = "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667"
+
+[deps]
+build   = ["cross-gcc-pass1", "cross-binutils", "linux-headers", "make", "python3", "bison", "gawk"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

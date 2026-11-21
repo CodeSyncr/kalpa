@@ -100,12 +100,16 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		return nil, err
 	}
 
-	root := ""
+	// Host-tools mode (stage 0/1): the host's /usr runs the build, and the
+	// packages of in-repo build deps are unpacked into a deps tree that is
+	// bound at /sysroot, with its tools/ folder also at /tools.
+	// Sysroot mode: the deps tree is the whole root.
+	root, deps := "", filepath.Join(work, "deps")
+	if err := o.assembleSysroot(set, r, deps, o.HostTools); err != nil {
+		return nil, err
+	}
 	if !o.HostTools {
-		root = filepath.Join(work, "root")
-		if err := o.assembleSysroot(set, r, root); err != nil {
-			return nil, err
-		}
+		root = deps
 	}
 
 	plan, err := builder.For(r, o.Jobs)
@@ -122,6 +126,12 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		{Src: dirs["dest"], Dst: builder.DestDir, RW: true},
 		{Src: dirs["home"], Dst: builder.HomeDir, RW: true},
 		{Src: recipeDir, Dst: builder.RecipeDir},
+	}
+	if o.HostTools {
+		binds = append(binds, sandbox.Bind{Src: deps, Dst: builder.SysrootDir})
+		if fi, err := os.Stat(filepath.Join(deps, "tools")); err == nil && fi.IsDir() {
+			binds = append(binds, sandbox.Bind{Src: filepath.Join(deps, "tools"), Dst: builder.ToolsDir})
+		}
 	}
 	env := builder.Env(r, o.Arch, epoch, o.Jobs)
 	run := func(steps []builder.Step, network bool) error {
@@ -234,8 +244,12 @@ func Split(dest string, r *recipe.Recipe) (map[string][]string, error) {
 }
 
 // assembleSysroot unpacks the packages r needs to build (its build deps and
-// their runtime deps) into root.
-func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string) error {
+// their runtime deps) into root. With hostTools, deps that no recipe produces
+// are taken from the host and skipped here.
+func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string, hostTools bool) error {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
 	have, err := packagesIn(o.PkgDir)
 	if err != nil {
 		return err
@@ -246,10 +260,13 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 		if need[pkg] {
 			return nil
 		}
+		if _, inRepo := set.Provider(pkg); hostTools && !inRepo {
+			return nil
+		}
 		need[pkg] = true
 		p, ok := have[pkg]
 		if !ok {
-			return fmt.Errorf("%s needs %q to build, but there is no package for it in %s (build it first, or use --host-tools for stage 0)", r.Name, pkg, o.PkgDir)
+			return fmt.Errorf("%s needs %q to build, but there is no package for it in %s (build it first, or use --host-tools to take it from the host)", r.Name, pkg, o.PkgDir)
 		}
 		for _, d := range p.Meta.Depends {
 			if err := visit(d); err != nil {
@@ -275,6 +292,10 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 		if err := have[n].Extract(root); err != nil {
 			return err
 		}
+	}
+	if hostTools {
+		o.logf("    deps: %d packages", len(names))
+		return nil
 	}
 	// Mount points for the sandbox: the root is bound read-only.
 	for _, d := range []string{builder.SrcDir, builder.ObjDir, builder.RecipeDir, builder.HomeDir, builder.DestDir, "/proc", "/dev", "/tmp"} {

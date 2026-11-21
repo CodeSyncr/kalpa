@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -279,23 +280,35 @@ func (r *Recipe) Args() []string {
 	return out
 }
 
-// Hash is a sha256 over recipe.toml, its patches and its build script, so a
-// package records exactly which recipe produced it.
+// Hash is a sha256 over every file in the recipe folder (recipe.toml,
+// patches, scripts and anything they source), so a package records exactly
+// which recipe produced it.
 func (r *Recipe) Hash() (string, error) {
+	var files []string
+	err := filepath.WalkDir(r.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() && d.Name() != ".DS_Store" {
+			rel, err := filepath.Rel(r.Dir, p)
+			if err != nil {
+				return err
+			}
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
 	h := sha256.New()
-	files := []string{"recipe.toml"}
-	for _, p := range r.Source.Patches {
-		files = append(files, filepath.Join("patches", p))
-	}
-	if r.Build.Script != "" {
-		files = append(files, r.Build.Script)
-	}
 	for _, f := range files {
-		fh, err := os.Open(filepath.Join(r.Dir, f))
+		fh, err := os.Open(filepath.Join(r.Dir, filepath.FromSlash(f)))
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(h, "%s\x00", filepath.ToSlash(f))
+		fmt.Fprintf(h, "%s\x00", f)
 		_, err = io.Copy(h, fh)
 		fh.Close()
 		if err != nil {
