@@ -76,6 +76,10 @@ func inBuilder(argv []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Docker mounts the real path; the repo may sit behind a symlink.
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	bin, err := linuxKalpa(root)
 	if err != nil {
 		return err
