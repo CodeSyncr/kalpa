@@ -570,6 +570,9 @@ func (o *Options) cmdline(slot, rootHash string) string {
 		// On first boot the root partition appears only after systemd-repart
 		// creates it, which waits for /usr: allow slow USB sticks and SD cards.
 		"systemd.default_device_timeout_sec=300",
+		// Our layout is explicit (partition labels), not discovered: gpt-auto
+		// would look for /usr by a root-hash-derived UUID, which slots don't use.
+		"systemd.gpt_auto=0",
 	}
 	switch {
 	case o.Image.Boot.Method == image.BootRPi:
@@ -1042,9 +1045,11 @@ func HashPassword(pw, seed string) (string, error) {
 func (o *Options) slotFiles(stage string, usrSize int64) error {
 	vs := veritySize(usrSize)
 	files := map[string]string{
-		"usr/lib/repart.d/00-esp.conf":     "[Partition]\nType=esp\n",
-		"usr/lib/repart.d/01-usr-a.conf":   "[Partition]\nType=usr\nLabel=" + usrLabel("a") + "\n",
-		"usr/lib/repart.d/02-usr-a-v.conf": "[Partition]\nType=usr-verity\nLabel=" + verityLabel("a") + "\n",
+		// Existing partitions keep their size (without a maximum, repart
+		// would grow them into the free space).
+		"usr/lib/repart.d/00-esp.conf":     fmt.Sprintf("[Partition]\nType=esp\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", int64(bootSize), int64(bootSize)),
+		"usr/lib/repart.d/01-usr-a.conf":   fmt.Sprintf("[Partition]\nType=usr\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", usrLabel("a"), usrSize, usrSize),
+		"usr/lib/repart.d/02-usr-a-v.conf": fmt.Sprintf("[Partition]\nType=usr-verity\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", verityLabel("a"), vs, vs),
 		"usr/lib/repart.d/10-usr-b.conf":   fmt.Sprintf("# Slot B, empty until the first update (ADR-0011).\n[Partition]\nType=usr\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", usrLabel("b"), usrSize, usrSize),
 		"usr/lib/repart.d/11-usr-b-v.conf": fmt.Sprintf("[Partition]\nType=usr-verity\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", verityLabel("b"), vs, vs),
 	}
