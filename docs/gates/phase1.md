@@ -126,7 +126,7 @@ nvme0n1 nvme     64G
 Needs: an x86_64 PC with UEFI (most from 2012 on), a USB stick of 8 GB or more, a screen, a keyboard and Ethernet.
 
 1. `kalpa flash pc /dev/diskN` on the Mac (`diskutil list external` shows N; it refuses internal disks and the build drive).
-2. In the PC's firmware setup: turn off Secure Boot (our boot loader and UKI aren't signed; no phase plans Secure Boot yet) and boot from the USB stick.
+2. In the PC's firmware setup: turn off Secure Boot (our boot loader and UKI aren't signed yet; signed UKIs arrive in Phase 2) and boot from the USB stick.
 3. Expected: the boot loader, then systemd's status lines on the screen, a timezone question, and `kalpa login:`. Log in as root.
 4. Evidence to collect: `uname -a`, `networkctl`, `ping -c3 kernel.org`, `systemd-analyze`, `systemctl --failed`, and for Wi-Fi `iwctl station wlan0 connect <SSID>`.
 
