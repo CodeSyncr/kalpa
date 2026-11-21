@@ -123,7 +123,8 @@ func For(r *recipe.Recipe, jobs int) (Plan, error) {
 			Step{Name: "install", Dir: SrcDir, Args: append([]string{"make", "DESTDIR=" + DestDir, "PREFIX=" + Prefix, "install"}, args...)},
 		)
 	case "cargo":
-		p.Fetch = append(p.Fetch, Step{Name: "vendor", Dir: SrcDir, Args: []string{"cargo", "fetch", "--locked"}})
+		p.Fetch = append(p.Fetch, Step{Name: "vendor", Dir: SrcDir, Args: []string{"cargo", "fetch", "--locked"},
+			Env: []string{"CARGO_HTTP_CAINFO=/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"}})
 		p.Build = append(p.Build,
 			Step{Name: "install", Dir: SrcDir, Args: append([]string{
 				"cargo", "install", "--path", ".", "--root", DestDir + Prefix,
