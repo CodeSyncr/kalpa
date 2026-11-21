@@ -15,6 +15,26 @@ type Set struct {
 	Root     string
 	Recipes  map[string]*Recipe // by recipe name
 	provider map[string]string  // package name (incl. splits) -> recipe name
+
+	// Policy (kalpa.toml): which recipes build with the build host's tools,
+	// and which dependency names those recipes take from the host.
+	hostBuild func(*Recipe) bool
+	hostTools map[string]bool
+}
+
+// SetHostPolicy tells the set which recipes are host (cross) builds and which
+// package names such builds take from the build host rather than the repo.
+func (s *Set) SetHostPolicy(hostBuild func(*Recipe) bool, hostTools []string) {
+	s.hostBuild = hostBuild
+	s.hostTools = map[string]bool{}
+	for _, t := range hostTools {
+		s.hostTools[t] = true
+	}
+}
+
+// FromHost reports whether r's dependency on pkg is met by the build host.
+func (s *Set) FromHost(r *Recipe, pkg string) bool {
+	return s.hostBuild != nil && s.hostBuild(r) && s.hostTools[pkg]
 }
 
 // LoadAll walks root and loads every recipe.toml. All errors are collected and
@@ -142,7 +162,7 @@ func (s *Set) Edges(rs []*Recipe) []Edge {
 			for _, d := range deps {
 				p, ok := s.Provider(d)
 				switch {
-				case !ok:
+				case !ok || (kind == BuildDep && s.FromHost(r, d)):
 					out = append(out, Edge{From: r.Name, To: d, Kind: kind, External: true})
 				case p.Name != r.Name:
 					out = append(out, Edge{From: r.Name, To: p.Name, Kind: kind})

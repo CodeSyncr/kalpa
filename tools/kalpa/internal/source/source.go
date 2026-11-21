@@ -145,6 +145,10 @@ func decompress(r *bufio.Reader) (io.Reader, func(), error) {
 	}
 }
 
+// ErrNotArchive means the source is a plain file (a .pem bundle, a single
+// script), not a tarball. Callers place it in the tree as-is.
+var ErrNotArchive = errors.New("not a tar archive")
+
 // ErrUnsafe is returned for archive entries that would land outside the target.
 var ErrUnsafe = errors.New("unsafe archive entry")
 
@@ -316,12 +320,15 @@ func each(archive string, fn func(*tar.Header, io.Reader) error) error {
 	}
 	defer closeFn()
 	tr := tar.NewReader(r)
-	for {
+	for first := true; ; first = false {
 		h, err := tr.Next()
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
+			if first && errors.Is(err, tar.ErrHeader) {
+				return ErrNotArchive
+			}
 			return fmt.Errorf("%s: %w", archive, err)
 		}
 		if err := fn(h, tr); err != nil {

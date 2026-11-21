@@ -4,6 +4,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,7 +37,10 @@ type Options struct {
 	Signer    *sign.Signer
 	Sandbox   sandbox.Sandbox
 	Jobs      int
-	HostTools bool // stage 0: use the host's /usr instead of a sysroot from our packages
+	HostTools bool     // build with the host's /usr (cross builds) instead of a root of our packages
+	Base      []string // native builds: packages always unpacked into the root
+	Inputs    []string // extra repo folders, bound at /build/inputs/<name>
+	Hash      string   // recipe hash including inputs (default: r.Hash())
 	KeepWork  bool
 	Log       io.Writer
 }
@@ -71,15 +75,22 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	}
 	start := time.Now()
 	epoch := Epoch(r)
-	recipeHash, err := r.Hash()
-	if err != nil {
-		return nil, err
+	recipeHash := o.Hash
+	if recipeHash == "" {
+		var err error
+		if recipeHash, err = r.Hash(); err != nil {
+			return nil, err
+		}
 	}
 	o.logf("==> %s %s-%d (%s, epoch %d)", r.Name, r.Version, r.Release, o.Arch, epoch)
+	var err error
 
-	archive, err := o.Cache.Fetch(ctx, r.SourceURL(), r.Source.SHA256)
-	if err != nil {
-		return nil, err
+	archive := ""
+	local, isLocal := r.LocalSource()
+	if !isLocal {
+		if archive, err = o.Cache.Fetch(ctx, r.SourceURL(), r.Source.SHA256); err != nil {
+			return nil, err
+		}
 	}
 
 	work := filepath.Join(o.WorkDir, r.Name)
@@ -96,7 +107,20 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	if !o.KeepWork {
 		defer os.RemoveAll(work)
 	}
-	if err := source.Extract(archive, dirs["src"]); err != nil {
+	if isLocal {
+		if err := copyTree(filepath.Join(r.Dir, local), dirs["src"]); err != nil {
+			return nil, err
+		}
+	} else if err := source.Extract(archive, dirs["src"]); errors.Is(err, source.ErrNotArchive) {
+		// A single-file source lands in the tree under its URL's name.
+		b, err := os.ReadFile(archive)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dirs["src"], path.Base(r.SourceURL())), b, 0o644); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -126,6 +150,9 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		{Src: dirs["dest"], Dst: builder.DestDir, RW: true},
 		{Src: dirs["home"], Dst: builder.HomeDir, RW: true},
 		{Src: recipeDir, Dst: builder.RecipeDir},
+	}
+	for _, in := range o.Inputs {
+		binds = append(binds, sandbox.Bind{Src: in, Dst: builder.InputsDir + "/" + filepath.Base(in)})
 	}
 	if o.HostTools {
 		binds = append(binds, sandbox.Bind{Src: deps, Dst: builder.SysrootDir})
@@ -260,7 +287,7 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 		if need[pkg] {
 			return nil
 		}
-		if _, inRepo := set.Provider(pkg); hostTools && !inRepo {
+		if _, inRepo := set.Provider(pkg); hostTools && (!inRepo || set.FromHost(r, pkg)) {
 			return nil
 		}
 		need[pkg] = true
@@ -275,7 +302,11 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 		}
 		return nil
 	}
-	for _, d := range r.Deps.Build {
+	roots := append([]string{}, r.Deps.Build...)
+	if !hostTools {
+		roots = append(roots, o.Base...)
+	}
+	for _, d := range roots {
 		if err := visit(d); err != nil {
 			return err
 		}
@@ -298,7 +329,11 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 		return nil
 	}
 	// Mount points for the sandbox: the root is bound read-only.
-	for _, d := range []string{builder.SrcDir, builder.ObjDir, builder.RecipeDir, builder.HomeDir, builder.DestDir, "/proc", "/dev", "/tmp"} {
+	mounts := []string{builder.SrcDir, builder.ObjDir, builder.RecipeDir, builder.HomeDir, builder.DestDir, "/proc", "/dev", "/tmp"}
+	for _, in := range o.Inputs {
+		mounts = append(mounts, builder.InputsDir+"/"+filepath.Base(in))
+	}
+	for _, d := range mounts {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			return err
 		}
@@ -323,4 +358,35 @@ func packagesIn(dir string) (map[string]*repo.Package, error) {
 		}
 	}
 	return out, nil
+}
+
+// copyTree copies a local source folder (files, folders, symlinks) to dst.
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		out := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			return os.MkdirAll(out, 0o755)
+		case info.Mode()&os.ModeSymlink != 0:
+			t, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(t, out)
+		default:
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(out, b, info.Mode().Perm())
+		}
+	})
 }

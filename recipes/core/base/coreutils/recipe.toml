@@ -1,0 +1,19 @@
+name        = "coreutils"
+version     = "9.12"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU core utilities"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/coreutils/coreutils-${version}.tar.xz"
+sha256 = "a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"
+configure_args = ["--enable-no-install-program=kill,uptime", "gl_cv_macro_MB_CUR_MAX_good=y"]

@@ -1,0 +1,17 @@
+name        = "filesystem"
+version     = "1"
+release     = 1
+license     = ["CC0-1.0"]
+description = "Build roots only: top-level symlinks into /usr and a minimal /etc"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

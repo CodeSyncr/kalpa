@@ -1,0 +1,27 @@
+# Repo-wide build and compose policy (docs/adr/0005-native-builds.md).
+
+[build]
+# Built with the build container's tools, cross-compiled by our stage 0
+# compilers, with in-repo deps at /sysroot and /tools. Everything else builds
+# natively in a root made only of our packages.
+host = ["@toolchain", "@base", "@kernel"]
+
+# What host builds take from the build container even though recipes of the
+# same name exist (the container runs the build; our packages are the output).
+host_tools = ["make", "gawk", "m4", "bison", "texinfo", "python3", "rsync", "perl", "flex", "bc"]
+
+# Unpacked into every native build root, besides a recipe's deps.build.
+base = [
+  "filesystem", "linux-headers", "glibc", "binutils", "gcc", "gmp", "mpfr", "mpc",
+  "zlib", "ncurses", "bash", "coreutils", "diffutils", "findutils", "gawk", "grep",
+  "sed", "gzip", "tar", "xz", "bzip2", "zstd", "make", "patch", "file", "m4", "pkgconf",
+]
+
+[build.inputs]
+# Kernel recipes read the config fragments in kernel/.
+linux = ["kernel"]
+linux-rpi = ["kernel"]
+
+[compose]
+# Build-only: never in an image.
+never = ["@stage0", "filesystem"]

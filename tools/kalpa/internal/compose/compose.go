@@ -1,0 +1,822 @@
+// Package compose turns signed packages into a bootable disk image
+// (docs/adr/0006-boot-and-layout.md, 0009-images.md).
+//
+// Layout: a boot partition (ESP with systemd-boot + a UKI, or the Raspberry Pi
+// firmware partition), and usr-a, a read-only EROFS image of /usr. The root
+// file system (/etc, /var, /home) is a btrfs partition systemd-repart creates
+// on first boot from the initrd, filling the rest of the disk. /etc starts as
+// a copy of /usr/share/factory/etc.
+package compose
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/bootfmt"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/config"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/image"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/recipe"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/repo"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/sign"
+)
+
+// Options for one compose.
+type Options struct {
+	Image        *image.Image
+	Set          *recipe.Set
+	Config       *config.Config
+	RepoRoot     string
+	PkgDir       string // out/packages/<arch>
+	OutDir       string // out/images/<name>
+	WorkDir      string
+	Verifier     *sign.Verifier
+	RootPassword string // development images only; empty = no root password set
+	Log          io.Writer
+}
+
+const (
+	usrLabel  = "kalpa-usr-a"
+	rootLabel = "kalpa-var"
+	bootSize  = 512 * bootfmt.MiB
+)
+
+func (o *Options) logf(format string, a ...any) {
+	if o.Log != nil {
+		fmt.Fprintf(o.Log, format+"\n", a...)
+	}
+}
+
+// Result describes a composed image.
+type Result struct {
+	Disk     string   `json:"disk"`
+	SHA256   string   `json:"sha256"`
+	Kernel   string   `json:"kernel"`
+	Packages []string `json:"packages"`
+	Cmdline  string   `json:"cmdline"`
+	Epoch    int64    `json:"source_date_epoch"`
+}
+
+// Run composes the image.
+func Run(o Options) (*Result, error) {
+	im := o.Image
+	start := time.Now()
+	pkgs, err := o.resolve()
+	if err != nil {
+		return nil, err
+	}
+	o.logf("==> %s: %d packages", im.Name, len(pkgs))
+
+	if err := os.RemoveAll(o.WorkDir); err != nil {
+		return nil, err
+	}
+	stage := filepath.Join(o.WorkDir, "root")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		return nil, err
+	}
+	var epoch int64
+	var names []string
+	if err := unpackAll(pkgs, stage); err != nil {
+		return nil, err
+	}
+	for _, p := range pkgs {
+		names = append(names, fmt.Sprintf("%s-%s-%d", p.Meta.Name, p.Meta.Version, p.Meta.Release))
+		if p.Meta.SourceDateEpoch > epoch {
+			epoch = p.Meta.SourceDateEpoch
+		}
+	}
+
+	kver, err := o.checkKernel(stage)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.hermeticUsr(stage, kver, epoch); err != nil {
+		return nil, err
+	}
+	if err := run("depmod", "-b", stage, kver); err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(o.OutDir, 0o755); err != nil {
+		return nil, err
+	}
+	usrImg := filepath.Join(o.WorkDir, "usr.erofs")
+	usrUUID := bootfmt.DerivedGUID(im.Name + " usr " + strings.Join(names, " ")).String()
+	if err := setTimes(filepath.Join(stage, "usr"), epoch); err != nil {
+		return nil, err
+	}
+	if err := run("mkfs.erofs", "-zlz4hc", "-T", fmt.Sprint(epoch), "--all-root", "-U", usrUUID, "-L", "kalpa-usr",
+		usrImg, filepath.Join(stage, "usr")); err != nil {
+		return nil, err
+	}
+	usrSum, err := repo.FileSHA256(usrImg)
+	if err != nil {
+		return nil, err
+	}
+	usrInfo, _ := os.Stat(usrImg)
+	usrSize := im.Rootfs.SizeMB * bootfmt.MiB
+	if usrInfo.Size() > usrSize {
+		return nil, fmt.Errorf("/usr is %d MiB, more than rootfs.size_mb = %d", usrInfo.Size()/bootfmt.MiB, im.Rootfs.SizeMB)
+	}
+	o.logf("    usr: %d MiB of %d (erofs, lz4hc)", usrInfo.Size()/bootfmt.MiB, im.Rootfs.SizeMB)
+
+	initrd, err := o.buildInitrd(stage, kver, epoch)
+	if err != nil {
+		return nil, err
+	}
+	o.logf("    initrd: %d MiB", len(initrd)/bootfmt.MiB)
+
+	cmdline := o.cmdline()
+	bootImg := filepath.Join(o.WorkDir, "boot.img")
+	switch im.Boot.Method {
+	case image.BootUEFI:
+		err = o.buildESP(stage, kver, initrd, cmdline, bootImg, epoch)
+	case image.BootRPi:
+		err = o.buildPiBoot(stage, kver, initrd, cmdline, bootImg, epoch)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	disk := filepath.Join(o.OutDir, im.Name+".raw")
+	if err := o.writeDisk(disk, bootImg, usrImg, usrSize, usrSum); err != nil {
+		return nil, err
+	}
+	sum, err := repo.FileSHA256(disk)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{Disk: disk, SHA256: sum, Kernel: kver, Packages: names, Cmdline: redact(cmdline), Epoch: epoch}
+	man, _ := json.MarshalIndent(res, "", "  ")
+	if err := os.WriteFile(filepath.Join(o.OutDir, "manifest.json"), append(man, '\n'), 0o644); err != nil {
+		return nil, err
+	}
+	o.logf("    %s (%s) in %s", filepath.Base(disk), sum[:16], time.Since(start).Round(time.Second))
+	return res, nil
+}
+
+func redact(cmdline string) string {
+	var out []string
+	for _, f := range strings.Fields(cmdline) {
+		if strings.HasPrefix(f, "systemd.set_credential=passwd.") {
+			f = "systemd.set_credential=passwd.hashed-password.root:<redacted>"
+		}
+		out = append(out, f)
+	}
+	return strings.Join(out, " ")
+}
+
+// resolve expands the image's package list, adds the kernel and runtime
+// deps, drops compose.never, and opens (and verifies) every package.
+func (o *Options) resolve() ([]*repo.Package, error) {
+	have := map[string]*repo.Package{}
+	files, _ := filepath.Glob(filepath.Join(o.PkgDir, "*.kpk"))
+	sort.Strings(files)
+	for _, f := range files {
+		p, err := repo.Open(f)
+		if err != nil {
+			return nil, err
+		}
+		if cur, ok := have[p.Meta.Name]; !ok || p.Meta.Release >= cur.Meta.Release {
+			have[p.Meta.Name] = p
+		}
+	}
+	never := func(pkg string) bool {
+		r, ok := o.Set.Provider(pkg)
+		return ok && config.Matches(o.Config.Compose.Never, r)
+	}
+	var want []string
+	for _, item := range append(append([]string{}, o.Image.Packages...), o.Image.Kernel.Recipe) {
+		g, isGroup := strings.CutPrefix(item, "@")
+		if !isGroup {
+			want = append(want, item)
+			continue
+		}
+		if set, ok := o.Config.Sets[g]; ok {
+			want = append(want, set...)
+			continue
+		}
+		rs, err := o.Set.Select([]string{item})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w (define it under [sets] in kalpa.toml or as a recipes/ folder)", o.Image.File, err)
+		}
+		for _, r := range rs {
+			want = append(want, r.Provides()...)
+		}
+	}
+	picked := map[string]bool{}
+	var visit func(string, string) error
+	visit = func(pkg, from string) error {
+		if picked[pkg] || never(pkg) {
+			return nil
+		}
+		p, ok := have[pkg]
+		if !ok {
+			return fmt.Errorf("%s needs package %q, which isn't built for %s (run kalpa build --arch %s %s)", from, pkg, o.Image.Arch, o.Image.Arch, pkg)
+		}
+		if err := p.Verify(o.Verifier); err != nil {
+			return err
+		}
+		picked[pkg] = true
+		for _, d := range p.Meta.Depends {
+			if err := visit(d, pkg); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, w := range want {
+		if err := visit(w, o.Image.Name); err != nil {
+			return nil, err
+		}
+	}
+	var out []*repo.Package
+	for name := range picked {
+		out = append(out, have[name])
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Meta.Name < out[j].Meta.Name })
+	return out, nil
+}
+
+// unpackAll extracts packages into stage, refusing two packages that ship
+// the same file. Identical directories and symlinks are fine.
+func unpackAll(pkgs []*repo.Package, stage string) error {
+	type owner struct {
+		pkg  string
+		kind byte
+		link string
+	}
+	seen := map[string]owner{}
+	for _, p := range pkgs {
+		hdrs, err := p.Headers()
+		if err != nil {
+			return err
+		}
+		for _, h := range hdrs {
+			name := strings.TrimSuffix(h.Name, "/")
+			cur := owner{p.Meta.Name, h.Typeflag, h.Linkname}
+			if prev, ok := seen[name]; ok {
+				same := prev.kind == cur.kind && (cur.kind == tar.TypeDir || (cur.kind == tar.TypeSymlink && prev.link == cur.link))
+				if !same {
+					return fmt.Errorf("%s is shipped by both %s and %s", name, prev.pkg, cur.pkg)
+				}
+				continue
+			}
+			seen[name] = cur
+		}
+		if err := p.Extract(stage); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkKernel finds the one kernel in the staged tree and checks it was
+// built from the config fragments the image definition names.
+func (o *Options) checkKernel(stage string) (string, error) {
+	vm, _ := filepath.Glob(filepath.Join(stage, "usr/lib/modules/*/vmlinuz"))
+	if len(vm) != 1 {
+		return "", fmt.Errorf("expected exactly one kernel in usr/lib/modules, found %d", len(vm))
+	}
+	kver := filepath.Base(filepath.Dir(vm[0]))
+	rec, err := os.ReadFile(filepath.Join(filepath.Dir(vm[0]), "kalpa-config-fragments"))
+	if err != nil {
+		return "", fmt.Errorf("kernel %s has no kalpa-config-fragments record: %w", kver, err)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(string(rec)), "\n") {
+		if f := strings.Fields(l); len(f) == 2 {
+			got = append(got, f[1])
+		}
+	}
+	if strings.Join(got, " ") != strings.Join(o.Image.Kernel.Config, " ") {
+		return "", fmt.Errorf("kernel %s was built from %v, but %s asks for %v", kver, got, o.Image.File, o.Image.Kernel.Config)
+	}
+	return kver, nil
+}
+
+// hermeticUsr moves everything packages put outside /usr into
+// /usr/share/factory (copied into place on first boot by systemd-tmpfiles),
+// drops the merged-/usr symlinks systemd recreates itself, and writes
+// /usr/lib/os-release.
+func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
+	factory := filepath.Join(stage, "usr/share/factory")
+	var tmpfiles []string
+	ents, err := os.ReadDir(stage)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		name := e.Name()
+		full := filepath.Join(stage, name)
+		switch {
+		case name == "usr":
+		case name == "etc" || name == "var":
+			sub, err := os.ReadDir(full)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(factory, 0o755); err != nil {
+				return err
+			}
+			if err := os.Rename(full, filepath.Join(factory, name)); err != nil {
+				return err
+			}
+			for _, s := range sub {
+				tmpfiles = append(tmpfiles, fmt.Sprintf("C /%s/%s - - - - -", name, s.Name()))
+			}
+		case e.Type()&fs.ModeSymlink != 0:
+			t, _ := os.Readlink(full)
+			if !strings.HasPrefix(t, "usr/") {
+				return fmt.Errorf("top-level symlink /%s -> %s does not point into /usr", name, t)
+			}
+			os.Remove(full)
+		default:
+			return fmt.Errorf("packages may only install into /usr, /etc and /var; found /%s", name)
+		}
+	}
+	sort.Strings(tmpfiles)
+	td := filepath.Join(stage, "usr/lib/tmpfiles.d")
+	if err := os.MkdirAll(td, 0o755); err != nil {
+		return err
+	}
+	body := "# Generated by kalpa compose: first-boot copies of package defaults.\n" + strings.Join(tmpfiles, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(td, "00-kalpa-factory.conf"), []byte(body), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(stage, "usr/lib/os-release"), []byte(o.osRelease(epoch)), 0o644)
+}
+
+func (o *Options) osRelease(epoch int64) string {
+	ver := time.Unix(epoch, 0).UTC().Format("2006.01.02")
+	return fmt.Sprintf(`NAME="Kalpa OS"
+PRETTY_NAME="Kalpa OS (development)"
+ID=kalpa
+VERSION_ID=%s
+IMAGE_ID=%s
+IMAGE_VERSION=%s
+HOME_URL="https://kalpa.dev"
+ANSI_COLOR="38;2;47;107;79"
+`, ver, o.Image.Name, ver)
+}
+
+func (o *Options) cmdline() string {
+	c := []string{
+		"mount.usr=PARTLABEL=" + usrLabel, "mount.usrfstype=erofs", "mount.usrflags=ro",
+		"root=PARTLABEL=" + rootLabel, "rootfstype=btrfs", "rootflags=compress=zstd:1", "rw",
+	}
+	switch {
+	case o.Image.Boot.Method == image.BootRPi:
+		c = append(c, "console=serial0,115200", "console=tty1")
+	case o.Image.Arch == "aarch64":
+		c = append(c, "console=tty0", "console=ttyAMA0,115200")
+	default:
+		c = append(c, "console=tty0", "console=ttyS0,115200")
+	}
+	if o.RootPassword != "" {
+		c = append(c, "systemd.set_credential=passwd.hashed-password.root:"+o.RootPassword)
+	}
+	return strings.Join(c, " ")
+}
+
+// initrdKeep reports whether a /usr path from the staged root goes into the initrd.
+func initrdKeep(rel string) bool {
+	keepDirs := []string{"usr/lib/systemd/", "usr/lib/udev/", "usr/lib/repart.d/", "usr/lib/sysusers.d/", "usr/lib/modprobe.d/"}
+	dropDirs := []string{"usr/lib/systemd/boot/", "usr/lib/systemd/user/", "usr/lib/systemd/user-generators/", "usr/lib/systemd/catalog/", "usr/lib/systemd/ukify"}
+	for _, d := range dropDirs {
+		if strings.HasPrefix(rel, d) {
+			return false
+		}
+	}
+	for _, d := range keepDirs {
+		if strings.HasPrefix(rel, d) {
+			return true
+		}
+	}
+	base := path.Base(rel)
+	if strings.HasPrefix(rel, "usr/bin/") || strings.HasPrefix(rel, "usr/sbin/") {
+		switch {
+		case strings.HasPrefix(base, "systemd-"), strings.HasPrefix(base, "mkfs."), strings.HasPrefix(base, "fsck"):
+			return true
+		}
+		switch base {
+		case "bash", "sh", "systemctl", "udevadm", "journalctl", "mount", "umount", "sulogin", "blkid",
+			"btrfs", "kmod", "modprobe", "insmod", "rmmod", "lsmod", "ls", "cat", "mkdir", "ln", "rm", "cp",
+			"echo", "sleep", "true", "false", "uname", "dmesg", "less", "loadkeys", "setfont", "e2fsck":
+			return true
+		}
+	}
+	// Libraries systemd opens at run time (dlopen) rather than linking.
+	for _, l := range []string{"libkmod.so", "liblzma.so", "libzstd.so", "liblz4.so", "libcrypt.so", "libblkid.so", "libmount.so", "libfdisk.so"} {
+		if strings.HasPrefix(rel, "usr/lib/"+l) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildInitrd copies what systemd needs to boot into a cpio, plus every
+// shared library those binaries link against (found from their ELF headers).
+func (o *Options) buildInitrd(stage, kver string, epoch int64) ([]byte, error) {
+	dir := filepath.Join(o.WorkDir, "initrd")
+	var paths []string
+	err := filepath.WalkDir(filepath.Join(stage, "usr"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(stage, p)
+		rel = filepath.ToSlash(rel)
+		if !d.IsDir() && initrdKeep(rel) {
+			paths = append(paths, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Library closure.
+	libs := map[string]bool{}
+	queue := append([]string{}, paths...)
+	for len(queue) > 0 {
+		rel := queue[0]
+		queue = queue[1:]
+		for _, need := range elfNeeds(filepath.Join(stage, rel)) {
+			lib := "usr/lib/" + need
+			if libs[lib] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(stage, lib)); err != nil {
+				continue // the loader itself, or a library outside /usr/lib
+			}
+			libs[lib] = true
+			queue = append(queue, lib)
+			// Follow symlinks to the real file too.
+			if t, err := filepath.EvalSymlinks(filepath.Join(stage, lib)); err == nil {
+				r, _ := filepath.Rel(stage, t)
+				r = filepath.ToSlash(r)
+				if !libs[r] {
+					libs[r] = true
+					queue = append(queue, r)
+				}
+			}
+		}
+	}
+	loaders, _ := filepath.Glob(filepath.Join(stage, "usr/lib/ld-linux*"))
+	for _, l := range loaders {
+		r, _ := filepath.Rel(stage, l)
+		libs[filepath.ToSlash(r)] = true
+		if t, err := filepath.EvalSymlinks(l); err == nil {
+			r, _ := filepath.Rel(stage, t)
+			libs[filepath.ToSlash(r)] = true
+		}
+	}
+	for l := range libs {
+		paths = append(paths, l)
+	}
+	set := map[string]bool{}
+	for _, p := range paths {
+		if set[p] {
+			continue
+		}
+		set[p] = true
+		if err := copyEntry(stage, dir, p); err != nil {
+			return nil, err
+		}
+	}
+	// Skeleton: merged-/usr links, mount points, and the files systemd checks.
+	for _, d := range []string{"dev", "proc", "sys", "run", "tmp", "sysroot", "etc", "root", "var"} {
+		os.MkdirAll(filepath.Join(dir, d), 0o755)
+	}
+	for l, t := range map[string]string{"bin": "usr/bin", "sbin": "usr/sbin", "lib": "usr/lib", "lib64": "usr/lib", "init": "usr/lib/systemd/systemd"} {
+		if err := os.Symlink(t, filepath.Join(dir, l)); err != nil {
+			return nil, err
+		}
+	}
+	rel := strings.Replace(o.osRelease(epoch), `PRETTY_NAME="Kalpa OS (development)"`, `PRETTY_NAME="Kalpa OS initrd"`, 1)
+	etc := map[string]string{
+		"etc/initrd-release": rel,
+		"etc/passwd":         "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:Nobody:/:/usr/bin/false\n",
+		"etc/group":          initrdGroups,
+		"etc/nsswitch.conf":  "passwd: files\ngroup: files\nshadow: files\n",
+	}
+	for p, body := range etc {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	os.Symlink("initrd-release", filepath.Join(dir, "etc/os-release"))
+	all, err := repo.Collect(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := setTimes(dir, epoch); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	enc, err := zstd.NewWriter(&buf, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		return nil, err
+	}
+	if err := bootfmt.WriteCpio(enc, dir, all, epoch); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// Groups udev rules and systemd refer to in the initrd.
+const initrdGroups = `root:x:0:
+tty:x:5:
+disk:x:6:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+dialout:x:18:
+floppy:x:19:
+tape:x:33:
+audio:x:63:
+video:x:39:
+utmp:x:22:
+input:x:97:
+kvm:x:61:
+render:x:98:
+sgx:x:99:
+lp:x:7:
+adm:x:4:
+systemd-journal:x:190:
+nogroup:x:65534:
+`
+
+func elfNeeds(file string) []string {
+	f, err := elf.Open(file)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	libs, _ := f.ImportedLibraries()
+	return libs
+}
+
+func copyEntry(srcRoot, dstRoot, rel string) error {
+	src := filepath.Join(srcRoot, rel)
+	dst := filepath.Join(dstRoot, rel)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		t, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(t, dst)
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, fi.Mode().Perm())
+}
+
+func (o *Options) buildESP(stage, kver string, initrd []byte, cmdline, out string, epoch int64) error {
+	efiArch := map[string]string{"x86_64": "x64", "aarch64": "aa64"}[o.Image.Arch]
+	efiBoot := map[string]string{"x86_64": "BOOTX64.EFI", "aarch64": "BOOTAA64.EFI"}[o.Image.Arch]
+	stub, err := os.ReadFile(filepath.Join(stage, "usr/lib/systemd/boot/efi/linux"+efiArch+".efi.stub"))
+	if err != nil {
+		return fmt.Errorf("systemd-stub: %w", err)
+	}
+	kernel, err := os.ReadFile(filepath.Join(stage, "usr/lib/modules", kver, "vmlinuz"))
+	if err != nil {
+		return err
+	}
+	osrel, err := os.ReadFile(filepath.Join(stage, "usr/lib/os-release"))
+	if err != nil {
+		return err
+	}
+	uki, err := bootfmt.BuildUKI(stub, []bootfmt.UKISection{
+		{Name: ".osrel", Data: osrel},
+		{Name: ".cmdline", Data: []byte(cmdline + "\x00")},
+		{Name: ".uname", Data: []byte(kver)},
+		{Name: ".initrd", Data: initrd},
+		{Name: ".linux", Data: kernel},
+	})
+	if err != nil {
+		return err
+	}
+	sdboot, err := os.ReadFile(filepath.Join(stage, "usr/lib/systemd/boot/efi/systemd-boot"+efiArch+".efi"))
+	if err != nil {
+		return fmt.Errorf("systemd-boot: %w", err)
+	}
+	tree := filepath.Join(o.WorkDir, "esp")
+	files := map[string][]byte{
+		"EFI/BOOT/" + efiBoot:                         sdboot,
+		"EFI/systemd/systemd-boot" + efiArch + ".efi": sdboot,
+		"EFI/Linux/" + o.Image.Name + ".efi":          uki,
+		"loader/loader.conf":                          []byte("timeout 0\nconsole-mode keep\n"),
+	}
+	if err := writeTree(tree, files, epoch); err != nil {
+		return err
+	}
+	os.WriteFile(filepath.Join(o.OutDir, o.Image.Name+".efi"), uki, 0o644)
+	return fatImage(out, tree, "KALPA-ESP", o.Image.Name)
+}
+
+func (o *Options) buildPiBoot(stage, kver string, initrd []byte, cmdline, out string, epoch int64) error {
+	mod := filepath.Join(stage, "usr/lib/modules", kver)
+	kernel, err := os.ReadFile(filepath.Join(mod, "vmlinuz"))
+	if err != nil {
+		return err
+	}
+	files := map[string][]byte{
+		"kernel_2712.img": kernel,
+		"initrd.img":      initrd,
+		"cmdline.txt":     []byte(cmdline + "\n"),
+		"config.txt": []byte(`# Kalpa OS: Raspberry Pi 5
+arm_64bit=1
+kernel=kernel_2712.img
+initramfs initrd.img followkernel
+enable_uart=1
+disable_overscan=1
+dtparam=pciex1
+`),
+	}
+	dtbs, _ := filepath.Glob(filepath.Join(mod, "dtb/broadcom/bcm2712*.dtb"))
+	if len(dtbs) == 0 {
+		return fmt.Errorf("kernel %s has no bcm2712 device trees in %s/dtb/broadcom", kver, mod)
+	}
+	for _, d := range dtbs {
+		b, err := os.ReadFile(d)
+		if err != nil {
+			return err
+		}
+		files[filepath.Base(d)] = b
+	}
+	ovl, _ := filepath.Glob(filepath.Join(mod, "dtb/overlays/*"))
+	for _, d := range ovl {
+		b, err := os.ReadFile(d)
+		if err != nil {
+			return err
+		}
+		files["overlays/"+filepath.Base(d)] = b
+	}
+	tree := filepath.Join(o.WorkDir, "piboot")
+	if err := writeTree(tree, files, epoch); err != nil {
+		return err
+	}
+	return fatImage(out, tree, "KALPA-BOOT", o.Image.Name)
+}
+
+func writeTree(root string, files map[string][]byte, epoch int64) error {
+	for p, b := range files {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, b, 0o644); err != nil {
+			return err
+		}
+	}
+	return setTimes(root, epoch)
+}
+
+// fatImage makes a FAT32 image of bootSize holding tree, with a volume ID
+// derived from seed and fixed timestamps.
+func fatImage(out, tree, label, seed string) error {
+	os.Remove(out)
+	id := bootfmt.DerivedGUID(seed + " fat")
+	vol := hex.EncodeToString(id[:4])
+	if err := run("mkfs.vfat", "-F", "32", "-n", label, "-i", vol, "--invariant", "-C", out, fmt.Sprint(bootSize/1024)); err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(tree)
+	if err != nil {
+		return err
+	}
+	args := []string{"-s", "-m", "-i", out}
+	for _, e := range ents {
+		args = append(args, filepath.Join(tree, e.Name()))
+	}
+	args = append(args, "::")
+	cmd := exec.Command("mcopy", args...)
+	cmd.Env = append(os.Environ(), "MTOOLS_SKIP_CHECK=1", "TZ=UTC")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("mcopy: %v: %s", err, out)
+	}
+	return nil
+}
+
+func (o *Options) writeDisk(disk, bootImg, usrImg string, usrSize int64, usrSum string) error {
+	usrType := map[string]string{"x86_64": bootfmt.TypeUsrX86_64, "aarch64": bootfmt.TypeUsrArm64}[o.Image.Arch]
+	bootStart := int64(bootfmt.MiB)
+	usrStart := bootStart + bootSize
+	size := usrStart + usrSize + bootfmt.MiB // room for the backup GPT
+	bootF, err := os.Open(bootImg)
+	if err != nil {
+		return err
+	}
+	defer bootF.Close()
+	usrF, err := os.Open(usrImg)
+	if err != nil {
+		return err
+	}
+	defer usrF.Close()
+	bootLabel := "ESP"
+	if o.Image.Boot.Method == image.BootRPi {
+		bootLabel = "KALPA-BOOT"
+	}
+	parts := []bootfmt.Partition{
+		{Type: bootfmt.TypeESP, ID: bootfmt.DerivedGUID(o.Image.Name + " boot " + usrSum), Label: bootLabel, Start: bootStart, Size: bootSize, Data: bootF},
+		{Type: usrType, ID: bootfmt.DerivedGUID(o.Image.Name + " usr-a " + usrSum), Label: usrLabel, Start: usrStart, Size: usrSize, Data: usrF},
+	}
+	tmp := disk + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(size); err != nil {
+		f.Close()
+		return err
+	}
+	if err := bootfmt.WriteGPT(f, size, bootfmt.DerivedGUID(o.Image.Name+" disk "+usrSum), parts); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, disk)
+}
+
+func setTimes(root string, epoch int64) error {
+	t := time.Unix(epoch, 0)
+	var dirs []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		return os.Chtimes(p, t, t)
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chtimes(dirs[i], t, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func run(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		var ee *exec.Error
+		if errors.As(err, &ee) {
+			return fmt.Errorf("%s not found: compose runs in the build container (kalpa compose on macOS does that)", name)
+		}
+		return fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out.String())
+	}
+	return nil
+}
+
+// HashPassword makes a SHA-512 crypt hash with a salt derived from the image
+// name, using the build container's openssl.
+func HashPassword(pw, seed string) (string, error) {
+	sum := sha256.Sum256([]byte("kalpa salt " + seed))
+	salt := hex.EncodeToString(sum[:8])
+	out, err := exec.Command("openssl", "passwd", "-6", "-salt", salt, pw).Output()
+	if err != nil {
+		return "", fmt.Errorf("openssl passwd: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}

@@ -1,0 +1,19 @@
+name        = "bash"
+version     = "5.3"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU Bourne-again shell; also /usr/bin/sh"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/bash/bash-${version}.tar.gz"
+sha256 = "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers", "ncurses"]
+runtime = ["glibc", "ncurses"]
+
+[build]
+system = "custom"
+script = "build.sh"
+configure_args = ["--without-bash-malloc", "--with-curses", "bash_cv_strtold_broken=no"]

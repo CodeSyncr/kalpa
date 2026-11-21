@@ -1,0 +1,18 @@
+name        = "file"
+version     = "5.48"
+release     = 1
+license     = ["BSD-2-Clause"]
+description = "File type detection and libmagic"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://astron.com/pub/file/file-${version}.tar.gz"
+sha256 = "ed14656883b23a364b4057c05595d93252da9bc473d30106519519d0da141283"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils", "glibc", "linux-headers", "zlib", "xz", "bzip2", "zstd"]
+runtime = ["glibc", "zlib", "xz", "bzip2", "zstd"]
+
+[build]
+system = "custom"
+script = "build.sh"
