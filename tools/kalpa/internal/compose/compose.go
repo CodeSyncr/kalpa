@@ -474,10 +474,13 @@ func (o *Options) cmdline() string {
 	switch {
 	case o.Image.Boot.Method == image.BootRPi:
 		c = append(c, "console=serial0,115200", "console=tty1")
+	// The last console= is /dev/console (systemd's status output and its
+	// first-boot questions): the screen. The serial port still gets kernel
+	// messages and a login prompt.
 	case o.Image.Arch == "aarch64":
-		c = append(c, "console=tty0", "console=ttyAMA0,115200")
+		c = append(c, "console=ttyAMA0,115200", "console=tty0")
 	default:
-		c = append(c, "console=tty0", "console=ttyS0,115200")
+		c = append(c, "console=ttyS0,115200", "console=tty0")
 	}
 	if o.RootPassword != "" {
 		c = append(c, "systemd.set_credential=passwd.hashed-password.root:"+o.RootPassword)
