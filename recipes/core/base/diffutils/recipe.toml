@@ -16,3 +16,4 @@ runtime = ["glibc"]
 [build]
 system = "custom"
 script = "build.sh"
+configure_args = ["gl_cv_func_strcasecmp_works=y"]
