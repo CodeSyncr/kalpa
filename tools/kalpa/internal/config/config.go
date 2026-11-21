@@ -108,14 +108,35 @@ func (c *Config) InputDirs(r *recipe.Recipe) []string {
 	return out
 }
 
-// RecipeHash is r.Hash() extended with its extra inputs, so a change to a
-// kernel config fragment rebuilds the kernel.
+// RepoDir is the absolute folder of r's repo: source, or "".
+func (c *Config) RepoDir(r *recipe.Recipe) string {
+	if p, ok := r.RepoSource(); ok {
+		return filepath.Join(c.root, p)
+	}
+	return ""
+}
+
+// SkipInRepoSource reports whether a file or folder of a repo: source stays
+// out of the build and its hash (build outputs and editor clutter).
+func SkipInRepoSource(name string) bool {
+	switch name {
+	case "target", ".git", "node_modules", ".DS_Store":
+		return true
+	}
+	return false
+}
+
+// RecipeHash is r.Hash() extended with its extra inputs and repo: source, so
+// a change to a kernel config fragment or to our own code rebuilds it.
 func (c *Config) RecipeHash(r *recipe.Recipe) (string, error) {
 	h, err := r.Hash()
 	if err != nil {
 		return "", err
 	}
 	dirs := c.InputDirs(r)
+	if rd := c.RepoDir(r); rd != "" {
+		dirs = append(dirs, rd)
+	}
 	if len(dirs) == 0 {
 		return h, nil
 	}
@@ -123,8 +144,17 @@ func (c *Config) RecipeHash(r *recipe.Recipe) (string, error) {
 	io.WriteString(sum, h)
 	for _, d := range dirs {
 		err := filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
-			if err != nil || !e.Type().IsRegular() || e.Name() == ".DS_Store" {
+			if err != nil {
 				return err
+			}
+			if SkipInRepoSource(e.Name()) {
+				if e.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !e.Type().IsRegular() {
+				return nil
 			}
 			rel, _ := filepath.Rel(c.root, p)
 			fmt.Fprintf(sum, "\x00%s\x00", filepath.ToSlash(rel))

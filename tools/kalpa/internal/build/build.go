@@ -37,23 +37,31 @@ type Options struct {
 	Signer    *sign.Signer
 	Sandbox   sandbox.Sandbox
 	Jobs      int
-	HostTools bool     // build with the host's /usr (cross builds) instead of a root of our packages
-	Base      []string // native builds: packages always unpacked into the root
-	Inputs    []string // extra repo folders, bound at /build/inputs/<name>
-	Hash      string   // recipe hash including inputs (default: r.Hash())
+	HostTools bool                   // build with the host's /usr (cross builds) instead of a root of our packages
+	Base      []string               // native builds: packages always unpacked into the root
+	Inputs    []string               // extra repo folders, bound at /build/inputs/<name>
+	Hash      string                 // recipe hash including inputs (default: r.Hash())
+	RepoSrc   string                 // absolute folder of a repo: source
+	SkipSrc   func(name string) bool // files of RepoSrc left out of the build
 	KeepWork  bool
 	Log       io.Writer
 }
 
 // Epoch is SOURCE_DATE_EPOCH for r: $SOURCE_DATE_EPOCH if set, else the time
 // of the last commit touching the recipe folder, else FallbackEpoch.
-func Epoch(r *recipe.Recipe) int64 {
+func Epoch(r *recipe.Recipe, more ...string) int64 {
 	if v := os.Getenv("SOURCE_DATE_EPOCH"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			return n
 		}
 	}
-	out, err := exec.Command("git", "-C", r.Dir, "log", "-1", "--format=%ct", "--", ".").Output()
+	args := []string{"-C", r.Dir, "log", "-1", "--format=%ct", "--", "."}
+	for _, m := range more {
+		if rel, err := filepath.Rel(r.Dir, m); err == nil {
+			args = append(args, rel)
+		}
+	}
+	out, err := exec.Command("git", args...).Output()
 	if err == nil {
 		if n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil && n > 0 {
 			return n
@@ -74,7 +82,11 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		return nil, fmt.Errorf("%s does not build for %s (arch = %v)", r.Name, o.Arch, r.Arch)
 	}
 	start := time.Now()
-	epoch := Epoch(r)
+	var epochPaths []string
+	if o.RepoSrc != "" {
+		epochPaths = append(epochPaths, o.RepoSrc)
+	}
+	epoch := Epoch(r, epochPaths...)
 	recipeHash := o.Hash
 	if recipeHash == "" {
 		var err error
@@ -87,7 +99,8 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 
 	archive := ""
 	local, isLocal := r.LocalSource()
-	if !isLocal {
+	_, isRepo := r.RepoSource()
+	if !isLocal && !isRepo {
 		if archive, err = o.Cache.Fetch(ctx, r.SourceURL(), r.Source.SHA256); err != nil {
 			return nil, err
 		}
@@ -116,7 +129,11 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	if !o.KeepWork {
 		defer os.RemoveAll(work)
 	}
-	if isLocal {
+	if o.RepoSrc != "" {
+		if err := copyTreeSkip(o.RepoSrc, dirs["src"], o.SkipSrc); err != nil {
+			return nil, err
+		}
+	} else if isLocal {
 		if err := copyTree(filepath.Join(r.Dir, local), dirs["src"]); err != nil {
 			return nil, err
 		}
@@ -397,10 +414,19 @@ func packagesIn(dir string) (map[string]*repo.Package, error) {
 }
 
 // copyTree copies a local source folder (files, folders, symlinks) to dst.
-func copyTree(src, dst string) error {
+func copyTree(src, dst string) error { return copyTreeSkip(src, dst, nil) }
+
+// copyTreeSkip copies src to dst, leaving out names skip reports.
+func copyTreeSkip(src, dst string, skip func(string) bool) error {
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if skip != nil && p != src && skip(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		rel, _ := filepath.Rel(src, p)
 		out := filepath.Join(dst, rel)

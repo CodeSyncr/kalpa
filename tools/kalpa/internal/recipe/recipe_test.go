@@ -296,3 +296,51 @@ func TestHashCoversPatches(t *testing.T) {
 		t.Error("hash did not change when a patch changed")
 	}
 }
+
+func TestExtraSources(t *testing.T) {
+	root := t.TempDir()
+	body := strings.Replace(simple("rust", nil, nil), "[deps]", `[[source.extra]]
+url = "https://example.org/stage0-${version}-x86_64.tar.xz"
+sha256 = "`+sha+`"
+arch = "x86_64"
+[[source.extra]]
+url = "https://example.org/common.tar.xz"
+sha256 = "`+sha+`"
+[deps]`, 1)
+	dir := write(t, root, "recipes/core/rust", body)
+	r, err := Load(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.ExtraFor("x86_64"); len(got) != 2 || got[0].URL != "https://example.org/stage0-1.0-x86_64.tar.xz" {
+		t.Errorf("x86_64 extras = %+v", got)
+	}
+	if got := r.ExtraFor("aarch64"); len(got) != 1 {
+		t.Errorf("aarch64 extras = %+v", got)
+	}
+	bad := strings.Replace(body, `arch = "x86_64"`, `arch = "riscv"`, 1)
+	dir = write(t, root, "recipes/core/rust", bad)
+	if _, err := Load(root, dir); err == nil || !strings.Contains(err.Error(), "riscv") {
+		t.Errorf("bad arch accepted: %v", err)
+	}
+}
+
+func TestRepoSource(t *testing.T) {
+	root := t.TempDir()
+	body := strings.Replace(simple("kalpad", nil, nil), `url = "https://example.org/kalpad-${version}.tar.gz"
+sha256 = "`+sha+`"`, `url = "repo:daemons/kalpad"`, 1)
+	dir := write(t, root, "recipes/core/kalpad", body)
+	r, err := Load(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := r.RepoSource(); !ok || p != "daemons/kalpad" {
+		t.Errorf("RepoSource = %q, %v", p, ok)
+	}
+	for _, u := range []string{"repo:../etc", "repo:/abs", "repo:"} {
+		dir := write(t, root, "recipes/core/kalpad", strings.Replace(body, "repo:daemons/kalpad", u, 1))
+		if _, err := Load(root, dir); err == nil {
+			t.Errorf("%s accepted", u)
+		}
+	}
+}
