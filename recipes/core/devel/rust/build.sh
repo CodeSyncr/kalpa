@@ -35,6 +35,7 @@ locked-deps = true
 submodules = false
 python = "python3"
 jobs = $KALPA_JOBS
+description = "Kalpa OS"
 
 [install]
 prefix = "/usr"
@@ -42,7 +43,6 @@ sysconfdir = "/etc"
 
 [rust]
 channel = "stable"
-description = "Kalpa OS"
 debuginfo-level = 0
 lld = false
 rpath = false
