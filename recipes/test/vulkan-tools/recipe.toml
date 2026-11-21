@@ -1,0 +1,18 @@
+name        = "vulkan-tools"
+version     = "1.4.363.0"
+release     = 1
+license     = ["Apache-2.0"]
+description = "vkcube and vulkaninfo (Gate 3)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/KhronosGroup/Vulkan-Tools/archive/refs/tags/vulkan-sdk-${version}.tar.gz"
+sha256 = "6cbeb83294434e636a0c78760f1a6dfe3e50c1bab0cffa154603ce73e70508f1"
+
+[deps]
+build   = ["cmake", "ninja", "python", "vulkan-headers", "vulkan-loader", "wayland", "wayland-protocols", "glslang"]
+runtime = ["glibc", "gcc-libs", "vulkan-loader", "wayland"]
+
+[build]
+system = "cmake"
+configure_args = ["-DBUILD_CUBE=ON", "-DBUILD_VULKANINFO=ON", "-DBUILD_ICD=OFF", "-DBUILD_TESTS=OFF", "-DBUILD_WSI_XCB_SUPPORT=OFF", "-DBUILD_WSI_XLIB_SUPPORT=OFF", "-DBUILD_WSI_WAYLAND_SUPPORT=ON", "-DBUILD_WSI_DIRECTFB_SUPPORT=OFF", "-DBUILD_WSI_DISPLAY_SUPPORT=ON", "-DBUILD_WERROR=OFF"]

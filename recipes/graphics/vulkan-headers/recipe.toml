@@ -1,0 +1,18 @@
+name        = "vulkan-headers"
+version     = "1.4.363.0"
+release     = 1
+license     = ["Apache-2.0"]
+description = "Vulkan API headers and registry"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-${version}.tar.gz"
+sha256 = "4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e"
+
+[deps]
+build   = ["cmake", "ninja"]
+runtime = []
+
+[build]
+system = "cmake"
+configure_args = ["-DVULKAN_HEADERS_ENABLE_TESTS=OFF", "-DVULKAN_HEADERS_ENABLE_MODULE=OFF"]

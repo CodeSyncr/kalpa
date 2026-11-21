@@ -1,0 +1,18 @@
+name        = "font-noto-sans"
+version     = "2.015"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Sans: Latin, Greek and Cyrillic"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/notofonts/latin-greek-cyrillic/releases/download/NotoSans-v${version}/NotoSans-v${version}.zip"
+sha256 = "0c34df072a3fa7efbb7cbf34950e1f971a4447cffe365d3a359e2d4089b958f5"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

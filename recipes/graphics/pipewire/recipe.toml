@@ -1,0 +1,18 @@
+name        = "pipewire"
+version     = "1.6.11"
+release     = 1
+license     = ["MIT"]
+description = "Audio and video server (PulseAudio, JACK and ALSA clients included)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/${version}/pipewire-${version}.tar.gz"
+sha256 = "f3f70c4af173cc93d05070a9d412efe3ef5889bdf4ac32298e2c0d9ae1350559"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "alsa-lib", "dbus", "systemd", "bluez", "sbc", "glib", "libsndfile", "readline", "linux-pam"]
+runtime = ["glibc", "alsa-lib", "dbus", "systemd", "bluez", "sbc", "glib", "libsndfile", "readline"]
+
+[build]
+system = "meson"
+configure_args = ["-Dsession-managers=[]", "-Dexamples=disabled", "-Dtests=disabled", "-Dinstalled_tests=disabled", "-Dman=disabled", "-Ddocs=disabled", "-Dgstreamer=disabled", "-Dgstreamer-device-provider=disabled", "-Dlibsystemd=enabled", "-Dlogind=enabled", "-Dsystemd-system-service=disabled", "-Dsystemd-user-service=enabled", "-Dselinux=disabled", "-Dpipewire-alsa=enabled", "-Dpipewire-jack=enabled", "-Djack-devel=false", "-Dpipewire-v4l2=disabled", "-Djack=disabled", "-Dalsa=enabled", "-Dbluez5=enabled", "-Dbluez5-backend-native-mm=disabled", "-Dbluez5-backend-ofono=disabled", "-Dbluez5-backend-hsphfpd=disabled", "-Dbluez5-codec-aptx=disabled", "-Dbluez5-codec-ldac=disabled", "-Dbluez5-codec-aac=disabled", "-Dbluez5-codec-lc3plus=disabled", "-Dbluez5-codec-opus=disabled", "-Dbluez5-codec-lc3=disabled", "-Dbluez5-codec-g722=disabled", "-Dbluez5-plc-spandsp=disabled", "-Dffmpeg=disabled", "-Dpw-cat-ffmpeg=disabled", "-Dlibcamera=disabled", "-Dvulkan=disabled", "-Dv4l2=disabled", "-Dx11=disabled", "-Dx11-xfixes=disabled", "-Dlibcanberra=disabled", "-Decho-cancel-webrtc=disabled", "-Droc=disabled", "-Davahi=disabled", "-Dlibpulse=disabled", "-Dlibusb=disabled", "-Dsdl2=disabled", "-Dsndfile=enabled", "-Dpw-cat=enabled", "-Dlibmysofa=disabled", "-Draop=disabled", "-Dlv2=disabled", "-Dlibffado=disabled", "-Dopus=disabled", "-Dgsettings=disabled", "-Dgsettings-pulse-schema=disabled", "-Dsnap=disabled", "-Debur128=disabled", "-Dfftw=disabled", "-Donnxruntime=disabled", "-Dcompress-offload=disabled", "-Dlegacy-rtkit=false", "-Dflatpak=disabled", "-Dreadline=enabled", "-Davb=disabled", "-Dudev=enabled", "-Dudevrulesdir=/usr/lib/udev/rules.d", "-Dpam-defaults-install=false", "-Drlimits-install=false"]

@@ -19,3 +19,6 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0012](0012-signing.md) | Signing keys and Secure Boot | Accepted |
 | [0013](0013-etc-merge.md) | Three-way merge of /etc | Accepted |
 | [0014](0014-rust-and-own-code.md) | Rust toolchain, extra sources, building our own code | Accepted |
+| [0015](0015-graphics-stack.md) | Graphics, audio and input stack | Accepted |
+| [0016](0016-fonts.md) | Fonts from upstream release files | Accepted |
+| [0017](0017-gate3-in-qemu.md) | Gate 3 in QEMU, hardware later | Accepted |

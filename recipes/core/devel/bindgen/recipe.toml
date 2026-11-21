@@ -1,0 +1,17 @@
+name        = "bindgen"
+version     = "0.73.2"
+release     = 1
+license     = ["BSD-3-Clause"]
+description = "Rust FFI bindings generator (Mesa's NVK and Panfrost compilers)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://static.crates.io/crates/bindgen-cli/${version}/download"
+sha256 = "5622e043625b6d1f32c84f53699690a44d1419e657879de26eb252699f5ebb7c"
+
+[deps]
+build   = ["rust"]
+runtime = ["glibc", "gcc-libs", "llvm-libs"]
+
+[build]
+system = "cargo"

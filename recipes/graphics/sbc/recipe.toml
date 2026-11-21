@@ -1,0 +1,18 @@
+name        = "sbc"
+version     = "2.2"
+release     = 1
+license     = ["GPL-2.0-or-later", "LGPL-2.1-or-later"]
+description = "Bluetooth SBC audio codec"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/bluetooth/sbc-${version}.tar.xz"
+sha256 = "a1ada76ef35e5af9c2fbd063754dc9e37a8d989417c6eb1ecebb089b1383ae9e"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-tester"]

@@ -1,0 +1,18 @@
+name        = "libdrm"
+version     = "2.4.134"
+release     = 1
+license     = ["MIT"]
+description = "Kernel DRM interface library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://dri.freedesktop.org/libdrm/libdrm-${version}.tar.xz"
+sha256 = "ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "systemd"]
+runtime = ["glibc"]
+
+[build]
+system = "meson"
+configure_args = ["-Dintel=disabled", "-Dradeon=enabled", "-Damdgpu=enabled", "-Dnouveau=enabled", "-Dvc4=enabled", "-Dvmwgfx=disabled", "-Domap=disabled", "-Dexynos=disabled", "-Dfreedreno=disabled", "-Dtegra=disabled", "-Detnaviv=disabled", "-Dcairo-tests=disabled", "-Dman-pages=disabled", "-Dvalgrind=disabled", "-Dinstall-test-programs=false", "-Dudev=true", "-Dtests=false"]

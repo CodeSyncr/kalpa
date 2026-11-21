@@ -1,0 +1,18 @@
+name        = "python-pyyaml"
+version     = "6.0.4"
+release     = 1
+license     = ["MIT"]
+description = "YAML for Python, pure-Python build (Mesa build dependency)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://files.pythonhosted.org/packages/76/b8/c0b780928e2fb1c87e9e375818c6f121da2398b071012d1747be300b83f4/pyyaml-${version}.tar.gz"
+sha256 = "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a"
+
+[deps]
+build   = ["python"]
+runtime = ["python"]
+
+[build]
+system = "custom"
+script = "build.sh"

@@ -1,0 +1,18 @@
+name        = "mtdev"
+version     = "1.1.7"
+release     = 1
+license     = ["MIT"]
+description = "Multitouch protocol translation library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://bitmath.org/code/mtdev/mtdev-${version}.tar.bz2"
+sha256 = "a107adad2101fecac54ac7f9f0e0a0dd155d954193da55c2340c97f2ff1d814e"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

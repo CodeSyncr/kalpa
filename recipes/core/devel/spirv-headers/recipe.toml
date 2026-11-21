@@ -1,0 +1,18 @@
+name        = "spirv-headers"
+version     = "1.4.363.0"
+release     = 1
+license     = ["MIT"]
+description = "SPIR-V headers and grammar"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-${version}.tar.gz"
+sha256 = "5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9"
+
+[deps]
+build   = ["cmake", "ninja"]
+runtime = []
+
+[build]
+system = "cmake"
+configure_args = ["-DSPIRV_HEADERS_ENABLE_TESTS=OFF"]

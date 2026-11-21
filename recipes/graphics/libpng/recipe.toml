@@ -1,0 +1,18 @@
+name        = "libpng"
+version     = "1.6.59"
+release     = 1
+license     = ["Libpng"]
+description = "PNG image library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://downloads.sourceforge.net/libpng/libpng-${version}.tar.xz"
+sha256 = "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389"
+
+[deps]
+build   = ["zlib"]
+runtime = ["glibc", "zlib"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

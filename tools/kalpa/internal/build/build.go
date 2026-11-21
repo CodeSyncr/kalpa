@@ -112,7 +112,7 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		if err != nil {
 			return nil, err
 		}
-		extras[path.Base(e.URL)] = p
+		extras[e.FileName()] = p
 	}
 
 	work := filepath.Join(o.WorkDir, r.Name)

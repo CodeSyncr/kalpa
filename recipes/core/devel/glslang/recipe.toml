@@ -1,0 +1,18 @@
+name        = "glslang"
+version     = "16.6.0"
+release     = 1
+license     = ["BSD-3-Clause", "Apache-2.0"]
+description = "GLSL/HLSL to SPIR-V compiler (Mesa's internal shaders)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/KhronosGroup/glslang/archive/refs/tags/${version}.tar.gz"
+sha256 = "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2"
+
+[deps]
+build   = ["cmake", "ninja", "python", "spirv-headers", "spirv-tools"]
+runtime = ["glibc", "gcc-libs", "spirv-tools"]
+
+[build]
+system = "cmake"
+configure_args = ["-DALLOW_EXTERNAL_SPIRV_TOOLS=ON", "-DBUILD_SHARED_LIBS=ON", "-DGLSLANG_TESTS=OFF", "-DENABLE_OPT=ON"]

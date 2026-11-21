@@ -1,7 +1,7 @@
 # Generic ARM with UEFI: for QEMU (and UTM on a Mac). The Pi 5 can't be emulated.
 name    = "kalpa-qemu-aarch64"
 arch    = "aarch64"
-kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/arm64.config"] }
+kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/arm64.config", "kernel/graphics.config", "kernel/graphics-arm64.config"] }
 boot    = { method = "uefi-sdboot" }
 rootfs  = { format = "erofs", verity = true, size_mb = 4096 }
 var     = { fs = "btrfs", grow = true }

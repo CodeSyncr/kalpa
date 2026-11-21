@@ -1,0 +1,18 @@
+name        = "libevdev"
+version     = "1.14.0"
+release     = 1
+license     = ["MIT"]
+description = "Wrapper library for evdev input devices"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.freedesktop.org/software/libevdev/libevdev-${version}.tar.xz"
+sha256 = "5a0966c7110648665983848bad696c7acba614a2160d2865d535397101007332"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python"]
+runtime = ["glibc"]
+
+[build]
+system = "meson"
+configure_args = ["-Dtests=disabled", "-Ddocumentation=disabled"]
