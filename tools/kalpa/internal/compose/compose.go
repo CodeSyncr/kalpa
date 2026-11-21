@@ -109,7 +109,15 @@ func Run(o Options) (*Result, error) {
 	if err := o.hermeticUsr(stage, kver, epoch); err != nil {
 		return nil, err
 	}
-	if err := run("depmod", "-b", stage, kver); err != nil {
+	// The build host's depmod looks in <base>/lib/modules; point it at /usr
+	// for the run (the image itself has no /lib, systemd links it at boot).
+	libLink := filepath.Join(stage, "lib")
+	if err := os.Symlink("usr/lib", libLink); err != nil {
+		return nil, err
+	}
+	err = run("depmod", "-b", stage, kver)
+	os.Remove(libLink)
+	if err != nil {
 		return nil, err
 	}
 
@@ -335,11 +343,28 @@ func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
 			if err := os.MkdirAll(factory, 0o755); err != nil {
 				return err
 			}
-			if err := os.Rename(full, filepath.Join(factory, name)); err != nil {
+			// systemd ships usr/share/factory/etc itself; package files in
+			// /etc win over its generic copies.
+			if err := mergeMove(full, filepath.Join(factory, name)); err != nil {
 				return err
 			}
 			for _, s := range sub {
 				tmpfiles = append(tmpfiles, fmt.Sprintf("C /%s/%s - - - - -", name, s.Name()))
+			}
+		case name == "run":
+			// /run is a tmpfs at boot; tmpfiles.d recreates package dirs.
+			// Allow empty directories (dbus installs /run/dbus), nothing else.
+			err := filepath.WalkDir(full, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					err = fmt.Errorf("packages may not install files into /run; found /%s", strings.TrimPrefix(p, stage+"/"))
+				}
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if err := os.RemoveAll(full); err != nil {
+				return err
 			}
 		case e.Type()&fs.ModeSymlink != 0:
 			t, _ := os.Readlink(full)
@@ -351,6 +376,9 @@ func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
 			return fmt.Errorf("packages may only install into /usr, /etc and /var; found /%s", name)
 		}
 	}
+	if err := mergeSbin(stage); err != nil {
+		return err
+	}
 	sort.Strings(tmpfiles)
 	td := filepath.Join(stage, "usr/lib/tmpfiles.d")
 	if err := os.MkdirAll(td, 0o755); err != nil {
@@ -361,6 +389,68 @@ func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(stage, "usr/lib/os-release"), []byte(o.osRelease(epoch)), 0o644)
+}
+
+// mergeSbin folds /usr/sbin into /usr/bin and leaves usr/sbin -> bin, so
+// one PATH entry finds every command (ADR-0006).
+func mergeSbin(stage string) error {
+	sbin := filepath.Join(stage, "usr/sbin")
+	fi, err := os.Lstat(sbin)
+	if os.IsNotExist(err) || (err == nil && fi.Mode()&fs.ModeSymlink != 0) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(sbin)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		dst := filepath.Join(stage, "usr/bin", e.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			return fmt.Errorf("both /usr/bin and /usr/sbin have %s", e.Name())
+		}
+		if err := os.Rename(filepath.Join(sbin, e.Name()), dst); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(sbin); err != nil {
+		return err
+	}
+	return os.Symlink("bin", sbin)
+}
+
+// mergeMove moves src to dst; when dst is an existing directory, src's
+// entries are merged into it, replacing files of the same name.
+func mergeMove(src, dst string) error {
+	di, err := os.Lstat(dst)
+	if os.IsNotExist(err) {
+		return os.Rename(src, dst)
+	}
+	if err != nil {
+		return err
+	}
+	si, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !si.IsDir() || !di.IsDir() {
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		return os.Rename(src, dst)
+	}
+	ents, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if err := mergeMove(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return os.Remove(src)
 }
 
 func (o *Options) osRelease(epoch int64) string {
@@ -503,7 +593,7 @@ func (o *Options) buildInitrd(stage, kver string, epoch int64) ([]byte, error) {
 	for _, d := range []string{"dev", "proc", "sys", "run", "tmp", "sysroot", "etc", "root", "var"} {
 		os.MkdirAll(filepath.Join(dir, d), 0o755)
 	}
-	for l, t := range map[string]string{"bin": "usr/bin", "sbin": "usr/sbin", "lib": "usr/lib", "lib64": "usr/lib", "init": "usr/lib/systemd/systemd"} {
+	for l, t := range map[string]string{"bin": "usr/bin", "sbin": "usr/bin", "usr/sbin": "bin", "lib": "usr/lib", "lib64": "usr/lib", "init": "usr/lib/systemd/systemd"} {
 		if err := os.Symlink(t, filepath.Join(dir, l)); err != nil {
 			return nil, err
 		}
