@@ -374,6 +374,8 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 		ro := opts
 		ro.HostTools = *hostTools || cfg.HostBuild(r)
 		ro.Inputs = cfg.InputDirs(r)
+		ro.RepoSrc = cfg.RepoDir(r)
+		ro.SkipSrc = config.SkipInRepoSource
 		ro.Hash = hash
 		files, err := build.Recipe(ctx, set, r, ro)
 		if err != nil {

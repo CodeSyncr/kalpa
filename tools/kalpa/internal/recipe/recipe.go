@@ -168,12 +168,19 @@ func (r *Recipe) validate() []string {
 		if r.Source.SHA256 != "" {
 			add("source.sha256 must be empty for a local: source")
 		}
+	} else if rp, ok := r.RepoSource(); ok {
+		if rp == "" || filepath.IsAbs(rp) || filepath.Clean(rp) != rp || strings.HasPrefix(rp, "..") {
+			add("source.url repo:<path> must be a clean path inside the repo, such as repo:daemons/kalpad")
+		}
+		if r.Source.SHA256 != "" {
+			add("source.sha256 must be empty for a repo: source")
+		}
 	} else {
 		switch u := r.Source.URL; {
 		case u == "":
 			add("source.url is required")
 		case !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "file://"):
-			add("source.url must be https://, file:// or local:<folder>")
+			add("source.url must be https://, file://, local:<folder> or repo:<path>")
 		}
 		if !sha256Re.MatchString(r.Source.SHA256) {
 			add("source.sha256 must be 64 lowercase hex characters (got %q)", r.Source.SHA256)
@@ -321,6 +328,12 @@ func (r *Recipe) ExtraFor(arch string) []Extra {
 		}
 	}
 	return out
+}
+
+// RepoSource returns the repo-relative folder for a "repo:<path>" source:
+// Kalpa's own code (daemons/kalpad, compositor, ...), ADR-0014.
+func (r *Recipe) RepoSource() (string, bool) {
+	return strings.CutPrefix(r.Source.URL, "repo:")
 }
 
 // LocalSource returns the folder for a "local:<folder>" source.
