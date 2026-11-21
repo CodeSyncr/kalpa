@@ -1,0 +1,18 @@
+name        = "cmake"
+version     = "4.5.1"
+release     = 1
+license     = ["BSD-3-Clause"]
+description = "Cross-platform build system generator"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/Kitware/CMake/releases/download/v${version}/cmake-${version}.tar.gz"
+sha256 = "a79bf33cbe05686fdf79c2bbbcfe5e8e62ad16d3d540fa737cbedfeed41fb69e"
+
+[deps]
+build   = ["openssl"]
+runtime = ["glibc", "gcc-libs", "openssl"]
+
+[build]
+system = "custom"
+script = "build.sh"
