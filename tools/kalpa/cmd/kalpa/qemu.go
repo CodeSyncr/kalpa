@@ -27,6 +27,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	password := fs.String("password", "", "root password the image was composed with")
 	mem := fs.String("m", "2048", "memory in MiB")
 	hw := fs.Bool("hardware", false, "PC only: boot from a 16 GB USB stick next to an empty NVMe disk, Intel e1000e network, a screen (screenshot saved)")
+	extra := fs.String("cmdline", "", "kernel arguments to add for this run (debugging; ignored under Secure Boot)")
 	native := fs.Bool("native", false, "macOS, aarch64 image: run on this Mac's own CPU (Apple hypervisor), screen in a Mac window; needs brew install qemu")
 	vnc := fs.Bool("vnc", false, "PC only: the --hardware machine with its screen on vnc://localhost:5900 (password kalpa), to use yourself")
 	pos, err := parse(fs, args)
@@ -171,7 +172,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		qargs = append(qargs, creds...)
 		// Headless: make the serial port /dev/console for this run
 		// (systemd-stub appends this to the image's command line).
-		qargs = append(qargs, "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200", // ",," is a literal comma to QEMU
+		qargs = append(qargs, "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200"+qemuEscape(" "+*extra), // ",," is a literal comma to QEMU
 			"-nographic")
 	}
 	qargs = append(qargs, "-serial", "mon:stdio", "-no-reboot")
@@ -399,3 +400,6 @@ func allocatedBytes(p string) (int64, error) {
 	}
 	return st.Blocks * 512, nil
 }
+
+// qemuEscape doubles commas, which QEMU option values use as separators.
+func qemuEscape(s string) string { return strings.ReplaceAll(strings.TrimRight(s, " "), ",", ",,") }

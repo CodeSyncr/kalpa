@@ -549,6 +549,9 @@ func (o *Options) cmdline(slot, rootHash string) string {
 		"systemd.verity_usr_hash=PARTLABEL=" + verityLabel(slot),
 		"mount.usr=/dev/mapper/usr", "mount.usrfstype=erofs", "mount.usrflags=ro",
 		"root=PARTLABEL=" + rootLabel, "rootfstype=btrfs", "rootflags=compress=zstd:1", "rw",
+		// On first boot the root partition appears only after systemd-repart
+		// creates it, which waits for /usr: allow slow USB sticks and SD cards.
+		"systemd.default_device_timeout_sec=300",
 	}
 	switch {
 	case o.Image.Boot.Method == image.BootRPi:

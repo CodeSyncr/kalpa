@@ -14,7 +14,9 @@ into the slot's verity partition. Each UKI's command line names its slot and pin
 `usrhash=<root> systemd.verity_usr_data=PARTLABEL=kalpa-usr-a systemd.verity_usr_hash=PARTLABEL=kalpa-usr-a-v
 mount.usr=/dev/mapper/usr`. The kernel then checks every block of `/usr` it reads. This needs libcryptsetup in
 the initrd, so Phase 2 adds json-c, device-mapper (from lvm2), popt and cryptsetup, and turns on systemd's
-`libcryptsetup` option.
+`libcryptsetup` option. device-mapper is built without udev support (it would make a build cycle: systemd →
+cryptsetup → lvm2 → libudev), so `kalpa-base` ships `10-kalpa-dm.rules`, which gives resumed dm devices the
+`DM_NAME` systemd waits for and the `/dev/mapper/<name>` link.
 
 **Boot counting (PC and generic ARM):** UKIs live in `ESP/EFI/Linux/` named `kalpa_<version>+3.efi`.
 systemd-boot boots the newest entry and counts down its tries; `systemd-bless-boot` drops the counter once
