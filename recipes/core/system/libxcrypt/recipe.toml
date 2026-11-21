@@ -15,4 +15,4 @@ runtime = ["glibc"]
 
 [build]
 system = "autotools"
-configure_args = ["--enable-hashes=strong,glibc", "--enable-obsolete-api=no", "--disable-static", "--disable-failure-tokens"]
+configure_args = ["--enable-hashes=strong,glibc", "--enable-obsolete-api=no", "--disable-static", "--disable-failure-tokens", "--disable-werror"]
