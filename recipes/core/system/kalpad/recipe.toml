@@ -1,0 +1,16 @@
+name        = "kalpad"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT", "Apache-2.0"]
+description = "Kalpa system daemon: A/B updates, boot health checks, /etc merge"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:daemons/kalpad"
+
+[deps]
+build   = ["rust"]
+runtime = ["glibc", "gcc-libs", "systemd"]
+
+[build]
+system = "cargo"

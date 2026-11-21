@@ -2,7 +2,7 @@ name    = "kalpa-rpi5"
 arch    = "aarch64"
 kernel  = { recipe = "linux-rpi", config = ["kernel/common.config", "kernel/rpi5.config"] }
 boot    = { method = "rpi-tryboot" }   # single slot until Phase 2
-rootfs  = { format = "erofs", verity = false, size_mb = 4096 }
+rootfs  = { format = "erofs", verity = true, size_mb = 4096 }
 var     = { fs = "btrfs", grow = true }
 packages = ["@core"]
 profile  = "micro"

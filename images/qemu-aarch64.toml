@@ -3,7 +3,7 @@ name    = "kalpa-qemu-aarch64"
 arch    = "aarch64"
 kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/arm64.config"] }
 boot    = { method = "uefi-sdboot" }
-rootfs  = { format = "erofs", verity = false, size_mb = 4096 }
+rootfs  = { format = "erofs", verity = true, size_mb = 4096 }
 var     = { fs = "btrfs", grow = true }
 packages = ["@core"]
 profile  = "pc"

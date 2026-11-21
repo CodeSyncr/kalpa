@@ -1,11 +1,11 @@
 // Package compose turns signed packages into a bootable disk image
 // (docs/adr/0006-boot-and-layout.md, 0009-images.md).
 //
-// Layout: a boot partition (ESP with systemd-boot + a UKI, or the Raspberry Pi
-// firmware partition), and usr-a, a read-only EROFS image of /usr. The root
-// file system (/etc, /var, /home) is a btrfs partition systemd-repart creates
-// on first boot from the initrd, filling the rest of the disk. /etc starts as
-// a copy of /usr/share/factory/etc.
+// Layout (ADR-0011): a boot partition (ESP with systemd-boot + a UKI per slot,
+// or the Raspberry Pi firmware partition), usr-a (read-only EROFS /usr) and
+// usr-a-v (its dm-verity hash tree). On first boot the initrd's systemd-repart
+// adds an empty slot B (usr-b, usr-b-v) and the btrfs root (/etc, /var, /home)
+// in the rest of the disk. kalpad merges /etc with /usr/share/factory/etc.
 package compose
 
 import (
@@ -48,14 +48,35 @@ type Options struct {
 	WorkDir      string
 	Verifier     *sign.Verifier
 	RootPassword string // development images only; empty = no root password set
+	Version      string // IMAGE_VERSION; default: the newest package's epoch as YYYYMMDD.HHMMSS
+	ReleaseKey   string // public release key, installed as /usr/lib/kalpa/keys/release.pub
+	UpdateServer string // written to /usr/lib/kalpa/update.conf with Channel
+	Channel      string
+	Extra        []string // packages added to the image's list (tests)
 	Log          io.Writer
 }
 
 const (
-	usrLabel  = "kalpa-usr-a"
 	rootLabel = "kalpa-var"
 	bootSize  = 512 * bootfmt.MiB
 )
+
+// Slots are the A/B system slots; the image ships A, first boot adds B.
+var Slots = []string{"a", "b"}
+
+func usrLabel(slot string) string    { return "kalpa-usr-" + slot }
+func verityLabel(slot string) string { return "kalpa-usr-" + slot + "-v" }
+
+// veritySize is the verity partition for a usr partition of usrSize bytes:
+// the hash tree is 1/128 of the data plus its upper levels, so 1/64 leaves
+// room (and at least 8 MiB).
+func veritySize(usrSize int64) int64 {
+	v := bootfmt.AlignUp(usrSize/64, bootfmt.MiB)
+	if v < 8*bootfmt.MiB {
+		v = 8 * bootfmt.MiB
+	}
+	return v
+}
 
 func (o *Options) logf(format string, a ...any) {
 	if o.Log != nil {
@@ -67,6 +88,8 @@ func (o *Options) logf(format string, a ...any) {
 type Result struct {
 	Disk     string   `json:"disk"`
 	SHA256   string   `json:"sha256"`
+	Version  string   `json:"version"`
+	RootHash string   `json:"root_hash"`
 	Kernel   string   `json:"kernel"`
 	Packages []string `json:"packages"`
 	Cmdline  string   `json:"cmdline"`
@@ -102,8 +125,15 @@ func Run(o Options) (*Result, error) {
 		}
 	}
 
+	if o.Version == "" {
+		o.Version = time.Unix(epoch, 0).UTC().Format("20060102.150405")
+	}
 	kver, err := o.checkKernel(stage)
 	if err != nil {
+		return nil, err
+	}
+	usrSize := im.Rootfs.SizeMB * bootfmt.MiB
+	if err := o.slotFiles(stage, usrSize); err != nil {
 		return nil, err
 	}
 	if err := o.hermeticUsr(stage, kver, epoch); err != nil {
@@ -138,11 +168,26 @@ func Run(o Options) (*Result, error) {
 		return nil, err
 	}
 	usrInfo, _ := os.Stat(usrImg)
-	usrSize := im.Rootfs.SizeMB * bootfmt.MiB
 	if usrInfo.Size() > usrSize {
 		return nil, fmt.Errorf("/usr is %d MiB, more than rootfs.size_mb = %d", usrInfo.Size()/bootfmt.MiB, im.Rootfs.SizeMB)
 	}
+	if usrInfo.Size()%bootfmt.VerityBlock != 0 {
+		return nil, fmt.Errorf("/usr image is %d bytes, not a multiple of %d", usrInfo.Size(), bootfmt.VerityBlock)
+	}
 	o.logf("    usr: %d MiB of %d (erofs, lz4hc)", usrInfo.Size()/bootfmt.MiB, im.Rootfs.SizeMB)
+
+	// dm-verity: salt and UUID derive from the image, so composes reproduce.
+	verityImg := filepath.Join(o.WorkDir, "usr.verity")
+	saltSum := sha256.Sum256([]byte("kalpa verity salt " + im.Name + " " + usrSum))
+	verity, err := bootfmt.FormatVerityFile(usrImg, verityImg, saltSum, bootfmt.DerivedGUID(im.Name+" verity "+usrSum))
+	if err != nil {
+		return nil, err
+	}
+	if verity.HashSize > veritySize(usrSize) {
+		return nil, fmt.Errorf("verity tree is %d bytes, more than its %d-byte partition", verity.HashSize, veritySize(usrSize))
+	}
+	rootHash := hex.EncodeToString(verity.RootHash[:])
+	o.logf("    verity: root hash %s", rootHash[:16])
 
 	initrd, err := o.buildInitrd(stage, kver, epoch)
 	if err != nil {
@@ -150,11 +195,27 @@ func Run(o Options) (*Result, error) {
 	}
 	o.logf("    initrd: %d MiB", len(initrd)/bootfmt.MiB)
 
-	cmdline := o.cmdline()
+	cmdline := o.cmdline("a", rootHash)
 	bootImg := filepath.Join(o.WorkDir, "boot.img")
+	parts := filepath.Join(o.OutDir, "parts")
+	if err := os.RemoveAll(parts); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(parts, 0o755); err != nil {
+		return nil, err
+	}
 	switch im.Boot.Method {
 	case image.BootUEFI:
-		err = o.buildESP(stage, kver, initrd, cmdline, bootImg, epoch)
+		ukis := map[string][]byte{}
+		for _, slot := range Slots {
+			if ukis[slot], err = o.buildUKI(stage, kver, initrd, o.cmdline(slot, rootHash)); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(filepath.Join(parts, "kalpa-"+slot+".efi"), ukis[slot], 0o644); err != nil {
+				return nil, err
+			}
+		}
+		err = o.buildESP(stage, ukis["a"], bootImg, epoch)
 	case image.BootRPi:
 		err = o.buildPiBoot(stage, kver, initrd, cmdline, bootImg, epoch)
 	}
@@ -163,14 +224,21 @@ func Run(o Options) (*Result, error) {
 	}
 
 	disk := filepath.Join(o.OutDir, im.Name+".raw")
-	if err := o.writeDisk(disk, bootImg, usrImg, usrSize, usrSum); err != nil {
+	if err := o.writeDisk(disk, bootImg, usrImg, verityImg, usrSize, usrSum); err != nil {
+		return nil, err
+	}
+	// What kalpa publish needs: the slot contents and the boot entries.
+	if err := os.Rename(usrImg, filepath.Join(parts, "usr.erofs")); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(verityImg, filepath.Join(parts, "usr.verity")); err != nil {
 		return nil, err
 	}
 	sum, err := repo.FileSHA256(disk)
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Disk: disk, SHA256: sum, Kernel: kver, Packages: names, Cmdline: redact(cmdline), Epoch: epoch}
+	res := &Result{Disk: disk, SHA256: sum, Version: o.Version, RootHash: rootHash, Kernel: kver, Packages: names, Cmdline: redact(cmdline), Epoch: epoch}
 	man, _ := json.MarshalIndent(res, "", "  ")
 	if err := os.WriteFile(filepath.Join(o.OutDir, "manifest.json"), append(man, '\n'), 0o644); err != nil {
 		return nil, err
@@ -210,7 +278,7 @@ func (o *Options) resolve() ([]*repo.Package, error) {
 		return ok && config.Matches(o.Config.Compose.Never, r)
 	}
 	var want []string
-	for _, item := range append(append([]string{}, o.Image.Packages...), o.Image.Kernel.Recipe) {
+	for _, item := range append(append(append([]string{}, o.Image.Packages...), o.Extra...), o.Image.Kernel.Recipe) {
 		g, isGroup := strings.CutPrefix(item, "@")
 		if !isGroup {
 			want = append(want, item)
@@ -325,6 +393,8 @@ func (o *Options) checkKernel(stage string) (string, error) {
 // /usr/lib/os-release.
 func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
 	factory := filepath.Join(stage, "usr/share/factory")
+	_, err := os.Stat(filepath.Join(stage, "usr/bin/kalpad"))
+	kalpad := err == nil
 	var tmpfiles []string
 	ents, err := os.ReadDir(stage)
 	if err != nil {
@@ -347,6 +417,9 @@ func (o *Options) hermeticUsr(stage, kver string, epoch int64) error {
 			// /etc win over its generic copies.
 			if err := mergeMove(full, filepath.Join(factory, name)); err != nil {
 				return err
+			}
+			if name == "etc" && kalpad {
+				continue // kalpad etc-merge installs /etc (ADR-0013)
 			}
 			for _, s := range sub {
 				tmpfiles = append(tmpfiles, fmt.Sprintf("C /%s/%s - - - - -", name, s.Name()))
@@ -453,22 +526,28 @@ func mergeMove(src, dst string) error {
 	return os.Remove(src)
 }
 
+// osRelease: IMAGE_VERSION sorts as a version (systemd-boot boots the newest
+// entry first), VERSION_ID is the release date.
 func (o *Options) osRelease(epoch int64) string {
 	ver := time.Unix(epoch, 0).UTC().Format("2006.01.02")
 	return fmt.Sprintf(`NAME="Kalpa OS"
-PRETTY_NAME="Kalpa OS (development)"
+PRETTY_NAME="Kalpa OS (development %s)"
 ID=kalpa
 VERSION_ID=%s
 IMAGE_ID=%s
 IMAGE_VERSION=%s
 HOME_URL="https://kalpa.dev"
 ANSI_COLOR="38;2;47;107;79"
-`, ver, o.Image.Name, ver)
+`, o.Version, ver, o.Image.Name, o.Version)
 }
 
-func (o *Options) cmdline() string {
+// cmdline boots slot from its verity-checked /usr (ADR-0011).
+func (o *Options) cmdline(slot, rootHash string) string {
 	c := []string{
-		"mount.usr=PARTLABEL=" + usrLabel, "mount.usrfstype=erofs", "mount.usrflags=ro",
+		"usrhash=" + rootHash,
+		"systemd.verity_usr_data=PARTLABEL=" + usrLabel(slot),
+		"systemd.verity_usr_hash=PARTLABEL=" + verityLabel(slot),
+		"mount.usr=/dev/mapper/usr", "mount.usrfstype=erofs", "mount.usrflags=ro",
 		"root=PARTLABEL=" + rootLabel, "rootfstype=btrfs", "rootflags=compress=zstd:1", "rw",
 	}
 	switch {
@@ -511,12 +590,13 @@ func initrdKeep(rel string) bool {
 		switch base {
 		case "bash", "sh", "systemctl", "udevadm", "journalctl", "mount", "umount", "sulogin", "blkid",
 			"btrfs", "kmod", "modprobe", "insmod", "rmmod", "lsmod", "ls", "cat", "mkdir", "ln", "rm", "cp",
-			"echo", "sleep", "true", "false", "uname", "dmesg", "less", "loadkeys", "setfont", "e2fsck", "ldconfig":
+			"echo", "sleep", "true", "false", "uname", "dmesg", "less", "loadkeys", "setfont", "e2fsck", "ldconfig",
+			"kalpad", "veritysetup", "dmsetup":
 			return true
 		}
 	}
 	// Libraries systemd opens at run time (dlopen) rather than linking.
-	for _, l := range []string{"libkmod.so", "liblzma.so", "libzstd.so", "liblz4.so", "libcrypt.so", "libblkid.so", "libmount.so", "libfdisk.so"} {
+	for _, l := range []string{"libkmod.so", "liblzma.so", "libzstd.so", "liblz4.so", "libcrypt.so", "libblkid.so", "libmount.so", "libfdisk.so", "libcryptsetup.so"} {
 		if strings.HasPrefix(rel, "usr/lib/"+l) {
 			return true
 		}
@@ -693,31 +773,36 @@ func copyEntry(srcRoot, dstRoot, rel string) error {
 	return os.WriteFile(dst, b, fi.Mode().Perm())
 }
 
-func (o *Options) buildESP(stage, kver string, initrd []byte, cmdline, out string, epoch int64) error {
+// buildUKI makes the unified kernel image that boots one slot.
+func (o *Options) buildUKI(stage, kver string, initrd []byte, cmdline string) ([]byte, error) {
 	efiArch := map[string]string{"x86_64": "x64", "aarch64": "aa64"}[o.Image.Arch]
-	efiBoot := map[string]string{"x86_64": "BOOTX64.EFI", "aarch64": "BOOTAA64.EFI"}[o.Image.Arch]
 	stub, err := os.ReadFile(filepath.Join(stage, "usr/lib/systemd/boot/efi/linux"+efiArch+".efi.stub"))
 	if err != nil {
-		return fmt.Errorf("systemd-stub: %w", err)
+		return nil, fmt.Errorf("systemd-stub: %w", err)
 	}
 	kernel, err := os.ReadFile(filepath.Join(stage, "usr/lib/modules", kver, "vmlinuz"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	osrel, err := os.ReadFile(filepath.Join(stage, "usr/lib/os-release"))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	uki, err := bootfmt.BuildUKI(stub, []bootfmt.UKISection{
+	return bootfmt.BuildUKI(stub, []bootfmt.UKISection{
 		{Name: ".osrel", Data: osrel},
 		{Name: ".cmdline", Data: []byte(cmdline + "\x00")},
 		{Name: ".uname", Data: []byte(kver)},
 		{Name: ".initrd", Data: initrd},
 		{Name: ".linux", Data: kernel},
 	})
-	if err != nil {
-		return err
-	}
+}
+
+// buildESP lays out the EFI system partition with slot A's entry. Entries are
+// kalpa-<slot>.efi; kalpad adds the other slot's as kalpa-<slot>+3.efi, and
+// systemd-boot counts its tries (ADR-0011).
+func (o *Options) buildESP(stage string, uki []byte, out string, epoch int64) error {
+	efiArch := map[string]string{"x86_64": "x64", "aarch64": "aa64"}[o.Image.Arch]
+	efiBoot := map[string]string{"x86_64": "BOOTX64.EFI", "aarch64": "BOOTAA64.EFI"}[o.Image.Arch]
 	sdboot, err := os.ReadFile(filepath.Join(stage, "usr/lib/systemd/boot/efi/systemd-boot"+efiArch+".efi"))
 	if err != nil {
 		return fmt.Errorf("systemd-boot: %w", err)
@@ -726,13 +811,13 @@ func (o *Options) buildESP(stage, kver string, initrd []byte, cmdline, out strin
 	files := map[string][]byte{
 		"EFI/BOOT/" + efiBoot:                         sdboot,
 		"EFI/systemd/systemd-boot" + efiArch + ".efi": sdboot,
-		"EFI/Linux/" + o.Image.Name + ".efi":          uki,
-		"loader/loader.conf":                          []byte("timeout 0\nconsole-mode keep\n"),
+		"EFI/Linux/kalpa-a.efi":                       uki,
+		// No menu editor: the command line pins the verity root hash.
+		"loader/loader.conf": []byte("timeout 2\neditor no\nconsole-mode keep\nauto-entries no\nauto-firmware no\n"),
 	}
 	if err := writeTree(tree, files, epoch); err != nil {
 		return err
 	}
-	os.WriteFile(filepath.Join(o.OutDir, o.Image.Name+".efi"), uki, 0o644)
 	return fatImage(out, tree, "KALPA-ESP", o.Image.Name)
 }
 
@@ -820,11 +905,19 @@ func fatImage(out, tree, label, seed string) error {
 	return nil
 }
 
-func (o *Options) writeDisk(disk, bootImg, usrImg string, usrSize int64, usrSum string) error {
+func (o *Options) writeDisk(disk, bootImg, usrImg, verityImg string, usrSize int64, usrSum string) error {
 	usrType := map[string]string{"x86_64": bootfmt.TypeUsrX86_64, "aarch64": bootfmt.TypeUsrArm64}[o.Image.Arch]
+	verType := map[string]string{"x86_64": bootfmt.TypeUsrVerityX86_64, "aarch64": bootfmt.TypeUsrVerityArm64}[o.Image.Arch]
 	bootStart := int64(bootfmt.MiB)
 	usrStart := bootStart + bootSize
-	size := usrStart + usrSize + bootfmt.MiB // room for the backup GPT
+	verStart := usrStart + usrSize
+	verSize := veritySize(usrSize)
+	size := verStart + verSize + bootfmt.MiB // room for the backup GPT
+	verF, err := os.Open(verityImg)
+	if err != nil {
+		return err
+	}
+	defer verF.Close()
 	bootF, err := os.Open(bootImg)
 	if err != nil {
 		return err
@@ -841,7 +934,8 @@ func (o *Options) writeDisk(disk, bootImg, usrImg string, usrSize int64, usrSum 
 	}
 	parts := []bootfmt.Partition{
 		{Type: bootfmt.TypeESP, ID: bootfmt.DerivedGUID(o.Image.Name + " boot " + usrSum), Label: bootLabel, Start: bootStart, Size: bootSize, Data: bootF},
-		{Type: usrType, ID: bootfmt.DerivedGUID(o.Image.Name + " usr-a " + usrSum), Label: usrLabel, Start: usrStart, Size: usrSize, Data: usrF},
+		{Type: usrType, ID: bootfmt.DerivedGUID(o.Image.Name + " usr-a " + usrSum), Label: usrLabel("a"), Start: usrStart, Size: usrSize, Data: usrF},
+		{Type: verType, ID: bootfmt.DerivedGUID(o.Image.Name + " usr-a-v " + usrSum), Label: verityLabel("a"), Start: verStart, Size: verSize, Data: verF},
 	}
 	tmp := disk + ".tmp"
 	f, err := os.Create(tmp)
@@ -913,4 +1007,43 @@ func HashPassword(pw, seed string) (string, error) {
 		return "", fmt.Errorf("openssl passwd: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// slotFiles writes what the A/B layout needs inside /usr: systemd-repart
+// definitions that add slot B and the root on first boot (existing partitions
+// are matched in order by type, so A is listed first), the release key and
+// the update channel.
+func (o *Options) slotFiles(stage string, usrSize int64) error {
+	vs := veritySize(usrSize)
+	files := map[string]string{
+		"usr/lib/repart.d/00-esp.conf":     "[Partition]\nType=esp\n",
+		"usr/lib/repart.d/01-usr-a.conf":   "[Partition]\nType=usr\nLabel=" + usrLabel("a") + "\n",
+		"usr/lib/repart.d/02-usr-a-v.conf": "[Partition]\nType=usr-verity\nLabel=" + verityLabel("a") + "\n",
+		"usr/lib/repart.d/10-usr-b.conf":   fmt.Sprintf("# Slot B, empty until the first update (ADR-0011).\n[Partition]\nType=usr\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", usrLabel("b"), usrSize, usrSize),
+		"usr/lib/repart.d/11-usr-b-v.conf": fmt.Sprintf("[Partition]\nType=usr-verity\nLabel=%s\nSizeMinBytes=%d\nSizeMaxBytes=%d\n", verityLabel("b"), vs, vs),
+	}
+	if o.ReleaseKey != "" {
+		b, err := os.ReadFile(o.ReleaseKey)
+		if err != nil {
+			return fmt.Errorf("release key: %w", err)
+		}
+		files["usr/lib/kalpa/keys/release.pub"] = string(b)
+	}
+	if o.UpdateServer != "" {
+		ch := o.Channel
+		if ch == "" {
+			ch = "stable"
+		}
+		files["usr/lib/kalpa/update.conf"] = fmt.Sprintf("# Set by kalpa compose; override in /etc/kalpa/update.conf.\nserver = %s\nchannel = %s\n", o.UpdateServer, ch)
+	}
+	for p, body := range files {
+		full := filepath.Join(stage, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
