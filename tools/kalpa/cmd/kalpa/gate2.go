@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -112,7 +114,12 @@ func (g *gate) release(v string, extra ...string) error {
 func (g *gate) startServer() (func(), error) {
 	os.MkdirAll(g.store, 0o755)
 	cmd := exec.Command("kalpa-server")
-	cmd.Env = append(os.Environ(), "KALPA_UPDATES="+g.store, "PORT=8090", "APP_ENV=production")
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	cmd.Env = append(os.Environ(), "KALPA_UPDATES="+g.store, "PORT=8090", "APP_ENV=production",
+		"APP_KEY=base64:"+base64.StdEncoding.EncodeToString(key))
 	logf, _ := os.Create(filepath.Join(g.work, "server.log"))
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
@@ -217,13 +224,21 @@ func (v *vm) login() (bool, error) {
 	}
 	time.Sleep(2 * time.Second)
 	io.WriteString(v.in, "root\n")
+	// A boot that reboots itself (failing health check) can go down at any
+	// point here; that is "rebooted before login", not an error.
 	var err error
 	if v.pos, err = v.con.waitFor("Password:", v.pos, time.Minute); err != nil {
-		return v.con.exited, err
+		if v.con.exited {
+			return false, nil
+		}
+		return false, err
 	}
 	io.WriteString(v.in, v.g.password+"\n")
 	if v.pos, err = v.con.waitFor("# ", v.pos, 2*time.Minute); err != nil {
-		return v.con.exited, err
+		if v.con.exited {
+			return false, nil
+		}
+		return false, err
 	}
 	return true, nil
 }
@@ -384,6 +399,10 @@ func (g *gate) run() error {
 			continue
 		}
 		if st, err = v.status(); err != nil {
+			if v.con.exited { // the health check rebooted it under us
+				tries++
+				continue
+			}
 			return err
 		}
 		if st.version == g.v[2] {
@@ -509,7 +528,7 @@ func (g *gate) run() error {
 	if st.version != g.v[3] || st.slot != "a" {
 		return fmt.Errorf("after tampering with slot b: %s from slot %s, want %s from a", st.version, st.slot, g.v[3])
 	}
-	verr := g.grepBoots("verity", "corrupted", "Invalid argument", "can't find valid")
+	verr := g.grepBoots("is corrupted", "verity: Invalid argument", "can't find valid")
 	g.pass("tampered /usr in slot b refused (%d failed tries, %s), fell back to %s", tries, verr, g.v[3])
 
 	if g.secure {

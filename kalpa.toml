@@ -30,7 +30,7 @@ never = ["@stage0", "filesystem"]
 # Package sets image definitions refer to as "@name". Runtime dependencies
 # are added automatically.
 core = [
-  "kalpa-base", "glibc-locales", "systemd", "dbus", "linux-pam", "util-linux", "kmod",
+  "kalpa-base", "kalpad", "glibc-locales", "systemd", "dbus", "linux-pam", "util-linux", "kmod",
   "bash", "coreutils", "findutils", "grep", "sed", "gawk", "diffutils", "gzip", "tar", "xz", "zstd", "file",
   "iproute2", "iputils", "iwd", "wireless-regdb", "openssh",
   "e2fsprogs", "btrfs-progs", "erofs-utils",
