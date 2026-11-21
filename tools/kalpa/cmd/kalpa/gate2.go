@@ -51,7 +51,7 @@ func cmdGate2(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	g := &gate{root: root, im: im, arg: pos[0], secure: *secure, password: *password, out: stdout,
+	g := &gate{tag: "gate2", root: root, im: im, arg: pos[0], secure: *secure, password: *password, out: stdout,
 		work: filepath.Join(outDir(root), "work", "gate2-"+im.Name)}
 	g.store = filepath.Join(g.work, "updates")
 	g.disk = filepath.Join(g.work, "disk.raw")
@@ -78,7 +78,11 @@ func cmdGate2(args []string, stdout, stderr io.Writer) error {
 }
 
 type gate struct {
+	tag                                    string // log prefix: gate2, gate3
 	root, arg, work, store, disk, password string
+	gl                                     bool     // a GL display (virtio-gpu 3D) instead of -nographic
+	qemuExtra                              []string // more devices for every boot
+	env                                    []string // added to QEMU's environment
 	im                                     *image.Image
 	secure                                 bool
 	out                                    io.Writer
@@ -92,7 +96,7 @@ func (g *gate) logf(format string, a ...any) { fmt.Fprintf(g.out, format+"\n", a
 func (g *gate) pass(format string, a ...any) {
 	r := "PASS  " + fmt.Sprintf(format, a...)
 	g.results = append(g.results, r)
-	g.logf("[gate2] %s", r)
+	g.logf("[%s] %s", g.tag, r)
 }
 
 func (g *gate) kalpa(args ...string) error {
@@ -161,13 +165,20 @@ func (g *gate) boot() (*vm, error) {
 		// Without Secure Boot, systemd-stub takes this extra; with it, the
 		// image's own command line already has a serial console.
 		"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200",
-		"-nographic", "-serial", "mon:stdio", "-no-reboot")
+		"-serial", "mon:stdio", "-no-reboot")
+	if g.gl {
+		qargs = append(qargs, "-display", "sdl,gl=on")
+	} else {
+		qargs = append(qargs, "-nographic")
+	}
+	qargs = append(qargs, g.qemuExtra...)
 	logf, err := os.OpenFile(filepath.Join(g.work, fmt.Sprintf("boot-%02d.log", g.boots)), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	v := &vm{g: g, con: &console{out: logf}, done: make(chan error, 1)}
 	v.cmd = exec.Command(qargs[0], qargs[1:]...)
+	v.cmd.Env = append(os.Environ(), g.env...)
 	if v.in, err = v.cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
@@ -183,7 +194,7 @@ func (g *gate) boot() (*vm, error) {
 		logf.Close()
 		v.done <- err
 	}()
-	g.logf("[gate2] boot %d (log %s)", g.boots, filepath.Base(logf.Name()))
+	g.logf("[%s] boot %d (log %s)", g.tag, g.boots, filepath.Base(logf.Name()))
 	return v, nil
 }
 

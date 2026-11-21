@@ -17,6 +17,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 
+# Gate 3 (ADR-0017): QEMU's OpenGL display and virtio-gpu-gl under a virtual X
+# server, rendered by Mesa's software drivers (llvmpipe, lavapipe). Test tools only.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      qemu-system-gui qemu-system-modules-opengl xvfb xauth \
+      libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers libharfbuzz-bin \
+    && rm -rf /var/lib/apt/lists/*
+
 # GNU release signing keys, for checking tarball signatures.
 RUN curl -fsSL https://mirrors.kernel.org/gnu/gnu-keyring.gpg -o /usr/share/gnu-keyring.gpg
 

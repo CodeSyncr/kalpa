@@ -1,0 +1,2 @@
+# Enabled on first boot with the graphical session packages.
+enable bluetooth.service
