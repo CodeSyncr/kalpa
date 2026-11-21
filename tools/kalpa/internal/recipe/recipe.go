@@ -47,6 +47,10 @@ type Source struct {
 	URL     string   `toml:"url"`
 	SHA256  string   `toml:"sha256"`
 	Patches []string `toml:"patches"`
+	// Extra files the build reads as they are (not extracted), bound
+	// read-only at /build/extra/<file name>: e.g. Rust's stage0 compilers
+	// (docs/adr/0014-rust-toolchain.md).
+	Extra []Extra `toml:"extra"`
 }
 
 type Deps struct {
@@ -175,6 +179,23 @@ func (r *Recipe) validate() []string {
 			add("source.sha256 must be 64 lowercase hex characters (got %q)", r.Source.SHA256)
 		}
 	}
+	seen := map[string]bool{}
+	for _, e := range r.Source.Extra {
+		if !strings.HasPrefix(e.URL, "https://") {
+			add("source.extra url %q must be https://", e.URL)
+		}
+		if !sha256Re.MatchString(e.SHA256) {
+			add("source.extra %q: sha256 must be 64 lowercase hex characters", e.URL)
+		}
+		if e.Arch != "" && !contains(Arches, e.Arch) {
+			add("source.extra %q: arch %q is not one of %v", e.URL, e.Arch, Arches)
+		}
+		key := e.Arch + "/" + path.Base(e.URL)
+		if seen[key] {
+			add("source.extra has two files named %q for the same arch", path.Base(e.URL))
+		}
+		seen[key] = true
+	}
 	for _, patch := range r.Source.Patches {
 		if patch != filepath.Base(patch) || !strings.HasSuffix(patch, ".patch") {
 			add("patch %q must be a bare file name ending in .patch", patch)
@@ -280,6 +301,26 @@ func (r *Recipe) Expand(s string) string {
 		"${version}", r.Version,
 		"${release}", fmt.Sprint(r.Release),
 	).Replace(s)
+}
+
+// Extra is one additional source file.
+type Extra struct {
+	URL    string `toml:"url"`
+	SHA256 string `toml:"sha256"`
+	Arch   string `toml:"arch"` // only for this architecture; empty means all
+}
+
+// ExtraFor returns the extra files needed when building for arch, with
+// ${version} expanded in their URLs.
+func (r *Recipe) ExtraFor(arch string) []Extra {
+	var out []Extra
+	for _, e := range r.Source.Extra {
+		if e.Arch == "" || e.Arch == arch {
+			e.URL = r.Expand(e.URL)
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // LocalSource returns the folder for a "local:<folder>" source.

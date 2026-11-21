@@ -93,6 +93,15 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		}
 	}
 
+	extras := map[string]string{} // file name -> cached path
+	for _, e := range r.ExtraFor(o.Arch) {
+		p, err := o.Cache.Fetch(ctx, e.URL, e.SHA256)
+		if err != nil {
+			return nil, err
+		}
+		extras[path.Base(e.URL)] = p
+	}
+
 	work := filepath.Join(o.WorkDir, r.Name)
 	if err := os.RemoveAll(work); err != nil {
 		return nil, err
@@ -153,6 +162,26 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	}
 	for _, in := range o.Inputs {
 		binds = append(binds, sandbox.Bind{Src: in, Dst: builder.InputsDir + "/" + filepath.Base(in)})
+	}
+	if len(extras) > 0 {
+		dir := filepath.Join(work, "extra")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		for name, p := range extras {
+			dst := filepath.Join(dir, name)
+			if err := os.Link(p, dst); err != nil {
+				if err := copyFile(p, dst); err != nil {
+					return nil, err
+				}
+			}
+		}
+		binds = append(binds, sandbox.Bind{Src: dir, Dst: builder.ExtraDir})
+		if root != "" {
+			if err := os.MkdirAll(filepath.Join(root, builder.ExtraDir), 0o755); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if o.HostTools {
 		binds = append(binds, sandbox.Bind{Src: deps, Dst: builder.SysrootDir})
@@ -396,4 +425,21 @@ func copyTree(src, dst string) error {
 			return os.WriteFile(out, b, info.Mode().Perm())
 		}
 	})
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

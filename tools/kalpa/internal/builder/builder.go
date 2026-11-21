@@ -17,6 +17,7 @@ const (
 	RecipeDir = "/build/recipe" // the recipe folder, read-only
 	HomeDir   = "/build/home"   // HOME, cargo and go caches
 	InputsDir = "/build/inputs" // extra repo folders a recipe reads (kalpa.toml build.inputs)
+	ExtraDir  = "/build/extra"  // source.extra files, as downloaded
 	// Host-tools mode only: in-repo build deps, unpacked.
 	SysrootDir = "/sysroot" // the whole deps tree (target headers and libraries)
 	ToolsDir   = "/tools"   // its tools/ folder: stage-0 cross tools
