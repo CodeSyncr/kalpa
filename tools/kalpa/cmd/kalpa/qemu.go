@@ -108,20 +108,32 @@ func (c *console) Write(p []byte) (int, error) {
 }
 
 func (c *console) waitFor(s string, from int, timeout time.Duration) (int, error) {
+	pos, _, err := c.waitForAny([]string{s}, from, timeout)
+	return pos, err
+}
+
+// waitForAny waits for the earliest of several strings after from and returns
+// the position just past it and its index.
+func (c *console) waitForAny(ss []string, from int, timeout time.Duration) (int, int, error) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		c.mu.Lock()
 		b := c.buf.Bytes()
+		best, which := -1, -1
 		if from < len(b) {
-			if i := bytes.Index(b[from:], []byte(s)); i >= 0 {
-				c.mu.Unlock()
-				return from + i + len(s), nil
+			for k, s := range ss {
+				if i := bytes.Index(b[from:], []byte(s)); i >= 0 && (best < 0 || i < best) {
+					best, which = i, k
+				}
 			}
 		}
 		c.mu.Unlock()
+		if which >= 0 {
+			return from + best + len(ss[which]), which, nil
+		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return from, fmt.Errorf("timed out after %s waiting for %q", timeout, s)
+	return from, -1, fmt.Errorf("timed out after %s waiting for %q", timeout, ss)
 }
 
 func qemuTest(qargs []string, password string, stdout io.Writer) error {
@@ -143,9 +155,21 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		return err
 	}
 	start := time.Now()
-	pos, err := con.waitFor("login:", 0, 15*time.Minute)
-	if err != nil {
-		return fail(err)
+	// On first boot systemd-firstboot asks for a timezone, locale and so on;
+	// skip each question (empty answer) until the login prompt shows.
+	var pos int
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		i, which, err := con.waitForAny([]string{"login:", "empty to skip): "}, pos, time.Until(deadline))
+		if err != nil {
+			return fail(err)
+		}
+		pos = i
+		if which == 0 {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+		io.WriteString(in, "\n")
 	}
 	fmt.Fprintf(stdout, "\n[kalpa qemu] login prompt after %s (emulated)\n", time.Since(start).Round(time.Second))
 	time.Sleep(2 * time.Second)
@@ -160,7 +184,7 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 	checks := []string{
 		"uname -a",
 		"cat /etc/os-release",
-		"findmnt -no SOURCE,FSTYPE,OPTIONS / /usr",
+		"findmnt -no SOURCE,FSTYPE,OPTIONS /", "findmnt -no SOURCE,FSTYPE,OPTIONS /usr",
 		"lsblk -o NAME,SIZE,FSTYPE,PARTLABEL",
 		"systemctl is-system-running --wait",
 		"systemctl --failed --no-legend",
@@ -174,8 +198,9 @@ func qemuTest(qargs []string, password string, stdout io.Writer) error {
 		io.WriteString(in, "echo '### "+c+"'; "+c+"\n")
 		time.Sleep(300 * time.Millisecond)
 	}
-	io.WriteString(in, "echo '### done'\n")
-	if _, err = con.waitFor("\n### done", pos, 5*time.Minute); err != nil {
+	// The quotes keep the typed command from matching the marker.
+	io.WriteString(in, "echo '### all checks' 'ran'\n")
+	if _, err = con.waitFor("### all checks ran", pos, 5*time.Minute); err != nil {
 		return fail(err)
 	}
 	io.WriteString(in, "poweroff\n")
