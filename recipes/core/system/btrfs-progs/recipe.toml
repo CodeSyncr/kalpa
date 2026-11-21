@@ -14,5 +14,6 @@ build   = ["util-linux", "lzo"]
 runtime = ["glibc", "util-linux", "zlib", "zstd", "lzo"]
 
 [build]
-system = "autotools"
+system = "custom"
+script = "build.sh"
 configure_args = ["--disable-documentation", "--disable-convert", "--disable-python", "--disable-libudev", "--disable-backtrace"]
