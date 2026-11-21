@@ -1,5 +1,8 @@
 # mpc for the target, cross-compiled with cross-gcc against /sysroot.
+# CC/CXX are set so a failing configure check stops the build instead of
+# falling back to the host compiler.
 cd "$BUILD"
+export CC="$KALPA_TARGET-gcc" CXX="$KALPA_TARGET-g++"
 "$SRC/configure" \
   --prefix=/usr --libdir=/usr/lib \
   --host="$KALPA_TARGET" --build="$(gcc -dumpmachine)" \
