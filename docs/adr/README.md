@@ -14,3 +14,8 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0007](0007-networking.md) | Networking stack | Accepted |
 | [0008](0008-kernel.md) | Kernel sources | Accepted |
 | [0009](0009-images.md) | Composing images | Accepted |
+| [0010](0010-update-format.md) | Update format: content-defined chunks | Accepted |
+| [0011](0011-slots-verity-boot-counting.md) | A/B slots, dm-verity and boot counting | Accepted |
+| [0012](0012-signing.md) | Signing keys and Secure Boot | Accepted |
+| [0013](0013-etc-merge.md) | Three-way merge of /etc | Accepted |
+| [0014](0014-rust-and-own-code.md) | Rust toolchain, extra sources, building our own code | Accepted |
