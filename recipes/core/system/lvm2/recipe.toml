@@ -1,0 +1,18 @@
+name        = "lvm2"
+version     = "2.03.44"
+release     = 1
+license     = ["GPL-2.0-only", "LGPL-2.1-only"]
+description = "libdevmapper and dmsetup from LVM2 (device-mapper for dm-verity)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://sourceware.org/pub/lvm2/LVM2.${version}.tgz"
+sha256 = "42f829927d2d459f5733fcdb38a5bf2455a8b84072193092450a9c69d6596eca"
+
+[deps]
+build   = ["util-linux"]
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"
