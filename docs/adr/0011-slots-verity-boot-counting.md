@@ -22,7 +22,10 @@ cryptsetup → lvm2 → libudev), so `kalpa-base` ships `10-kalpa-dm.rules`, whi
 systemd-boot boots the newest entry and counts down its tries; `systemd-bless-boot` drops the counter once
 `boot-complete.target` is reached. `kalpa-health.target` is ordered before it and pulls in the health checks
 (`/usr/lib/kalpa/health.d/*`, run by `kalpad health`). A failed check reboots the machine without blessing it.
-After 3 failed tries systemd-boot sorts the entry last and boots the previous release. Rollback needs no code of
+After 3 failed tries systemd-boot sorts the entry last and boots the previous release. A trial boot that
+fails earlier, in the initrd (say `/usr` fails its verity check), reaches emergency mode; `kalpa-boot-failed.service`
+then reboots it, but only while systemd-boot is counting tries for the entry (`LoaderBootCountPath` is set), so
+ordinary boots keep the emergency shell for debugging. Rollback needs no code of
 ours at boot time.
 
 **Update order, safe against power loss at any point:** delete the UKI of the release in the inactive slot →

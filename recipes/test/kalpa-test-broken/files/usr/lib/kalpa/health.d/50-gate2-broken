@@ -1,0 +1,4 @@
+#!/bin/sh
+# Gate 2: this release is broken on purpose (PHASES.md). Never in a real image.
+echo "gate 2 test release: failing on purpose" >&2
+exit 1

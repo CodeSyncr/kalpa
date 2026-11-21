@@ -1,0 +1,17 @@
+name        = "kalpa-test-broken"
+version     = "1"
+release     = 1
+license     = ["MIT"]
+description = "Gate 2 test only: a health check that always fails, so the release rolls back"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["kalpad"]
+
+[build]
+system = "custom"
+script = "build.sh"
