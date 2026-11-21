@@ -33,9 +33,14 @@ for arch in $arches; do
   readelf -l "$root/usr/bin/gcc" | sed -n 's/.*\(program interpreter.*\)\]/\1/p'
 
   w="$gate/$arch-hello" && rm -rf "$w" && mkdir -p "$w"
+  # The root needs its own loader cache, made by our ldconfig. Without it,
+  # qemu -L falls back to the build host's /etc/ld.so.cache, which points
+  # our ld.so at the host's libc.
+  mkdir -p "$root/etc" && : > "$root/etc/ld.so.conf"
   printf '#include <stdio.h>\nint main(void){printf("hello from Kalpa, gcc %%s\\n", __VERSION__);return 0;}\n' > "$w/hello.c"
   printf '#include <iostream>\nint main(){std::cout << "hello from Kalpa, C++" << std::endl;}\n' > "$w/hello.cpp"
   if inroot "$root" "$w" /usr/bin/gcc --version >/dev/null 2>&1; then
+    inroot "$root" "$w" /usr/sbin/ldconfig
     inroot "$root" "$w" /usr/bin/gcc --version | head -1
     inroot "$root" "$w" /usr/bin/gcc -O2 -o hello hello.c
     inroot "$root" "$w" /usr/bin/g++ -O2 -o hello++ hello.cpp
