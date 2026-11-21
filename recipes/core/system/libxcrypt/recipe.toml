@@ -1,0 +1,18 @@
+name        = "libxcrypt"
+version     = "4.5.2"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Password hashing library (libcrypt)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/besser82/libxcrypt/releases/download/v${version}/libxcrypt-${version}.tar.xz"
+sha256 = "71513a31c01a428bccd5367a32fd95f115d6dac50fb5b60c779d5c7942aec071"
+
+[deps]
+build   = ["perl"]
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--enable-hashes=strong,glibc", "--enable-obsolete-api=no", "--disable-static", "--disable-failure-tokens"]

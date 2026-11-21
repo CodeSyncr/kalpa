@@ -1,0 +1,18 @@
+name        = "expat"
+version     = "2.10.0"
+release     = 1
+license     = ["MIT"]
+description = "XML parser library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-${version}.tar.xz"
+sha256 = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--without-docbook"]

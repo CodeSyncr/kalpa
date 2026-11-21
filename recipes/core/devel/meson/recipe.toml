@@ -1,0 +1,18 @@
+name        = "meson"
+version     = "1.12.1"
+release     = 1
+license     = ["Apache-2.0"]
+description = "Meson build system (single-file zipapp)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/mesonbuild/meson/releases/download/${version}/meson-${version}.tar.gz"
+sha256 = "ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743"
+
+[deps]
+build   = ["python"]
+runtime = ["python", "ninja"]
+
+[build]
+system = "custom"
+script = "build.sh"

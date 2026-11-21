@@ -1,0 +1,18 @@
+name        = "linux"
+version     = "7.3.5"
+release     = 1
+license     = ["GPL-2.0-only"]
+description = "Linux kernel for PCs (x86_64) and generic ARM (UEFI)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${version}.tar.xz"
+sha256 = "8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

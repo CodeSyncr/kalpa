@@ -1,0 +1,18 @@
+name        = "iwd"
+version     = "3.12"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Wi-Fi daemon (iwctl, iwmon)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/network/wireless/iwd-${version}.tar.xz"
+sha256 = "d89a5e45c7180170e19be828f9e944a768c593758094fc57a358d0e7c4cb1a49"
+
+[deps]
+build   = ["readline", "dbus", "systemd"]
+runtime = ["glibc", "readline", "dbus"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-manual-pages", "--enable-dbus-policy", "--with-dbus-datadir=/usr/share", "--with-systemd-unitdir=/usr/lib/systemd/system", "--with-systemd-modloaddir=/usr/lib/modules-load.d", "--with-systemd-networkdir=/usr/lib/systemd/network"]

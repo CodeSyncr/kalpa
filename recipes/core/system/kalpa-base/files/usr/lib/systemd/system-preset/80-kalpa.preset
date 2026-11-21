@@ -1,0 +1,9 @@
+# Enabled on first boot (systemd applies presets when /etc is empty).
+enable systemd-networkd.service
+enable systemd-networkd-wait-online.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service
+enable iwd.service
+enable sshd.service
+enable getty@.service
+enable remote-fs.target

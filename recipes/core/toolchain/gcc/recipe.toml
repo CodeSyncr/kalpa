@@ -16,3 +16,7 @@ runtime = ["glibc", "binutils", "gmp", "mpfr", "mpc"]
 [build]
 system = "custom"
 script = "build.sh"
+
+[split]
+# The runtime libraries programs link against; images need these, not the compiler.
+"gcc-libs" = ["usr/lib/libgcc_s.so*", "usr/lib/libstdc++.so*", "usr/lib/libatomic.so*", "usr/lib/libgomp.so*", "usr/lib/libquadmath.so*", "usr/lib/libitm.so*"]

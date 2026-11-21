@@ -1,0 +1,19 @@
+name        = "linux-rpi"
+version     = "7.3.y.20261121"
+release     = 1
+license     = ["GPL-2.0-only"]
+description = "Raspberry Pi kernel (raspberrypi/linux rpi-7.3.y) for the Pi 5, with device trees"
+arch        = ["aarch64"]
+
+[source]
+# Branch rpi-7.3.y at commit 5d4488c5 (2026-11-21).
+url    = "https://github.com/raspberrypi/linux/archive/5d4488c50fa426a148f15b9675e3991193718dd5.tar.gz"
+sha256 = "14576de0ee88fafa20576b1f6609883240522a29986e914e40cff4f83d619d98"
+
+[deps]
+build   = ["cross-gcc", "cross-binutils"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

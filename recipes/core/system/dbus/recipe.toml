@@ -1,0 +1,18 @@
+name        = "dbus"
+version     = "1.16.4"
+release     = 1
+license     = ["AFL-2.1", "GPL-2.0-or-later"]
+description = "D-Bus message bus and libdbus"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://dbus.freedesktop.org/releases/dbus/dbus-${version}.tar.xz"
+sha256 = "d08b05526c2cb7966a5fb79210d6112b1aca3d135f315c1b302e14b4b0297dac"
+
+[deps]
+build   = ["python", "meson", "ninja", "expat", "systemd"]
+runtime = ["glibc", "expat", "systemd"]
+
+[build]
+system = "meson"
+configure_args = ["-Dsystemd=enabled", "-Dsystemd_system_unitdir=/usr/lib/systemd/system", "-Dsystemd_user_unitdir=/usr/lib/systemd/user", "-Ddoxygen_docs=disabled", "-Dxml_docs=disabled", "-Dqt_help=disabled", "-Dducktype_docs=disabled", "-Dmodular_tests=disabled", "-Dselinux=disabled", "-Dapparmor=disabled", "-Dlibaudit=disabled", "-Dx11_autolaunch=disabled", "-Druntime_dir=/run"]

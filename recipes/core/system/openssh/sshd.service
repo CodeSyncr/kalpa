@@ -1,0 +1,12 @@
+[Unit]
+Description=OpenSSH server
+After=network.target sshd-keygen.service
+Wants=sshd-keygen.service
+
+[Service]
+ExecStart=/usr/sbin/sshd -D -e
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -11,9 +11,10 @@ for r in $(find recipes/core/toolchain -name recipe.toml | sort); do
   ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$r")
   url=$(sed -n 's/^url *= *"\(.*\)"/\1/p' "$r" | sed "s/\${version}/$ver/g")
   sha=$(sed -n 's/^sha256 *= *"\(.*\)"/\1/p' "$r")
-  case "$url" in *ftp.gnu.org*) ;; *) continue ;; esac
+  case "$url" in *ftp.gnu.org*|*mirrors.kernel.org/gnu*) ;; *) continue ;; esac
   sig="$gate/$(basename "$url").sig"
-  [ -f "$sig" ] || curl -fsSL "$url.sig" -o "$sig"
+  # Signatures come from the kernel.org GNU mirror (ftp.gnu.org is often slow or down).
+  [ -f "$sig" ] || curl -fsSL "$(echo "$url" | sed 's#https://ftp.gnu.org/gnu/#https://mirrors.kernel.org/gnu/#').sig" -o "$sig"
   printf '%-24s ' "$(basename "$url")"
   out=$(gpgv --keyring /usr/share/gnu-keyring.gpg "$sig" "/work/cache/$sha" 2>&1) || { echo "BAD SIGNATURE"; echo "$out"; exit 1; }
   echo "$out" | sed -n 's/^gpgv: \(Good signature.*\)/\1/p'

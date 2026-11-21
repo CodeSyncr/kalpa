@@ -1,0 +1,17 @@
+name        = "gperf"
+version     = "3.3"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "Perfect hash function generator"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/gperf/gperf-${version}.tar.gz"
+sha256 = "fd87e0aba7e43ae054837afd6cd4db03a3f2693deb3619085e6ed9d8d9604ad8"
+
+[deps]
+build   = []
+runtime = ["glibc", "gcc-libs"]
+
+[build]
+system = "autotools"

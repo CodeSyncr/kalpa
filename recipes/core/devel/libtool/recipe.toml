@@ -1,0 +1,18 @@
+name        = "libtool"
+version     = "2.6.2"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU Libtool"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://mirrors.kernel.org/gnu/libtool/libtool-${version}.tar.xz"
+sha256 = "2ef1067c16c97db930fd740cc9bc3d3ba9a583804ae5ac42cc3e8719e49e191e"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

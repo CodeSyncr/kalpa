@@ -1,0 +1,18 @@
+name        = "util-linux"
+version     = "2.42.4"
+release     = 1
+license     = ["GPL-2.0-or-later"]
+description = "Core system utilities and libmount/libblkid/libfdisk"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-${version}.tar.xz"
+sha256 = "fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec"
+
+[deps]
+build   = ["linux-pam", "libxcrypt"]
+runtime = ["glibc", "ncurses", "zlib", "linux-pam", "libxcrypt"]
+
+[build]
+system = "autotools"
+configure_args = ["--bindir=/usr/bin", "--sbindir=/usr/sbin", "--runstatedir=/run", "ADJTIME_PATH=/var/lib/hwclock/adjtime", "--disable-static", "--without-python", "--without-systemd", "--without-udev", "--disable-liblastlog2", "--disable-pylibmount", "--disable-chfn-chsh", "--disable-setpriv", "--disable-makeinstall-chown", "--disable-nls", "--without-econf"]

@@ -1,0 +1,17 @@
+name        = "kalpa-base"
+version     = "1"
+release     = 1
+license     = ["MIT"]
+description = "Kalpa defaults: PAM, networkd, presets, first-boot repart, shell profile"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["systemd", "linux-pam", "bash"]
+
+[build]
+system = "custom"
+script = "build.sh"
