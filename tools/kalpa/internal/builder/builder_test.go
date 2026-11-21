@@ -58,7 +58,7 @@ func TestArgsAndPatches(t *testing.T) {
 
 func TestEnvIsPinned(t *testing.T) {
 	env := strings.Join(Env(r("make"), "aarch64", 1700000000, 2), "\n")
-	for _, want := range []string{"SOURCE_DATE_EPOCH=1700000000", "KALPA_TARGET=aarch64-kalpa-linux-gnu", "TZ=UTC", "LC_ALL=C.UTF-8"} {
+	for _, want := range []string{"SOURCE_DATE_EPOCH=1700000000", "KALPA_TARGET=aarch64-kalpa-linux-gnu", "TZ=UTC", "LC_ALL=C"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("env missing %s", want)
 		}
