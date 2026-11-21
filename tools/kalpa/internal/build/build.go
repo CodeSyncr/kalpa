@@ -206,6 +206,27 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 			binds = append(binds, sandbox.Bind{Src: filepath.Join(deps, "tools"), Dst: builder.ToolsDir})
 		}
 	}
+	if root != "" && len(plan.Fetch) > 0 {
+		// Mount points for the host's name-resolution and CA files (fetch only).
+		for _, e := range sandbox.NetEtc {
+			dst := filepath.Join(root, e)
+			if _, err := os.Lstat(dst); err == nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return nil, err
+			}
+			fi, err := os.Stat(e)
+			if err == nil && fi.IsDir() {
+				err = os.Mkdir(dst, 0o755)
+			} else {
+				err = os.WriteFile(dst, nil, 0o644)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	env := builder.Env(r, o.Arch, epoch, o.Jobs)
 	run := func(steps []builder.Step, network bool) error {
 		for _, st := range steps {

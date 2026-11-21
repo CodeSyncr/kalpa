@@ -68,6 +68,9 @@ var hostDirs = []string{"/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"}
 // hostEtc are the few /etc files toolchains read.
 var hostEtc = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/alternatives", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts", "/etc/passwd", "/etc/group"}
 
+// NetEtc are the host files a fetch step needs inside a sysroot.
+var NetEtc = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/ssl"}
+
 // HostLink is a top-level host path: either a symlink (Target set) or a real directory.
 type HostLink struct {
 	Path, Target string
@@ -105,6 +108,13 @@ func Args(s Spec, host []HostLink) []string {
 	}
 	if s.Root != "" {
 		a = append(a, "--ro-bind", s.Root, "/")
+		// Fetch steps resolve names and check TLS with the host's files; the
+		// caller creates their mount points in the root (NetEtc).
+		if s.Network {
+			for _, e := range NetEtc {
+				a = append(a, "--ro-bind-try", e, e)
+			}
+		}
 	} else {
 		a = append(a, "--ro-bind", "/usr", "/usr")
 		for _, h := range host {
