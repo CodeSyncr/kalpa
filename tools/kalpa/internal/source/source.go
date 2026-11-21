@@ -151,6 +151,11 @@ var ErrUnsafe = errors.New("unsafe archive entry")
 // Extract unpacks the tarball at archive into dst. When every entry sits
 // under one top-level folder (pipewire-1.2.7/...), that folder is stripped,
 // so dst becomes the source tree root.
+//
+// Modification times are restored from the archive. Build systems compare
+// them (configure vs configure.ac, foo.info vs foo.texi); without the real
+// times, whether make regenerates a file depends on which second it was
+// unpacked in, and the build stops being reproducible.
 func Extract(archive, dst string) error {
 	top, err := commonTop(archive)
 	if err != nil {
@@ -159,7 +164,12 @@ func Extract(archive, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	return each(archive, func(h *tar.Header, r io.Reader) error {
+	type dirTime struct {
+		path string
+		t    time.Time
+	}
+	var dirs []dirTime
+	err = each(archive, func(h *tar.Header, r io.Reader) error {
 		name, ok := clean(h.Name, top)
 		if !ok {
 			return nil // the stripped top folder itself
@@ -174,6 +184,7 @@ func Extract(archive, dst string) error {
 		mode := os.FileMode(h.Mode & 0o777)
 		switch h.Typeflag {
 		case tar.TypeDir:
+			dirs = append(dirs, dirTime{full, h.ModTime})
 			return os.MkdirAll(full, mode|0o700)
 		case tar.TypeReg, tar.TypeRegA:
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -188,7 +199,10 @@ func Extract(archive, dst string) error {
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			return os.Chtimes(full, h.ModTime, h.ModTime)
 		case tar.TypeSymlink:
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 				return err
@@ -211,6 +225,16 @@ func Extract(archive, dst string) error {
 			return nil // fifos, devices: never needed in a source tree
 		}
 	})
+	if err != nil {
+		return err
+	}
+	// Directory times last: creating entries inside a directory changes its time.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Chtimes(dirs[i].path, dirs[i].t, dirs[i].t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // clean normalises an entry name and strips top. ok is false for the top
