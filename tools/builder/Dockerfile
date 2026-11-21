@@ -5,7 +5,7 @@ FROM debian:trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential bubblewrap ca-certificates curl gnupg git \
+      build-essential bubblewrap ca-certificates curl gnupg gpgv git \
       bison flex gawk m4 texinfo bc rsync cpio file patch \
       python3 xz-utils bzip2 zstd \
       libgmp-dev libmpfr-dev libmpc-dev \
