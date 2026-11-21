@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -30,7 +31,11 @@ Usage:
   kalpa build [flags] target...     build recipes into signed .kpk packages
   kalpa repo index [--arch A]       write a signed index.json for built packages
   kalpa verify file.kpk...          check a package's signature and show it
+  kalpa unpack DIR pkg...           verify packages (names or files) and unpack them into DIR
   kalpa keygen [--out keys/name]    create a signing key pair
+  kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
+
+On macOS, build and shell run inside the Docker build container (docs/adr/0002-build-host.md).
 
 A target is a recipe name or @group (any folder under recipes/).
 With no target, check and graph use every recipe.
@@ -39,10 +44,15 @@ Environment:
   KALPA_ROOT   repo root (default: found by walking up from the current directory)
   KALPA_KEY    signing key (default: keys/kalpa-dev.key)
   KALPA_CACHE  source cache (default: .cache/sources)
+  KALPA_OUT    packages and work trees (default: out)
 `
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.ExitCode()) // the build container already printed why
+		}
 		fmt.Fprintln(os.Stderr, "kalpa:", err)
 		os.Exit(1)
 	}
@@ -54,7 +64,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
+	if (cmd == "build" || cmd == "shell") && needsBuilder() {
+		return inBuilder(args, stderr)
+	}
 	switch cmd {
+	case "shell":
+		if len(rest) == 0 {
+			rest = []string{"bash"}
+		}
+		c := exec.Command(rest[0], rest[1:]...)
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, stdout, stderr
+		return c.Run()
 	case "check":
 		return cmdCheck(rest, stdout, stderr)
 	case "graph":
@@ -70,6 +90,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdVerify(rest, stdout)
 	case "keygen":
 		return cmdKeygen(rest, stdout)
+	case "unpack":
+		return cmdUnpack(rest, stdout)
 	default:
 		return fmt.Errorf("unknown command %q (run kalpa --help)", cmd)
 	}
@@ -226,6 +248,13 @@ func cmdGraph(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+func outDir(root string) string {
+	if o := os.Getenv("KALPA_OUT"); o != "" {
+		return o
+	}
+	return filepath.Join(root, "out")
+}
+
 func keyPath(root string) string {
 	if k := os.Getenv("KALPA_KEY"); k != "" {
 		return k
@@ -285,8 +314,8 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	}
 	opts := build.Options{
 		Arch:      *arch,
-		PkgDir:    filepath.Join(root, "out", "packages", *arch),
-		WorkDir:   filepath.Join(root, "out", "work", *arch),
+		PkgDir:    filepath.Join(outDir(root), "packages", *arch),
+		WorkDir:   filepath.Join(outDir(root), "work", *arch),
 		Cache:     &source.Cache{Dir: cacheDir, Log: stderr},
 		Signer:    signer,
 		Sandbox:   sb,
@@ -353,7 +382,7 @@ func cmdRepoIndex(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(root, "out", "packages", *arch)
+	dir := filepath.Join(outDir(root), "packages", *arch)
 	idx, err := repo.BuildIndex(dir, *arch, signer.Public(), signer)
 	if err != nil {
 		return err
@@ -419,5 +448,53 @@ func cmdKeygen(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "wrote %s.key (private, keep it out of git) and %s.pub, key id %s\n", *out, *out, id)
+	return nil
+}
+
+func cmdUnpack(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("unpack", flag.ContinueOnError)
+	arch := fs.String("arch", hostArch(), "arch of packages named without a path")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return errors.New("usage: kalpa unpack [--arch A] DIR pkg-name|file.kpk...")
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	v, err := sign.LoadVerifier(strings.TrimSuffix(keyPath(root), ".key") + ".pub")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(outDir(root), "packages", *arch)
+	byName := map[string]string{}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.kpk"))
+	for _, f := range files {
+		if p, err := repo.Open(f); err == nil {
+			byName[p.Meta.Name] = f
+		}
+	}
+	for _, name := range pos[1:] {
+		f := name
+		if !strings.HasSuffix(name, ".kpk") {
+			if f = byName[name]; f == "" {
+				return fmt.Errorf("no %s package named %q in %s", *arch, name, dir)
+			}
+		}
+		p, err := repo.Open(f)
+		if err != nil {
+			return err
+		}
+		if err := p.Verify(v); err != nil {
+			return err
+		}
+		if err := p.Extract(pos[0]); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "unpacked %s\n", filepath.Base(f))
+	}
 	return nil
 }

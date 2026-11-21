@@ -16,7 +16,10 @@ const (
 	DestDir   = "/out"          // install root (DESTDIR)
 	RecipeDir = "/build/recipe" // the recipe folder, read-only
 	HomeDir   = "/build/home"   // HOME, cargo and go caches
-	Prefix    = "/usr"
+	// Host-tools mode only: in-repo build deps, unpacked.
+	SysrootDir = "/sysroot" // the whole deps tree (target headers and libraries)
+	ToolsDir   = "/tools"   // its tools/ folder: stage-0 cross tools
+	Prefix     = "/usr"
 )
 
 // Step is one command.
@@ -40,7 +43,7 @@ func Triple(arch string) string { return arch + "-kalpa-linux-gnu" }
 // Env is the base environment of every build step.
 func Env(r *recipe.Recipe, arch string, epoch int64, jobs int) []string {
 	return []string{
-		"PATH=/usr/bin:/usr/sbin:/bin:/sbin",
+		"PATH=" + ToolsDir + "/bin:/usr/bin:/usr/sbin:/bin:/sbin",
 		"HOME=" + HomeDir,
 		"LANG=C.UTF-8",
 		"LC_ALL=C.UTF-8",
@@ -55,6 +58,7 @@ func Env(r *recipe.Recipe, arch string, epoch int64, jobs int) []string {
 		"BUILD=" + ObjDir,
 		"DESTDIR=" + DestDir,
 		"PREFIX=" + Prefix,
+		"SYSROOT=" + SysrootDir,
 		// Keep build paths out of binaries and debug info.
 		"CFLAGS=-O2 -pipe -ffile-prefix-map=/build=.",
 		"CXXFLAGS=-O2 -pipe -ffile-prefix-map=/build=.",

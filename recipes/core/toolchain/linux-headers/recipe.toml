@@ -1,0 +1,18 @@
+name        = "linux-headers"
+version     = "6.18.64"
+release     = 1
+license     = ["GPL-2.0-only WITH Linux-syscall-note"]
+description = "Linux kernel headers for userspace (/usr/include)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${version}.tar.xz"
+sha256 = "020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562"
+
+[deps]
+build   = ["make", "rsync"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"
