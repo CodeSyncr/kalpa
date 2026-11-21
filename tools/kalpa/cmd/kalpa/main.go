@@ -42,6 +42,7 @@ Usage:
                   --vnc           the PC as a virtual machine you use through vnc://localhost:5900
                   --native        on a Mac: the aarch64 image on the Mac's own CPU, in a window
   kalpa publish IMAGE [--channel C] make a composed image the channel's latest update
+  kalpa gate2 IMAGE [--secure-boot] run the Phase 2 gate (updates, rollback, power cut, tampering) in QEMU
   kalpa flash IMAGE DEVICE          write a composed image to a USB stick or SD card
   kalpa export IMAGE FILE           copy a composed image out (for Raspberry Pi Imager, Etcher, UTM)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
@@ -80,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	for _, a := range rest {
 		native = native || a == "--native" || a == "-native"
 	}
-	if (cmd == "build" || cmd == "shell" || cmd == "compose" || cmd == "publish" || (cmd == "qemu" && !native)) && needsBuilder() {
+	if (cmd == "build" || cmd == "shell" || cmd == "compose" || cmd == "publish" || cmd == "gate2" || (cmd == "qemu" && !native)) && needsBuilder() {
 		return inBuilder(args, stderr)
 	}
 	switch cmd {
@@ -114,6 +115,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdQemu(rest, stdout, stderr)
 	case "publish":
 		return cmdPublish(rest, stdout, stderr)
+	case "gate2":
+		return cmdGate2(rest, stdout, stderr)
 	case "flash":
 		return cmdFlash(rest, stdout)
 	case "export":

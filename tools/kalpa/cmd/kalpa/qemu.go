@@ -94,52 +94,9 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		f.Truncate(64 << 30) // the PC's own disk: empty, and must stay that way
 		f.Close()
 	}
-	var qargs []string
-	switch im.Arch {
-	case "x86_64":
-		vars := filepath.Join(work, "OVMF_VARS.fd")
-		code, machine := "/usr/share/OVMF/OVMF_CODE_4M.fd", "q35"
-		if *secure {
-			code, machine = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "q35,smm=on"
-			if err := enrollKeys(root, "/usr/share/OVMF/OVMF_VARS_4M.fd", vars); err != nil {
-				return err
-			}
-		} else if err := exec.Command("cp", "/usr/share/OVMF/OVMF_VARS_4M.fd", vars).Run(); err != nil {
-			return errors.New("OVMF not found in the build container")
-		}
-		qargs = []string{"qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-smp", "4", "-m", *mem,
-			"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
-			"-drive", "if=pflash,format=raw,file=" + vars}
-		if *secure {
-			qargs = append(qargs, "-global", "driver=cfi.pflash01,property=secure,value=on")
-		}
-	case "aarch64":
-		code := filepath.Join(work, "AAVMF_CODE.fd")
-		vars := filepath.Join(work, "AAVMF_VARS.fd")
-		fwCode, fwVars := "/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"
-		if *secure {
-			fwCode = "/usr/share/AAVMF/AAVMF_CODE.secboot.fd"
-		}
-		if *native {
-			fwCode, fwVars = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd", "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
-		}
-		copyVars := func() error { return exec.Command("cp", fwVars, vars).Run() }
-		if *secure {
-			copyVars = func() error { return enrollKeys(root, fwVars, vars) }
-		}
-		if exec.Command("cp", fwCode, code).Run() != nil || copyVars() != nil {
-			if *native {
-				return errors.New("QEMU's UEFI firmware not found: brew install qemu")
-			}
-			return errors.New("AAVMF not found in the build container")
-		}
-		cpu := []string{"-cpu", "max"}
-		if *native {
-			cpu = []string{"-accel", "hvf", "-cpu", "host"} // the M1 itself, not emulated
-		}
-		qargs = append(append([]string{"qemu-system-aarch64", "-machine", "virt"}, cpu...), "-smp", "4", "-m", *mem,
-			"-drive", "if=pflash,format=raw,readonly=on,file="+code,
-			"-drive", "if=pflash,format=raw,file="+vars)
+	qargs, err := firmwareArgs(root, im, work, *mem, *secure, *native)
+	if err != nil {
+		return err
 	}
 	serial := map[string]string{"x86_64": "ttyS0", "aarch64": "ttyAMA0"}[im.Arch]
 	// First-boot answers as systemd credentials, so nothing waits on the
@@ -441,4 +398,57 @@ func enrollKeys(root, in, out string) error {
 		return fmt.Errorf("virt-fw-vars: %v\n%s", err, b)
 	}
 	return nil
+}
+
+// firmwareArgs starts a QEMU command line: machine, CPU, memory and UEFI
+// firmware (with Kalpa's keys enrolled when secure).
+func firmwareArgs(root string, im *image.Image, work, mem string, secure, native bool) ([]string, error) {
+	var qargs []string
+	switch im.Arch {
+	case "x86_64":
+		vars := filepath.Join(work, "OVMF_VARS.fd")
+		code, machine := "/usr/share/OVMF/OVMF_CODE_4M.fd", "q35"
+		if secure {
+			code, machine = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "q35,smm=on"
+			if err := enrollKeys(root, "/usr/share/OVMF/OVMF_VARS_4M.fd", vars); err != nil {
+				return nil, err
+			}
+		} else if err := exec.Command("cp", "/usr/share/OVMF/OVMF_VARS_4M.fd", vars).Run(); err != nil {
+			return nil, errors.New("OVMF not found in the build container")
+		}
+		qargs = []string{"qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-smp", "4", "-m", mem,
+			"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
+			"-drive", "if=pflash,format=raw,file=" + vars}
+		if secure {
+			qargs = append(qargs, "-global", "driver=cfi.pflash01,property=secure,value=on")
+		}
+	case "aarch64":
+		code := filepath.Join(work, "AAVMF_CODE.fd")
+		vars := filepath.Join(work, "AAVMF_VARS.fd")
+		fwCode, fwVars := "/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"
+		if secure {
+			fwCode = "/usr/share/AAVMF/AAVMF_CODE.secboot.fd"
+		}
+		if native {
+			fwCode, fwVars = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd", "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
+		}
+		copyVars := func() error { return exec.Command("cp", fwVars, vars).Run() }
+		if secure {
+			copyVars = func() error { return enrollKeys(root, fwVars, vars) }
+		}
+		if exec.Command("cp", fwCode, code).Run() != nil || copyVars() != nil {
+			if native {
+				return nil, errors.New("QEMU's UEFI firmware not found: brew install qemu")
+			}
+			return nil, errors.New("AAVMF not found in the build container")
+		}
+		cpu := []string{"-cpu", "max"}
+		if native {
+			cpu = []string{"-accel", "hvf", "-cpu", "host"} // the M1 itself, not emulated
+		}
+		qargs = append(append([]string{"qemu-system-aarch64", "-machine", "virt"}, cpu...), "-smp", "4", "-m", mem,
+			"-drive", "if=pflash,format=raw,readonly=on,file="+code,
+			"-drive", "if=pflash,format=raw,file="+vars)
+	}
+	return qargs, nil
 }

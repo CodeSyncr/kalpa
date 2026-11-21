@@ -67,7 +67,20 @@ func linuxKalpa(root string) (string, error) {
 	cmd.Dir = filepath.Join(root, "tools", "kalpa")
 	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+goarch, "CGO_ENABLED=0")
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	return bin, cmd.Run()
+	if err := cmd.Run(); err != nil {
+		return bin, err
+	}
+	// The update server too (kalpa gate2 runs it next to QEMU).
+	if _, err := os.Stat(filepath.Join(root, "server", "go.mod")); err == nil {
+		srv := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(filepath.Dir(bin), "kalpa-server"), "./cmd/kalpa-server")
+		srv.Dir = filepath.Join(root, "server")
+		srv.Env = cmd.Env
+		srv.Stdout, srv.Stderr = os.Stderr, os.Stderr
+		if err := srv.Run(); err != nil {
+			return bin, err
+		}
+	}
+	return bin, nil
 }
 
 // inBuilder runs argv inside the build container and returns its exit error.
@@ -96,6 +109,7 @@ func inBuilder(argv []string, stderr io.Writer) error {
 		"-v", builderVolume + ":/work",
 		"-v", root + ":/kalpa",
 		"-v", bin + ":/usr/local/bin/kalpa:ro",
+		"-v", filepath.Join(filepath.Dir(bin), "kalpa-server") + ":/usr/local/bin/kalpa-server:ro",
 		"-e", inBuilderEnv + "=1",
 		"-e", "KALPA_ROOT=/kalpa",
 		"-e", "KALPA_OUT=/work/out",
