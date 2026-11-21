@@ -1,0 +1,18 @@
+name        = "font-noto-emoji"
+version     = "2026.09.24"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Color Emoji (Unicode 18)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/googlefonts/noto-emoji/raw/v2026-09-24-unicode18_0/2D/fonts/NotoColorEmoji.ttf"
+sha256 = "15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44"
+
+[deps]
+build   = []
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

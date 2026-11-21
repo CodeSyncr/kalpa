@@ -86,6 +86,12 @@ func For(r *recipe.Recipe, jobs int) (Plan, error) {
 	}
 	switch r.Build.System {
 	case "meson":
+		if len(r.Source.Extra) > 0 {
+			// Extra files are wrap sources: meson takes them from the package
+			// cache instead of downloading (their .wrap files carry the sha256).
+			p.Build = append(p.Build, Step{Name: "wraps", Dir: SrcDir, Args: []string{"sh", "-c",
+				"mkdir -p subprojects/packagecache && cp " + ExtraDir + "/* subprojects/packagecache/"}})
+		}
 		p.Build = append(p.Build,
 			Step{Name: "configure", Dir: SrcDir, Args: append([]string{
 				"meson", "setup", ObjDir, SrcDir,

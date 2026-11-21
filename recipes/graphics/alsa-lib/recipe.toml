@@ -1,0 +1,18 @@
+name        = "alsa-lib"
+version     = "1.2.16.1"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "ALSA user-space library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.alsa-project.org/files/pub/lib/alsa-lib-${version}.tar.bz2"
+sha256 = "f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e"
+
+[deps]
+build   = []
+runtime = ["glibc", "alsa-ucm-conf"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-python", "--without-debug"]

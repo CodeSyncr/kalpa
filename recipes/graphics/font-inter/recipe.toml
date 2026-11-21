@@ -1,0 +1,18 @@
+name        = "font-inter"
+version     = "4.1"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Inter: the interface typeface"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/rsms/inter/releases/download/v${version}/Inter-${version}.zip"
+sha256 = "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

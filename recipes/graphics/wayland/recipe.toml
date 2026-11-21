@@ -1,0 +1,18 @@
+name        = "wayland"
+version     = "1.26.0"
+release     = 1
+license     = ["MIT"]
+description = "Wayland protocol libraries and wayland-scanner"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/${version}/downloads/wayland-${version}.tar.xz"
+sha256 = "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "expat", "libffi"]
+runtime = ["glibc", "expat", "libffi"]
+
+[build]
+system = "meson"
+configure_args = ["-Ddocumentation=false", "-Ddtd_validation=false", "-Dtests=false"]

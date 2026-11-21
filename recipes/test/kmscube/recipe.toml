@@ -1,0 +1,18 @@
+name        = "kmscube"
+version     = "0.0.0.20251024"
+release     = 1
+license     = ["MIT"]
+description = "KMS/GBM/EGL test program (Gate 3)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/mesa/kmscube/-/archive/f60e50e887d3c49e91ac9b06d8199b36152632fa/kmscube-f60e50e887d3c49e91ac9b06d8199b36152632fa.tar.gz"
+sha256 = "e676b733d351d345b9cbf919dfaf84a5ef16e71f328c542f5614027bd4ca2e05"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "mesa", "libdrm", "libpng"]
+runtime = ["glibc", "mesa", "libdrm", "libpng"]
+
+[build]
+system = "meson"
+configure_args = ["-Dgstreamer=disabled"]

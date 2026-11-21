@@ -1,0 +1,21 @@
+name        = "llvm"
+version     = "23.1.6"
+release     = 1
+license     = ["Apache-2.0 WITH LLVM-exception"]
+description = "LLVM and clang as shared libraries (Mesa's llvmpipe, radeonsi and OpenCL C kernels)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-${version}/llvm-project-${version}.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+
+[deps]
+build   = ["cmake", "ninja", "python", "zlib", "zstd", "libffi"]
+runtime = ["glibc", "gcc-libs", "zlib", "zstd", "libffi", "llvm-libs"]
+
+[build]
+system = "custom"
+script = "build.sh"
+
+[split]
+"llvm-libs" = ["usr/lib/libLLVM*.so*", "usr/lib/libclang-cpp.so*", "usr/lib/libclang.so*", "usr/lib/libLTO.so*", "usr/lib/libRemarks.so*"]

@@ -197,9 +197,12 @@ func (r *Recipe) validate() []string {
 		if e.Arch != "" && !contains(Arches, e.Arch) {
 			add("source.extra %q: arch %q is not one of %v", e.URL, e.Arch, Arches)
 		}
-		key := e.Arch + "/" + path.Base(e.URL)
+		if e.Name != "" && (strings.ContainsAny(e.Name, "/\\") || e.Name == "." || e.Name == "..") {
+			add("source.extra name %q must be a plain file name", e.Name)
+		}
+		key := e.Arch + "/" + e.FileName()
 		if seen[key] {
-			add("source.extra has two files named %q for the same arch", path.Base(e.URL))
+			add("source.extra has two files named %q for the same arch", e.FileName())
 		}
 		seen[key] = true
 	}
@@ -315,6 +318,15 @@ type Extra struct {
 	URL    string `toml:"url"`
 	SHA256 string `toml:"sha256"`
 	Arch   string `toml:"arch"` // only for this architecture; empty means all
+	Name   string `toml:"name"` // file name under /build/extra; default: the URL's last element
+}
+
+// FileName is the name the file has under /build/extra.
+func (e Extra) FileName() string {
+	if e.Name != "" {
+		return e.Name
+	}
+	return path.Base(e.URL)
 }
 
 // ExtraFor returns the extra files needed when building for arch, with

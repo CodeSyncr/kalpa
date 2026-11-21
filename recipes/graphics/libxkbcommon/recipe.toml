@@ -1,0 +1,18 @@
+name        = "libxkbcommon"
+version     = "1.13.2"
+release     = 1
+license     = ["MIT"]
+description = "Keymap handling for Wayland compositors and clients"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-${version}.tar.gz"
+sha256 = "acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "bison", "wayland", "wayland-protocols", "xkeyboard-config"]
+runtime = ["glibc", "xkeyboard-config"]
+
+[build]
+system = "meson"
+configure_args = ["-Denable-x11=false", "-Denable-docs=false", "-Denable-wayland=true", "-Denable-xkbregistry=false", "-Denable-tools=true", "-Denable-bash-completion=false"]

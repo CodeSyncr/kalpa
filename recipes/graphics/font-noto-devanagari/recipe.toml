@@ -1,0 +1,18 @@
+name        = "font-noto-devanagari"
+version     = "2.007"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Sans Devanagari: Hindi, Marathi, Sanskrit, Nepali"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v${version}/NotoSansDevanagari-v${version}.zip"
+sha256 = "820c7da45b1e63562cb41c0a8cac5d9a4202312043a3a040ed1325857ef469b1"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

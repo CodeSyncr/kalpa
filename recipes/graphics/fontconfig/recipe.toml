@@ -1,0 +1,18 @@
+name        = "fontconfig"
+version     = "2.18.4"
+release     = 1
+license     = ["HPND"]
+description = "Font discovery and configuration"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/${version}/fontconfig-${version}.tar.gz"
+sha256 = "cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "freetype", "expat", "gperf", "python"]
+runtime = ["glibc", "freetype", "expat"]
+
+[build]
+system = "meson"
+configure_args = ["-Ddoc=disabled", "-Dtests=disabled", "-Dtools=enabled", "-Dcache-build=disabled", "-Dnls=disabled", "-Dxml-backend=expat", "-Dfontations=disabled"]

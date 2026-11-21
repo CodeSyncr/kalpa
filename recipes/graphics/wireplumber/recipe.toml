@@ -1,0 +1,18 @@
+name        = "wireplumber"
+version     = "0.5.19"
+release     = 1
+license     = ["MIT"]
+description = "PipeWire session manager"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/${version}/wireplumber-${version}.tar.gz"
+sha256 = "f9454eae3a5a6ca903c05ead2a7e47d7d3957fb0ffac3ebb11d92842603ae80f"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "lua", "pipewire", "systemd"]
+runtime = ["glibc", "glib", "lua", "pipewire", "systemd"]
+
+[build]
+system = "meson"
+configure_args = ["-Dsystem-lua=true", "-Dsystem-lua-version=5.4", "-Dintrospection=disabled", "-Ddoc=disabled", "-Dtests=false", "-Ddbus-tests=false", "-Delogind=disabled", "-Dsystemd=enabled", "-Dsystemd-user-service=true", "-Dsystemd-system-service=false", "-Dmodules=true", "-Ddaemon=true", "-Dtools=true"]

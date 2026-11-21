@@ -1,0 +1,18 @@
+name        = "pcre2"
+version     = "10.49"
+release     = 1
+license     = ["BSD-3-Clause"]
+description = "Perl-compatible regular expressions (GLib)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${version}/pcre2-${version}.tar.bz2"
+sha256 = "53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384"
+
+[deps]
+build   = ["zlib", "bzip2"]
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--enable-jit", "--enable-pcre2-16", "--enable-pcre2-32"]

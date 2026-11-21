@@ -1,0 +1,18 @@
+name        = "font-jetbrains-mono"
+version     = "2.304"
+release     = 1
+license     = ["OFL-1.1"]
+description = "JetBrains Mono: terminal and code typeface"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/JetBrains/JetBrainsMono/releases/download/v${version}/JetBrainsMono-${version}.zip"
+sha256 = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

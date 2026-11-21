@@ -1,0 +1,18 @@
+name        = "glib"
+version     = "2.90.1"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "GLib, GObject and GIO (BlueZ, WirePlumber, HarfBuzz tools)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/glib/2.90/glib-${version}.tar.xz"
+sha256 = "93c941aa17d5eb1d53fe838365f29a8b4e539c222a256d974ec8f30fc413e396"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "python-packaging", "pcre2", "libffi", "zlib", "util-linux"]
+runtime = ["glibc", "pcre2", "libffi", "zlib", "util-linux"]
+
+[build]
+system = "meson"
+configure_args = ["-Dtests=false", "-Dinstalled_tests=false", "-Dintrospection=disabled", "-Dman-pages=disabled", "-Ddocumentation=false", "-Dselinux=disabled", "-Dlibmount=enabled", "-Dsysprof=disabled", "-Dlibelf=disabled", "-Dnls=disabled", "-Dglib_debug=disabled", "-Ddtrace=disabled", "-Dsystemtap=disabled"]

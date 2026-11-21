@@ -1,0 +1,18 @@
+name        = "vulkan-loader"
+version     = "1.4.363.0"
+release     = 1
+license     = ["Apache-2.0"]
+description = "Vulkan ICD loader (libvulkan)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/vulkan-sdk-${version}.tar.gz"
+sha256 = "941eff558fc74f248745fb7df367640cf89a8457f216dae498a74ae14b6ba6f7"
+
+[deps]
+build   = ["cmake", "ninja", "python", "vulkan-headers", "wayland"]
+runtime = ["glibc"]
+
+[build]
+system = "cmake"
+configure_args = ["-DBUILD_TESTS=OFF", "-DBUILD_WSI_XCB_SUPPORT=OFF", "-DBUILD_WSI_XLIB_SUPPORT=OFF", "-DBUILD_WSI_WAYLAND_SUPPORT=ON", "-DBUILD_WSI_DIRECTFB_SUPPORT=OFF", "-DBUILD_WERROR=OFF"]
