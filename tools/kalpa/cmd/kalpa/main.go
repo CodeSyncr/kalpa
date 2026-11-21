@@ -36,14 +36,17 @@ Usage:
   kalpa verify file.kpk...          check a package's signature and show it
   kalpa unpack DIR pkg...           verify packages (names or files) and unpack them into DIR
   kalpa keygen [--out keys/name]    create a signing key pair
-  kalpa compose images/T.toml       build a bootable disk image from packages
-  kalpa qemu images/T.toml [--test] boot a composed image in QEMU (serial console)
+  kalpa compose IMAGE               build a bootable disk image from packages
+  kalpa qemu IMAGE [--test]         boot a composed image in QEMU (serial console)
+  kalpa flash IMAGE DEVICE          write a composed image to a USB stick or SD card
+  kalpa export IMAGE FILE           copy a composed image out (for Raspberry Pi Imager, Etcher, UTM)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
 
 On macOS, build and shell run inside the Docker build container (docs/adr/0002-build-host.md).
 
 A target is a recipe name or @group (any folder under recipes/).
 With no target, check and graph use every recipe.
+An IMAGE is pc, rpi5, aarch64 (QEMU/UTM) or a path such as images/pc.toml.
 
 Environment:
   KALPA_ROOT   repo root (default: found by walking up from the current directory)
@@ -101,6 +104,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdCompose(rest, stdout, stderr)
 	case "qemu":
 		return cmdQemu(rest, stdout, stderr)
+	case "flash":
+		return cmdFlash(rest, stdout)
+	case "export":
+		return cmdExport(rest, stdout)
 	default:
 		return fmt.Errorf("unknown command %q (run kalpa --help)", cmd)
 	}
@@ -535,7 +542,7 @@ func cmdCompose(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: kalpa compose [--root-password PW] images/<target>.toml")
+		return errors.New("usage: kalpa compose [--root-password PW] pc|rpi5|aarch64")
 	}
 	root, set, err := loadSet()
 	if err != nil {
@@ -545,7 +552,7 @@ func cmdCompose(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	im, err := image.Load(filepath.Join(root, pos[0]))
+	im, err := image.Load(filepath.Join(root, imagePath(pos[0])))
 	if err != nil {
 		return err
 	}

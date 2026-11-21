@@ -28,18 +28,18 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("usage: kalpa qemu [--test --password PW] images/<target>.toml")
+		return errors.New("usage: kalpa qemu [--test --password PW] pc|aarch64")
 	}
 	root, err := repoRoot()
 	if err != nil {
 		return err
 	}
-	im, err := image.Load(filepath.Join(root, pos[0]))
+	im, err := image.Load(filepath.Join(root, imagePath(pos[0])))
 	if err != nil {
 		return err
 	}
 	if im.Boot.Method != image.BootUEFI {
-		return fmt.Errorf("%s boots through %s firmware, which QEMU can't emulate; use images/qemu-aarch64.toml for ARM", im.Name, im.Boot.Method)
+		return fmt.Errorf("%s boots through %s firmware, which QEMU can't emulate; use the aarch64 image for ARM", im.Name, im.Boot.Method)
 	}
 	src := filepath.Join(outDir(root), "images", im.Name, im.Name+".raw")
 	work := filepath.Join(outDir(root), "work", "qemu-"+im.Name)
