@@ -39,21 +39,24 @@ import (
 
 // Options for one compose.
 type Options struct {
-	Image        *image.Image
-	Set          *recipe.Set
-	Config       *config.Config
-	RepoRoot     string
-	PkgDir       string // out/packages/<arch>
-	OutDir       string // out/images/<name>
-	WorkDir      string
-	Verifier     *sign.Verifier
-	RootPassword string // development images only; empty = no root password set
-	Version      string // IMAGE_VERSION; default: the newest package's epoch as YYYYMMDD.HHMMSS
-	ReleaseKey   string // public release key, installed as /usr/lib/kalpa/keys/release.pub
-	UpdateServer string // written to /usr/lib/kalpa/update.conf with Channel
-	Channel      string
-	Extra        []string // packages added to the image's list (tests)
-	Log          io.Writer
+	Image         *image.Image
+	Set           *recipe.Set
+	Config        *config.Config
+	RepoRoot      string
+	PkgDir        string // out/packages/<arch>
+	OutDir        string // out/images/<name>
+	WorkDir       string
+	Verifier      *sign.Verifier
+	RootPassword  string // development images only; empty = no root password set
+	Version       string // IMAGE_VERSION; default: the newest package's epoch as YYYYMMDD.HHMMSS
+	ReleaseKey    string // public release key, installed as /usr/lib/kalpa/keys/release.pub
+	UpdateServer  string // written to /usr/lib/kalpa/update.conf with Channel
+	Channel       string
+	Extra         []string // packages added to the image's list (tests)
+	SecureBootDir string   // db.key + db.crt: sign systemd-boot and UKIs (ADR-0012); skipped when absent
+	Log           io.Writer
+
+	signer *bootfmt.PESigner
 }
 
 const (
@@ -204,12 +207,27 @@ func Run(o Options) (*Result, error) {
 	if err := os.MkdirAll(parts, 0o755); err != nil {
 		return nil, err
 	}
+	var signer *bootfmt.PESigner
+	if o.SecureBootDir != "" {
+		if _, err := os.Stat(filepath.Join(o.SecureBootDir, "db.key")); err == nil {
+			if signer, err = bootfmt.LoadPESigner(o.SecureBootDir); err != nil {
+				return nil, err
+			}
+			o.logf("    secure boot: signing with db %s", bootfmt.CertFingerprint(filepath.Join(o.SecureBootDir, "db.crt")))
+		}
+	}
+	o.signer = signer
 	switch im.Boot.Method {
 	case image.BootUEFI:
 		ukis := map[string][]byte{}
 		for _, slot := range Slots {
 			if ukis[slot], err = o.buildUKI(stage, kver, initrd, o.cmdline(slot, rootHash)); err != nil {
 				return nil, err
+			}
+			if signer != nil {
+				if ukis[slot], err = signer.Sign(ukis[slot]); err != nil {
+					return nil, fmt.Errorf("signing the slot %s UKI: %w", slot, err)
+				}
 			}
 			if err := os.WriteFile(filepath.Join(parts, "kalpa-"+slot+".efi"), ukis[slot], 0o644); err != nil {
 				return nil, err
@@ -809,6 +827,11 @@ func (o *Options) buildESP(stage string, uki []byte, out string, epoch int64) er
 	sdboot, err := os.ReadFile(filepath.Join(stage, "usr/lib/systemd/boot/efi/systemd-boot"+efiArch+".efi"))
 	if err != nil {
 		return fmt.Errorf("systemd-boot: %w", err)
+	}
+	if o.signer != nil {
+		if sdboot, err = o.signer.Sign(sdboot); err != nil {
+			return fmt.Errorf("signing systemd-boot: %w", err)
+		}
 	}
 	tree := filepath.Join(o.WorkDir, "esp")
 	files := map[string][]byte{

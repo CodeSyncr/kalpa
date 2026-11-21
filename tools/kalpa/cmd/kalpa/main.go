@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/bootfmt"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/build"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/compose"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/config"
@@ -476,8 +477,16 @@ func cmdVerify(args []string, stdout io.Writer) error {
 func cmdKeygen(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	out := fs.String("out", "", "key path without extension (default keys/kalpa-dev)")
+	sb := fs.String("secureboot", "", "instead: write Secure Boot PK, KEK and db keys into this folder (e.g. keys/secureboot)")
 	if _, err := parse(fs, args); err != nil {
 		return err
+	}
+	if *sb != "" {
+		if err := bootfmt.GenerateSecureBootKeys(*sb, "Kalpa OS development"); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "wrote Secure Boot keys PK, KEK, db (.key private, .crt certificates) in %s; db %s\n", *sb, bootfmt.CertFingerprint(filepath.Join(*sb, "db.crt")))
+		return nil
 	}
 	if *out == "" {
 		root, err := repoRoot()
@@ -552,6 +561,7 @@ func cmdCompose(args []string, stdout, stderr io.Writer) error {
 	server := fs.String("update-server", "", "update server URL written into the image")
 	channel := fs.String("channel", "dev", "update channel written into the image")
 	relKey := fs.String("release-key", "keys/kalpa-release-dev.pub", "public release key put into the image")
+	sbKeys := fs.String("secureboot-keys", "keys/secureboot", "folder with db.key/db.crt: sign systemd-boot and the UKIs (skipped when missing)")
 	add := fs.String("add", "", "extra packages, comma-separated (tests)")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -590,6 +600,7 @@ func cmdCompose(args []string, stdout, stderr io.Writer) error {
 		Verifier: v, RootPassword: hash, Log: stderr,
 		Version: *version, UpdateServer: *server, Channel: *channel,
 		ReleaseKey: filepath.Join(root, *relKey), Extra: splitList(*add),
+		SecureBootDir: filepath.Join(root, *sbKeys),
 	})
 	if err != nil {
 		return err

@@ -27,6 +27,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	password := fs.String("password", "", "root password the image was composed with")
 	mem := fs.String("m", "2048", "memory in MiB")
 	hw := fs.Bool("hardware", false, "PC only: boot from a 16 GB USB stick next to an empty NVMe disk, Intel e1000e network, a screen (screenshot saved)")
+	secure := fs.Bool("secure-boot", false, "Secure Boot on, with only Kalpa's keys (keys/secureboot) enrolled")
 	extra := fs.String("cmdline", "", "kernel arguments to add for this run (debugging; ignored under Secure Boot)")
 	native := fs.Bool("native", false, "macOS, aarch64 image: run on this Mac's own CPU (Apple hypervisor), screen in a Mac window; needs brew install qemu")
 	vnc := fs.Bool("vnc", false, "PC only: the --hardware machine with its screen on vnc://localhost:5900 (password kalpa), to use yourself")
@@ -97,20 +98,36 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	switch im.Arch {
 	case "x86_64":
 		vars := filepath.Join(work, "OVMF_VARS.fd")
-		if err := exec.Command("cp", "/usr/share/OVMF/OVMF_VARS_4M.fd", vars).Run(); err != nil {
+		code, machine := "/usr/share/OVMF/OVMF_CODE_4M.fd", "q35"
+		if *secure {
+			code, machine = "/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "q35,smm=on"
+			if err := enrollKeys(root, "/usr/share/OVMF/OVMF_VARS_4M.fd", vars); err != nil {
+				return err
+			}
+		} else if err := exec.Command("cp", "/usr/share/OVMF/OVMF_VARS_4M.fd", vars).Run(); err != nil {
 			return errors.New("OVMF not found in the build container")
 		}
-		qargs = []string{"qemu-system-x86_64", "-machine", "q35", "-cpu", "max", "-smp", "4", "-m", *mem,
-			"-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+		qargs = []string{"qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-smp", "4", "-m", *mem,
+			"-drive", "if=pflash,format=raw,readonly=on,file=" + code,
 			"-drive", "if=pflash,format=raw,file=" + vars}
+		if *secure {
+			qargs = append(qargs, "-global", "driver=cfi.pflash01,property=secure,value=on")
+		}
 	case "aarch64":
 		code := filepath.Join(work, "AAVMF_CODE.fd")
 		vars := filepath.Join(work, "AAVMF_VARS.fd")
 		fwCode, fwVars := "/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"
+		if *secure {
+			fwCode = "/usr/share/AAVMF/AAVMF_CODE.secboot.fd"
+		}
 		if *native {
 			fwCode, fwVars = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd", "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
 		}
-		if exec.Command("cp", fwCode, code).Run() != nil || exec.Command("cp", fwVars, vars).Run() != nil {
+		copyVars := func() error { return exec.Command("cp", fwVars, vars).Run() }
+		if *secure {
+			copyVars = func() error { return enrollKeys(root, fwVars, vars) }
+		}
+		if exec.Command("cp", fwCode, code).Run() != nil || copyVars() != nil {
 			if *native {
 				return errors.New("QEMU's UEFI firmware not found: brew install qemu")
 			}
@@ -360,6 +377,7 @@ func qemuTest(qargs []string, password string, stdout io.Writer, opt testOptions
 		"ping -c 3 -W 3 10.0.2.2",
 		"resolvectl query kernel.org",
 		"systemd-analyze",
+		"bootctl status --no-pager 2>/dev/null | grep -E 'Secure Boot|Current Entry|Default Entry|Boot counting|tries' ; true",
 		"journalctl -b -p warning --no-pager -o short-monotonic | tail -n 60",
 	}
 	checks = append(opt.checks, checks...)
@@ -403,3 +421,24 @@ func allocatedBytes(p string) (int64, error) {
 
 // qemuEscape doubles commas, which QEMU option values use as separators.
 func qemuEscape(s string) string { return strings.ReplaceAll(strings.TrimRight(s, " "), ",", ",,") }
+
+// kalpaOwnerGUID owns Kalpa's entries in the firmware key databases.
+const kalpaOwnerGUID = "4b616c70-614f-5320-8000-6b616c706100"
+
+// enrollKeys writes firmware variables with Kalpa's PK, KEK and db enrolled
+// (no Microsoft keys) and Secure Boot on.
+func enrollKeys(root, in, out string) error {
+	k := filepath.Join(root, "keys", "secureboot")
+	if _, err := os.Stat(filepath.Join(k, "db.crt")); err != nil {
+		return errors.New("no Secure Boot keys: kalpa keygen --secureboot keys/secureboot, then compose again")
+	}
+	cmd := exec.Command("virt-fw-vars", "--input", in, "--output", out,
+		"--set-pk", kalpaOwnerGUID, filepath.Join(k, "PK.crt"),
+		"--add-kek", kalpaOwnerGUID, filepath.Join(k, "KEK.crt"),
+		"--add-db", kalpaOwnerGUID, filepath.Join(k, "db.crt"),
+		"--no-microsoft", "--secure-boot")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("virt-fw-vars: %v\n%s", err, b)
+	}
+	return nil
+}
