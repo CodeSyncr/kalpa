@@ -1,0 +1,17 @@
+name        = "kalpa-test-firstboot"
+version     = "1"
+release     = 1
+license     = ["MIT"]
+description = "Test images only: first-boot answers (UTC, C.UTF-8, us keymap) so headless boots never wait"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["tzdata"]
+
+[build]
+system = "custom"
+script = "build.sh"
