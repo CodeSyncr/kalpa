@@ -14,5 +14,8 @@ build   = ["glib", "dbus", "systemd", "readline", "python"]
 runtime = ["glibc", "glib", "dbus", "systemd", "readline"]
 
 [build]
-system = "autotools"
-configure_args = ["--disable-static", "--disable-obex", "--disable-mesh", "--disable-cups", "--disable-manpages", "--disable-midi", "--enable-library", "--with-systemdsystemunitdir=/usr/lib/systemd/system", "--with-systemduserunitdir=/usr/lib/systemd/user", "--with-udevdir=/usr/lib/udev", "--with-dbusconfdir=/usr/share", "--libexecdir=/usr/lib"]
+system = "custom"
+script = "build.sh"
+
+[split]
+"bluez-test" = ["usr/lib/bluez/btvirt"]
