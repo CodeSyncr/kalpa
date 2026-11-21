@@ -1,0 +1,12 @@
+# The EFI system partition at /boot, by its label (ADR-0011): kalpad writes
+# boot entries there and systemd-bless-boot renames them.
+[Unit]
+Description=EFI System Partition
+ConditionPathExists=/sys/firmware/efi
+
+[Mount]
+What=/dev/disk/by-partlabel/ESP
+Where=/boot
+Type=vfat
+Options=umask=0077,noexec,nosuid,nodev,shortname=lower,flush
+DirectoryMode=0700

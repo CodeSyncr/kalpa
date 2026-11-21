@@ -1,0 +1,10 @@
+[Unit]
+Description=EFI System Partition Automount
+ConditionPathExists=/sys/firmware/efi
+
+[Automount]
+Where=/boot
+TimeoutIdleSec=120
+
+[Install]
+WantedBy=local-fs.target
