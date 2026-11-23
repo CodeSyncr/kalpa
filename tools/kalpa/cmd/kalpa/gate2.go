@@ -543,9 +543,7 @@ func (g *gate) run() error {
 	g.pass("tampered /usr in slot b refused (%d failed tries, %s), fell back to %s", tries, verr, g.v[3])
 
 	if g.secure {
-		if err := g.tamperUKI(v); err != nil {
-			return err
-		}
+		return g.tamperUKI(v) // powers v off itself
 	}
 	io.WriteString(v.in, "poweroff\n")
 	v.waitExit(5 * time.Minute)
@@ -711,7 +709,11 @@ func (g *gate) grepBoots(needles ...string) string {
 		b, _ := os.ReadFile(logs[i])
 		for _, l := range strings.Split(escRe.ReplaceAllString(string(b), ""), "\n") {
 			for _, n := range needles {
-				if strings.Contains(l, n) {
+				if i := strings.Index(l, n); i >= 0 {
+					// Menu redraws share the line; keep the message itself.
+					if e := strings.LastIndex(l[:i], "Error"); i > 120 && e >= 0 {
+						l = l[e:]
+					}
 					return strings.TrimSpace(l)
 				}
 			}
