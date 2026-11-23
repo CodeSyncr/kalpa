@@ -13,4 +13,6 @@ cmake -S "$SRC/llvm" -B "$BUILD" -G Ninja \
 cmake --build "$BUILD" -j"$KALPA_JOBS"
 DESTDIR="$DESTDIR" cmake --install "$BUILD"
 rm -rf "$DESTDIR/usr/share/doc" "$DESTDIR/usr/share/man" "$DESTDIR/usr/share/clang" "$DESTDIR/usr/share/opt-viewer"
-find "$DESTDIR/usr/lib" -name '*.a' -delete
+# The static component libraries stay: LLVM's CMake exports list every one of
+# them, and find_package(LLVM) refuses an install with any missing. They live
+# in this build package only; llvm-libs (what images ship) is shared objects.
