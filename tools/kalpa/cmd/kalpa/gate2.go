@@ -666,22 +666,39 @@ func (g *gate) tamperUKI(v *vm) error {
 		return fmt.Errorf("mcopy in: %v %s", err, out)
 	}
 	g.logf("[gate2] changed the verity root hash inside slot b's signed UKI")
-	vv, err := g.boot()
-	if err != nil {
-		return err
+	// The firmware refuses the entry and systemd-boot reboots (QEMU exits:
+	// -no-reboot) until the entry's tries run out and slot a boots again.
+	var vv *vm
+	var st status
+	refused := 0
+	for {
+		if refused > 6 {
+			return errors.New("never fell back from the tampered UKI")
+		}
+		if vv, err = g.boot(); err != nil {
+			return err
+		}
+		ok, err := vv.login()
+		if err != nil {
+			return err
+		}
+		if !ok {
+			refused++
+			continue
+		}
+		if st, err = vv.status(); err != nil {
+			return err
+		}
+		break
 	}
-	if _, err := vv.login(); err != nil {
-		return err
+	if st.version != g.v[3] || st.slot != "a" {
+		return fmt.Errorf("after tampering with slot b's UKI: %s from slot %s, want %s from a", st.version, st.slot, g.v[3])
 	}
-	st, err := vv.status()
-	if err != nil {
-		return err
+	denied := g.grepBoots("Access denied", "Access Denied", "Security Violation")
+	if refused == 0 || denied == "no matching log line" {
+		return fmt.Errorf("the tampered UKI was never refused by the firmware (%d reboots, %s)", refused, denied)
 	}
-	if st.version != g.v[3] {
-		return fmt.Errorf("a tampered UKI booted: %+v", st)
-	}
-	denied := g.grepBoots("Access Denied", "Security Violation", "Failed to start", "verification")
-	g.pass("tampered UKI refused by Secure Boot (%s); %s kept running", denied, g.v[3])
+	g.pass("tampered UKI refused by Secure Boot %d times (%s); %s kept running from slot a", refused, denied, g.v[3])
 	io.WriteString(vv.in, "poweroff\n")
 	vv.waitExit(5 * time.Minute)
 	return nil
