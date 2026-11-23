@@ -1,6 +1,6 @@
 name    = "kalpa-pc"
 arch    = "x86_64"
-kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.config"] }
+kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.config", "kernel/graphics.config", "kernel/graphics-pc.config"] }
 boot    = { method = "uefi-sdboot" }
 rootfs  = { format = "erofs", verity = true, size_mb = 4096 }
 var     = { fs = "btrfs", grow = true }
