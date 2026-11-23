@@ -51,10 +51,10 @@ an RK3588 board (optional, Phase 9), and QEMU for x86_64 + aarch64.
 - `kalpa publish` pushes images and deltas.
 
 **Gate 2**
-- [ ] Update from build N to N+1 on both targets. The running slot flips and data in `/var` is untouched.
-- [ ] Publish a deliberately broken N+2 (failing health check) → the machine rolls back to N+1 on its own.
-- [ ] Pull the power mid-update → it still boots N+1.
-- [ ] Tampered image → refused by verity/signature.
+- [x] Update from build N to N+1 on both targets. The running slot flips and data in `/var` is untouched.
+- [x] Publish a deliberately broken N+2 (failing health check) → the machine rolls back to N+1 on its own.
+- [x] Pull the power mid-update → it still boots N+1.
+- [x] Tampered image → refused by verity/signature.
 
 ---
 
