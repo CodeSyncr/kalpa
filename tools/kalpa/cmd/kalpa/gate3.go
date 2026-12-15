@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 func cmdGate3(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("gate3", flag.ContinueOnError)
 	password := fs.String("password", "kalpa", "root password for the test image")
+	venus := fs.Bool("venus", false, "give the guest Venus (Vulkan over virtio-gpu); off by default, see below")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -67,8 +69,17 @@ func cmdGate3(args []string, stdout, stderr io.Writer) error {
 	g.env = []string{"DISPLAY=:77"}
 
 	t := &gate3{gate: g, wav: filepath.Join(g.work, "audio.wav"), mon: filepath.Join(g.work, "monitor.sock")}
+	// Venus is off unless asked for: with the build container's QEMU and
+	// virglrenderer, venus=on breaks QEMU's X connection as the firmware
+	// starts (virglrenderer's render server), and the guest never gets past
+	// the UEFI banner. Without it, vkcube is an open hardware item and the
+	// gate records the guest's vulkaninfo instead (ADR-0017).
+	gpu := "virtio-gpu-gl-pci"
+	if *venus {
+		gpu += ",venus=on,blob=on,hostmem=1G"
+	}
 	g.qemuExtra = []string{
-		"-device", "virtio-gpu-gl-pci,venus=on,blob=on,hostmem=1G",
+		"-device", gpu,
 		"-audiodev", "wav,id=snd0,path=" + t.wav,
 		"-monitor", "unix:" + t.mon + ",server,nowait",
 	}
@@ -115,6 +126,9 @@ func (t *gate3) screendump(name string) string {
 	fmt.Fprintf(c, "screendump %s -f png\n", path)
 	time.Sleep(3 * time.Second)
 	if _, err := os.Stat(path); err != nil {
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		reply, _ := io.ReadAll(c)
+		t.logf("[gate3] screendump %s: %s", name, lastLines(escRe.ReplaceAllString(string(reply), ""), 3))
 		return ""
 	}
 	return path
@@ -129,6 +143,14 @@ func (t *gate3) run() error {
 	if err := exec.Command("cp", "--sparse=always", src, t.disk).Run(); err != nil {
 		return err
 	}
+	// Room for what systemd-repart adds on first boot (slot b, /var), as in gate2.
+	fi, err := os.Stat(t.disk)
+	if err != nil {
+		return err
+	}
+	if err := os.Truncate(t.disk, fi.Size()+16<<30); err != nil {
+		return err
+	}
 	v, err := t.boot()
 	if err != nil {
 		return err
@@ -136,10 +158,17 @@ func (t *gate3) run() error {
 	if _, err := v.login(); err != nil {
 		return err
 	}
-	t.text(v)
-	t.kmscube(v)
-	t.vkcube(v)
-	t.bluetooth(v)
+	// A check that kills QEMU (the display going away, say) must stop the
+	// gate there, not leave the rest to fail against a dead VM.
+	for _, check := range []func(*vm){t.text, t.kmscube, t.vkcube, t.bluetooth} {
+		if err := v.alive(); err != nil {
+			return err
+		}
+		check(v)
+	}
+	if err := v.alive(); err != nil {
+		return err
+	}
 	played := t.playTone(v)
 	io.WriteString(v.in, "poweroff\n")
 	if err := v.waitExit(5 * time.Minute); err != nil {
@@ -210,18 +239,36 @@ func (t *gate3) text(v *vm) {
 var fpsRe = regexp.MustCompile(`Rendered (\d+) frames in ([0-9.]+) sec \(([0-9.]+) fps\)`)
 
 func (t *gate3) kmscube(v *vm) {
-	v.sh("kmscube -c 900 > /tmp/kmscube.log 2>&1 & echo started", time.Minute)
+	// kmscube quits ("user interrupted!") as soon as its stdin is readable, and
+	// on the serial shell that is the gate's next command. A FIFO opened
+	// read-write never becomes readable.
+	v.sh("rm -f /tmp/kin; mkfifo /tmp/kin; kmscube -c 900 0<>/tmp/kin > /tmp/kmscube.log 2>&1 & echo started", time.Minute)
 	time.Sleep(10 * time.Second)
 	shot := t.screendump("kmscube.png")
 	v.sh("wait", 10*time.Minute)
 	out, _ := v.sh("cat /tmp/kmscube.log", time.Minute)
-	m := fpsRe.FindStringSubmatch(out)
-	renderer := firstLine(out, "GL_RENDERER")
+	// kmscube reports every couple of seconds; the run is the sum.
+	var frames int
+	var secs float64
+	for _, r := range fpsRe.FindAllStringSubmatch(out, -1) {
+		n, _ := strconv.Atoi(r[1])
+		d, _ := strconv.ParseFloat(r[2], 64)
+		frames += n
+		secs += d
+	}
+	var m []string
+	if frames > 0 && !strings.Contains(out, "user interrupted") {
+		m = []string{"", strconv.Itoa(frames), fmt.Sprintf("%.1f", secs), fmt.Sprintf("%.1f", float64(frames)/secs)}
+	}
+	renderer := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine(out, "renderer:")), "renderer:")), `"`)
+	if shot == "" {
+		shot = "none (QEMU's screendump failed)"
+	}
 	if m == nil {
 		t.fail("kmscube did not finish: %s", lastLines(out, 6))
 		return
 	}
-	t.pass("kmscube: %s frames in %s s, %s fps (%s); screenshot %s", m[1], m[2], m[3], strings.TrimSpace(strings.TrimPrefix(renderer, "GL_RENDERER:")), filepath.Base(shot))
+	t.pass("kmscube: %s frames in %s s, %s fps (%s); screenshot %s", m[1], m[2], m[3], renderer, filepath.Base(shot))
 }
 
 func (t *gate3) vkcube(v *vm) {
@@ -247,7 +294,8 @@ func (t *gate3) bluetooth(v *vm) {
 	list, _ := v.sh("bluetoothctl list", time.Minute)
 	ctrls := regexp.MustCompile(`Controller ([0-9A-F:]{17})`).FindAllStringSubmatch(list, -1)
 	if len(ctrls) < 2 {
-		t.fail("bluetoothd sees %d virtual controllers, want 2: %s", len(ctrls), lastLines(list, 4))
+		diag, _ := v.sh("bluetoothctl --timeout 5 mgmt.info 2>&1 | head -12; cat /sys/class/bluetooth/hci*/uevent; dmesg | grep -i -E 'bluetooth|hci' | tail -6; busctl tree org.bluez 2>&1 | head -6; cat /tmp/btvirt.log; lsmod | grep -E '^(bluetooth|hci_vhci)'; ls /sys/class/bluetooth; systemctl is-active bluetooth; journalctl -b -u bluetooth -n 5 --no-pager", time.Minute)
+		t.fail("bluetoothd sees %d virtual controllers, want 2: %s | %s", len(ctrls), lastLines(list, 4), strings.ReplaceAll(lastLines(diag, 30), "\n", " / "))
 		return
 	}
 	a, b := ctrls[0][1], ctrls[1][1]
@@ -262,14 +310,23 @@ func (t *gate3) bluetooth(v *vm) {
 	t.open = append(t.open, "bluetooth: pairing and playing to a real headset")
 }
 
-// playTone plays 3 s of 440 Hz through PipeWire as root's session.
+// playTone plays 3 s of 440 Hz through PipeWire in an ordinary user's
+// session. PipeWire's units refuse root (ConditionUser=!root), so the gate
+// makes a user with systemd-sysusers, lets its session start without a login
+// (linger), and runs the players as that user with systemd-run.
 func (t *gate3) playTone(v *vm) bool {
-	gen := `gawk -b 'BEGIN{for(i=0;i<144000;i++){s=int(12000*sin(2*3.14159265*440*i/48000)); if(s<0)s+=65536; printf "%c%c", s%256, int(s/256)}}' > /tmp/tone.raw`
+	gen := `gawk -b 'BEGIN{for(i=0;i<144000;i++){s=int(12000*sin(2*3.14159265*440*i/48000)); if(s<0)s+=65536; printf "%c%c", s%256, int(s/256)}}' > /tmp/tone.raw; chmod 644 /tmp/tone.raw`
 	v.sh(gen, 2*time.Minute)
-	status, _ := v.sh("sleep 5; wpctl status 2>&1 | sed -n '/Sinks:/,/Sources:/p' | head -6", time.Minute)
-	out, _ := v.sh("pw-play --raw --format s16 --rate 48000 --channels 1 /tmp/tone.raw; echo rc=$?", 2*time.Minute)
+	v.sh(`mkdir -p /run/sysusers.d; printf 'u kalpa-test - "Gate 3 audio test"\nm kalpa-test audio\n' > /run/sysusers.d/kalpa-test.conf; systemd-sysusers; `+
+		`loginctl enable-linger kalpa-test; u=$(id -u kalpa-test); for i in $(seq 60); do [ -S /run/user/$u/pipewire-0 ] && break; sleep 1; done; ls /run/user/$u`, 2*time.Minute)
+	as := `systemd-run -q --wait --pipe --uid=kalpa-test -p Environment=XDG_RUNTIME_DIR=/run/user/$(id -u kalpa-test) `
+	status, _ := v.sh("sleep 5; "+as+"wpctl status 2>&1 | sed -n '/Sinks:/,/Sources:/p' | head -6", time.Minute)
+	out, _ := v.sh(as+"pw-play --raw --format s16 --rate 48000 --channels 1 /tmp/tone.raw; echo rc=$?", 2*time.Minute)
 	if !strings.Contains(out, "rc=0") {
-		t.fail("pw-play failed: %s (sinks: %s)", lastLines(out, 4), lastLines(status, 4))
+		diag, _ := v.sh("u=$(id -u kalpa-test); echo uid=$u; loginctl list-users --no-legend; systemctl is-active user@$u.service; systemctl --user -M kalpa-test@ is-active pipewire.socket pipewire.service wireplumber.service; id kalpa-test; cat /proc/asound/cards; ls -l /dev/snd; "+
+			"journalctl _SYSTEMD_USER_UNIT=wireplumber.service -n 15 --no-pager -o cat; journalctl _SYSTEMD_USER_UNIT=pipewire.service -n 8 --no-pager -o cat; "+
+			as+"wpctl status 2>&1 | head -40", 2*time.Minute)
+		t.fail("pw-play failed: %s (sinks: %s) | %s", lastLines(out, 4), lastLines(status, 4), strings.ReplaceAll(lastLines(diag, 75), "\n", " / "))
 		return false
 	}
 	return true

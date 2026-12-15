@@ -241,6 +241,12 @@ func Write(outDir, root string, paths []string, meta Meta, s *sign.Signer) (stri
 		f.Close()
 		return "", err
 	}
+	// Data on disk before the rename, or a crash can leave an empty package
+	// under its final name, which later builds take as up to date.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return "", err
+	}
 	if err := f.Close(); err != nil {
 		return "", err
 	}

@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # server, rendered by Mesa's software drivers (llvmpipe, lavapipe). Test tools only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       qemu-system-gui qemu-system-modules-opengl xvfb xauth \
-      libgl1-mesa-dri libegl-mesa0 mesa-vulkan-drivers libharfbuzz-bin \
+      libgl1-mesa-dri libegl1 libegl-mesa0 mesa-vulkan-drivers libharfbuzz-bin \
     && rm -rf /var/lib/apt/lists/*
 
 # GNU release signing keys, for checking tarball signatures.
