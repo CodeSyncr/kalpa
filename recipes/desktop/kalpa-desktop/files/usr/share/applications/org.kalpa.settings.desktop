@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=See and change how Kalpa is set up
+Exec=kalpa-settings
+Icon=org.kalpa.settings
+Terminal=false
+Categories=Settings;System;
+Keywords=preferences;network;display;keyboard;about;power;shut down;restart;
+StartupWMClass=org.kalpa.settings

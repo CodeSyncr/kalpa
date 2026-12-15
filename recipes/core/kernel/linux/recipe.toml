@@ -1,6 +1,6 @@
 name        = "linux"
 version     = "7.3.5"
-release     = 1
+release     = 2
 license     = ["GPL-2.0-only"]
 description = "Linux kernel for PCs (x86_64) and generic ARM (UEFI)"
 arch        = ["x86_64", "aarch64"]

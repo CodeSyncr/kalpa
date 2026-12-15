@@ -22,3 +22,5 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0015](0015-graphics-stack.md) | Graphics, audio and input stack | Accepted |
 | [0016](0016-fonts.md) | Fonts from upstream release files | Accepted |
 | [0017](0017-gate3-in-qemu.md) | Gate 3 in QEMU, hardware later | Accepted |
+| [0018](0018-desktop-preview.md) | A desktop preview before Gate 3 closes | Accepted |
+| [0019](0019-boot-and-window-look.md) | Logo-only boot; apps with their own toolbars | Accepted |

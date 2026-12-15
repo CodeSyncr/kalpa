@@ -129,7 +129,10 @@ func For(r *recipe.Recipe, jobs int) (Plan, error) {
 			Step{Name: "install", Dir: SrcDir, Args: append([]string{"make", "DESTDIR=" + DestDir, "PREFIX=" + Prefix, "install"}, args...)},
 		)
 	case "cargo":
-		p.Fetch = append(p.Fetch, Step{Name: "vendor", Dir: SrcDir, Args: []string{"cargo", "fetch", "--locked"},
+		// Only the crates the build's own target needs (not Windows or macOS
+		// ones a lock file also lists): builds are native, so that is rustc's host.
+		p.Fetch = append(p.Fetch, Step{Name: "vendor", Dir: SrcDir, Args: []string{"sh", "-c",
+			`cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"`},
 			Env: []string{"CARGO_HTTP_CAINFO=/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"}})
 		p.Build = append(p.Build,
 			Step{Name: "install", Dir: SrcDir, Args: append([]string{

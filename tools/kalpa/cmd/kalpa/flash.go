@@ -324,8 +324,17 @@ func checkDeviceLinux(dev string) (string, string, int64, error) {
 	return dev, fmt.Sprintf("%s, %.1f GB", strings.TrimSpace(string(model)), float64(sectors*512)/1e9), sectors * 512, nil
 }
 
-// exportTo streams a composed image (path relative to the output folder) to dst.
+// exportTo copies a composed image (path relative to the output folder) to
+// dst, leaving its runs of zeros as holes: a 5 GB image holds about 1 GB of
+// data. On macOS a container copies it straight into dst's folder when Docker
+// can see that folder, which is much faster than streaming it out.
 func exportTo(root, rel, dst string) error {
+	if needsBuilder() {
+		if err := copyFromVolume(root, rel, dst); err == nil {
+			return nil
+		}
+		os.Remove(dst)
+	}
 	r, size, wait, err := openComposed(root, rel)
 	if err != nil {
 		return err
@@ -335,7 +344,10 @@ func exportTo(root, rel, dst string) error {
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, r)
+	n, err := sparseCopy(f, r)
+	if err == nil {
+		err = f.Truncate(n) // a hole at the end has no write to set the size
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -346,4 +358,61 @@ func exportTo(root, rel, dst string) error {
 		err = fmt.Errorf("copied %d of %d bytes", n, size)
 	}
 	return err
+}
+
+// copyFromVolume has a builder container cp the image into dst's folder,
+// mounted from the Mac.
+func copyFromVolume(root, rel, dst string) error {
+	tag, err := builderImage(root, os.Stderr)
+	if err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("docker", "run", "--rm", "-v", builderVolume+":/work:ro", "-v", dir+":/dst",
+		tag, "cp", "--sparse=always", "/work/out/"+filepath.ToSlash(rel), "/dst/"+filepath.Base(dst))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// sparseCopy copies r to f, seeking over blocks of zeros instead of writing
+// them. It returns the bytes read; the caller sets the file's final size.
+func sparseCopy(f *os.File, r io.Reader) (int64, error) {
+	buf := make([]byte, 1<<20)
+	var n int64
+	for {
+		k, err := io.ReadFull(r, buf)
+		if k > 0 {
+			for off := 0; off < k; off += 64 << 10 {
+				end := min(off+64<<10, k)
+				blk := buf[off:end]
+				if allZero(blk) {
+					continue
+				}
+				if _, werr := f.WriteAt(blk, n+int64(off)); werr != nil {
+					return n, werr
+				}
+			}
+			n += int64(k)
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+	}
+}
+
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }

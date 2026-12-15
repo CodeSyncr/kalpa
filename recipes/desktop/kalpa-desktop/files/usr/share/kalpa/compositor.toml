@@ -1,0 +1,21 @@
+# Kalpa compositor defaults. Copy to ~/.config/kalpa/compositor.toml or
+# /etc/kalpa/compositor.toml to change them; the first file found wins.
+
+# scale = 1.5        # default: chosen from the screen's pixel density
+# mode = "1920x1080" # default: the screen's preferred mode
+autostart = ["kalpa-shell"]
+terminal = "foot"
+launcher = "kalpa-launcher"
+
+[keyboard]
+layout = "us"
+repeat_delay = 300
+repeat_rate = 30
+
+# Extra bindings win over the stock ones (Super+Space or Alt+Space launcher,
+# Super+Return terminal, Super+Q close, Super+M minimise, Super+Up maximise,
+# Super+Left/Right snap, Alt+Tab cycle, Ctrl+Alt+BackSpace quit).
+# [[bind]]
+# keys = "Super+E"
+# action = "spawn"
+# command = "foot -e htop"

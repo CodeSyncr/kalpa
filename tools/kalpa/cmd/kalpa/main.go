@@ -41,6 +41,9 @@ Usage:
   kalpa qemu IMAGE [--test]         boot a composed image in QEMU (serial console)
                   --vnc           the PC as a virtual machine you use through vnc://localhost:5900
                   --native        on a Mac: the aarch64 image on the Mac's own CPU, in a window
+                  --headless      with --native: no window; screendumps and input through the monitor/QMP sockets
+                  --screen WxH    with --native: the virtual screen's size (default 1680x1050)
+                  --fullscreen    with --native: the Mac window starts full screen
   kalpa publish IMAGE [--channel C] make a composed image the channel's latest update
   kalpa gate2 IMAGE [--secure-boot] run the Phase 2 gate (updates, rollback, power cut, tampering) in QEMU
   kalpa gate3 IMAGE [--venus]       run the Phase 3 gate (kmscube, vkcube, audio, Bluetooth, Devanagari) in QEMU

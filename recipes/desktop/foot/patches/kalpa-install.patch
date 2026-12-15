@@ -1,0 +1,26 @@
+Install only foot.desktop, and no /etc/xdg/foot/foot.ini.
+
+The server and client entries are for people who run foot --server
+themselves; in Kalpa's launcher they show as three "Foot" apps. The stock
+foot.ini is every option commented out, and as the first file on
+XDG_CONFIG_DIRS it would hide Kalpa's defaults in /usr/share/kalpa/xdg.
+
+--- a/meson.build
++++ b/meson.build
+@@ -361,7 +361,7 @@
+   install: true)
+ 
+ install_data(
+-  'foot.desktop', 'foot-server.desktop', 'footclient.desktop',
++  'foot.desktop',
+   install_dir: join_paths(get_option('datadir'), 'applications'))
+ 
+ systemd = dependency('systemd', required: false)
+@@ -390,7 +390,6 @@
+ endif
+ 
+ scdoc = dependency('scdoc', native: true, required: get_option('docs'))
+-install_data('foot.ini', install_dir: join_paths(get_option('sysconfdir'), 'xdg', 'foot'))
+ if scdoc.found()
+   install_data(
+     'LICENSE', 'README.md', 'CHANGELOG.md',

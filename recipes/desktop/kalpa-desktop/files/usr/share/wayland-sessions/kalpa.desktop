@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Kalpa
+Comment=The Kalpa desktop
+Exec=/usr/bin/kalpa-session
+Type=Application
+DesktopNames=Kalpa

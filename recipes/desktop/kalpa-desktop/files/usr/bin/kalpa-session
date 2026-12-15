@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start a Kalpa desktop session: the compositor, which starts the shell.
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Kalpa
+export XDG_SESSION_DESKTOP=kalpa
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM=wayland
+# Kalpa's app defaults (foot's config) live in /usr; /etc/xdg and ~/.config still win.
+export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/usr/share/kalpa/xdg"
+# Without a 3D-capable GPU (virtio-gpu in 2D mode), Mesa renders with llvmpipe.
+exec /usr/bin/kalpa-compositor "$@"

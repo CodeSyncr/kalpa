@@ -57,6 +57,43 @@ type Options struct {
 	Log           io.Writer
 
 	signer *bootfmt.PESigner
+	look   bootLook
+}
+
+// bootLook is how a package asks the boot to look (ADR-0019), from the files
+// it puts in /usr/lib/kalpa/boot/. The desktop ships both.
+type bootLook struct {
+	// cmdline: kernel arguments for a boot with nothing but the logo on the
+	// screen. Its presence also takes the screen off the console list (kernel
+	// and systemd messages go to the serial port only) and hides the boot menu.
+	cmdline []string
+	// splash.bmp: the logo systemd-stub shows before the kernel starts.
+	splash []byte
+}
+
+func (b bootLook) graphical() bool { return len(b.cmdline) > 0 }
+
+func readBootLook(stage string) (bootLook, error) {
+	var b bootLook
+	dir := filepath.Join(stage, "usr/lib/kalpa/boot")
+	if txt, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil {
+		for _, l := range strings.Split(string(txt), "\n") {
+			if l, _, _ = strings.Cut(l, "#"); strings.TrimSpace(l) != "" {
+				b.cmdline = append(b.cmdline, strings.Fields(l)...)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return b, err
+	}
+	if bmp, err := os.ReadFile(filepath.Join(dir, "splash.bmp")); err == nil {
+		if len(bmp) < 2 || bmp[0] != 'B' || bmp[1] != 'M' {
+			return b, fmt.Errorf("/usr/lib/kalpa/boot/splash.bmp is not a BMP file")
+		}
+		b.splash = bmp
+	} else if !os.IsNotExist(err) {
+		return b, err
+	}
+	return b, nil
 }
 
 const (
@@ -134,6 +171,12 @@ func Run(o Options) (*Result, error) {
 	kver, err := o.checkKernel(stage)
 	if err != nil {
 		return nil, err
+	}
+	if o.look, err = readBootLook(stage); err != nil {
+		return nil, err
+	}
+	if o.look.graphical() {
+		o.logf("    boot: logo only on screen (%s)", strings.Join(o.look.cmdline, " "))
 	}
 	usrSize := im.Rootfs.SizeMB * bootfmt.MiB
 	if err := o.slotFiles(stage, usrSize); err != nil {
@@ -574,16 +617,22 @@ func (o *Options) cmdline(slot, rootHash string) string {
 		// would look for /usr by a root-hash-derived UUID, which slots don't use.
 		"systemd.gpt_auto=0",
 	}
+	serial, screen := "console=ttyS0,115200", "console=tty0"
 	switch {
 	case o.Image.Boot.Method == image.BootRPi:
-		c = append(c, "console=serial0,115200", "console=tty1")
+		serial, screen = "console=serial0,115200", "console=tty1"
+	case o.Image.Arch == "aarch64":
+		serial = "console=ttyAMA0,115200"
+	}
 	// The last console= is /dev/console (systemd's status output and its
 	// first-boot questions): the screen. The serial port still gets kernel
-	// messages and a login prompt.
-	case o.Image.Arch == "aarch64":
-		c = append(c, "console=ttyAMA0,115200", "console=tty0")
-	default:
-		c = append(c, "console=ttyS0,115200", "console=tty0")
+	// messages and a login prompt. A graphical boot keeps text off the
+	// screen: everything goes to the serial port (ADR-0019).
+	if o.look.graphical() {
+		c = append(c, serial)
+		c = append(c, o.look.cmdline...)
+	} else {
+		c = append(c, serial, screen)
 	}
 	if o.RootPassword != "" {
 		c = append(c, "systemd.set_credential=passwd.hashed-password.root:"+o.RootPassword)
@@ -812,13 +861,18 @@ func (o *Options) buildUKI(stage, kver string, initrd []byte, cmdline string) ([
 	if err != nil {
 		return nil, err
 	}
-	return bootfmt.BuildUKI(stub, []bootfmt.UKISection{
+	sections := []bootfmt.UKISection{
 		{Name: ".osrel", Data: osrel},
 		{Name: ".cmdline", Data: []byte(cmdline + "\x00")},
+	}
+	if o.look.splash != nil {
+		sections = append(sections, bootfmt.UKISection{Name: ".splash", Data: o.look.splash})
+	}
+	return bootfmt.BuildUKI(stub, append(sections, []bootfmt.UKISection{
 		{Name: ".uname", Data: []byte(kver)},
 		{Name: ".initrd", Data: initrd},
 		{Name: ".linux", Data: kernel},
-	})
+	}...))
 }
 
 // buildESP lays out the EFI system partition with slot A's entry. Entries are
@@ -837,12 +891,17 @@ func (o *Options) buildESP(stage string, uki []byte, out string, epoch int64) er
 		}
 	}
 	tree := filepath.Join(o.WorkDir, "esp")
+	// A graphical boot hides the menu; holding a key at power-on shows it.
+	menuTimeout := "2"
+	if o.look.graphical() {
+		menuTimeout = "menu-hidden"
+	}
 	files := map[string][]byte{
 		"EFI/BOOT/" + efiBoot:                         sdboot,
 		"EFI/systemd/systemd-boot" + efiArch + ".efi": sdboot,
 		"EFI/Linux/kalpa-a.efi":                       uki,
 		// No menu editor: the command line pins the verity root hash.
-		"loader/loader.conf": []byte("timeout 2\neditor no\nconsole-mode keep\nauto-entries no\nauto-firmware no\n"),
+		"loader/loader.conf": []byte("timeout " + menuTimeout + "\neditor no\nconsole-mode keep\nauto-entries no\nauto-firmware no\n"),
 	}
 	if err := writeTree(tree, files, epoch); err != nil {
 		return err

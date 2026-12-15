@@ -1,0 +1,52 @@
+[package]
+name = "kalpa-shell"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Kalpa's desktop shell (wallpaper, menu bar, dock, widgets, launcher, control centre) and its own apps: Files, Text, Settings"
+publish = false
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kalpa-shell"
+path = "src/bin/kalpa-shell.rs"
+
+[[bin]]
+name = "kalpa-launcher"
+path = "src/bin/kalpa-launcher.rs"
+
+[[bin]]
+name = "kalpa-control"
+path = "src/bin/kalpa-control.rs"
+
+# Kalpa's own apps: ordinary windows, through Slint's winit backend.
+[[bin]]
+name = "kalpa-files"
+path = "src/bin/kalpa-files.rs"
+
+[[bin]]
+name = "kalpa-text"
+path = "src/bin/kalpa-text.rs"
+
+[[bin]]
+name = "kalpa-settings"
+path = "src/bin/kalpa-settings.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts", "backend-winit-wayland", "unstable-winit-030"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[build-dependencies]
+serde_json = "1"
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

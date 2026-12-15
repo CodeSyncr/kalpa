@@ -1,0 +1,267 @@
+// Pieces shared by the shell and Kalpa's own apps: icons drawn from
+// icons.slint, buttons, sidebar rows and cards in the Dawn style.
+
+import { Tokens } from "tokens.slint";
+
+export component Glyph inherits Path {
+    in property <string> icon;
+    in property <color> tint;
+    in property <bool> filled;
+    commands: root.icon;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: root.filled ? transparent : root.tint;
+    fill: root.filled ? root.tint : transparent;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// A text button, optionally with an icon. `primary` is the green one;
+// `danger` tints the label for actions such as Shut down.
+export component KButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 32px;
+    min-width: lay.preferred-width;
+    preferred-width: lay.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    background: !root.enabled ? Tokens.control
+        : root.primary ? (ta.pressed ? Tokens.accent-hover : Tokens.accent)
+        : (ta.pressed || ta.has-hover ? Tokens.control-hover : Tokens.control);
+    opacity: root.enabled ? 1 : 0.55;
+    lay := HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        alignment: center;
+        if root.icon != "": Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 15px;
+            height: 15px;
+            icon: root.icon;
+            tint: root.primary ? #FFFFFF : root.danger ? Tokens.warning : Tokens.text;
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 600;
+            color: root.primary ? #FFFFFF : root.danger ? Tokens.warning : Tokens.text;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A square toolbar button with only an icon.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    callback clicked();
+    width: 32px;
+    height: 30px;
+    border-radius: 7px;
+    background: root.active ? Tokens.accent-soft
+        : root.enabled && (ta.pressed || ta.has-hover) ? Tokens.selection : transparent;
+    Glyph {
+        width: 17px;
+        height: 17px;
+        icon: root.icon;
+        tint: !root.enabled ? Tokens.tertiary : root.active ? Tokens.accent : Tokens.text;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One row of a sidebar: icon and name; green when it is the current one.
+export component SidebarItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 32px;
+    border-radius: 8px;
+    background: root.selected ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 17px;
+            height: 17px;
+            icon: root.icon;
+            tint: root.selected ? Tokens.accent : Tokens.secondary;
+        }
+        Text {
+            text: root.text;
+            font-size: 13.5px;
+            font-weight: root.selected ? 600 : 500;
+            color: root.selected ? Tokens.accent-hover : Tokens.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SectionLabel inherits Text {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: Tokens.tertiary;
+}
+
+// A white card with a hairline border, for grouped rows.
+export component Card inherits Rectangle {
+    background: #FFFFFF;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Tokens.hairline-strong;
+}
+
+// A single-line text field with a placeholder.
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <string> icon;
+    in-out property <string> text <=> input.text;
+    out property <bool> focused: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    height: 30px;
+    border-radius: 8px;
+    background: input.has-focus ? #FFFFFF : Tokens.control;
+    border-width: input.has-focus ? 1.5px : 0px;
+    border-color: Tokens.accent;
+    public function focus-input() {
+        input.focus();
+    }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 7px;
+        if root.icon != "": Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 15px;
+            height: 15px;
+            icon: root.icon;
+            tint: Tokens.secondary;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                font-size: 13px;
+                color: Tokens.text;
+                selection-background-color: Tokens.accent-soft;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            Text {
+                visible: input.text == "";
+                text: root.placeholder;
+                font-size: 13px;
+                color: Tokens.tertiary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// One of the three window buttons: a 26px circle with a minus, a rounded
+// square or a cross. Close turns clay on hover, as in the compositor's bar.
+component WindowButton inherits Rectangle {
+    in property <int> kind; // 0 minimise, 1 maximise, 2 close
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: root.kind == 2 && ta.has-hover ? Tokens.warning
+        : ta.pressed ? #1C1B1926
+        : ta.has-hover ? #1C1B191A : #1C1B190F;
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.kind == 0 ? "M2 5h6"
+            : root.kind == 1 ? "M3.5 2h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3a1.5 1.5 0 0 1-1.5-1.5v-3a1.5 1.5 0 0 1 1.5-1.5z"
+            : "M2.5 2.5l5 5M7.5 2.5l-5 5";
+        stroke: root.kind == 2 && ta.has-hover ? #FFFFFF : #4A4740;
+        stroke-width: root.kind == 1 ? 1.4px : 1.6px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Minimise, maximise and close, at the end of an app's own toolbar: Kalpa's
+// apps have no separate title bar (ADR-0019).
+export component WindowControls inherits HorizontalLayout {
+    callback minimize();
+    callback maximize();
+    callback close();
+    spacing: 6px;
+    alignment: center;
+    padding-left: 8px;
+    VerticalLayout {
+        alignment: center;
+        WindowButton {
+            kind: 0;
+            clicked => { root.minimize(); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        WindowButton {
+            kind: 1;
+            clicked => { root.maximize(); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        WindowButton {
+            kind: 2;
+            clicked => { root.close(); }
+        }
+    }
+}
+
+// The empty parts of a toolbar move the window: put it behind the toolbar's
+// buttons. A drag past 3px hands the move to the compositor; a double-click
+// maximises.
+export component MoveArea inherits TouchArea {
+    callback start-move();
+    callback toggle-maximize();
+    property <bool> moving;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down) {
+            self.moving = false;
+        }
+    }
+    moved => {
+        if (!self.moving && self.pressed
+            && (Math.abs(self.mouse-x - self.pressed-x) > 3px || Math.abs(self.mouse-y - self.pressed-y) > 3px)) {
+            self.moving = true;
+            root.start-move();
+        }
+    }
+    double-clicked => { root.toggle-maximize(); }
+}

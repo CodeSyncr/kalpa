@@ -1,0 +1,10 @@
+# Kalpa's graphical boot (ADR-0019). `kalpa compose` reads this file and
+# splash.bmp beside it; nothing reads them at run time. With this file, kernel
+# and systemd messages go to the serial port only, and the screen shows the
+# logo (splash.bmp from the firmware, the kernel's copy after it) until the
+# compositor takes over.
+#
+# The kernel's logo once, centred where systemd-stub put splash.bmp.
+fbcon=logo-pos:center,logo-count:1
+# No blinking text cursor under the logo.
+vt.global_cursor_default=0

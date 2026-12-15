@@ -1,0 +1,782 @@
+// Files: places on the left, the folder on the right as big tiles (the
+// design's view) or as a list. The window has no title bar of its own: the
+// toolbar carries the window buttons and moves it (ADR-0019). The logic is
+// in src/bin/kalpa-files.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea } from "common.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+export struct FileRow {
+    name: string,
+    kind: string,
+    size: string,
+    modified: string,
+    icon: string,
+    tint: color,
+    filled: bool,
+    dimmed: bool,
+    // Grid view: a folder's colour, or the band on a document, and the
+    // document's short type ("TXT"); empty for folders.
+    tile: color,
+    badge: string,
+    folder: bool,
+}
+
+export struct Place {
+    name: string,
+    icon: string,
+}
+
+component Column inherits Text {
+    font-size: 12.5px;
+    color: Tokens.secondary;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// A folder as the design draws it: a rounded body with a tab.
+component FolderTile inherits Rectangle {
+    in property <color> tint;
+    width: 72px;
+    height: 66px;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 30px;
+        height: 14px;
+        border-radius: 6px;
+        background: root.tint.darker(0.08);
+    }
+    Rectangle {
+        y: 6px;
+        height: 60px;
+        border-radius: 10px;
+        background: root.tint;
+        Rectangle {
+            y: parent.height - 12px;
+            height: 12px;
+            border-radius: 10px;
+            background: #0000000F;
+        }
+        Rectangle {
+            y: 0;
+            height: 1px;
+            x: 8px;
+            width: parent.width - 16px;
+            background: #FFFFFF40;
+        }
+    }
+}
+
+// A document: a white page with a folded corner and its type in a band.
+component PageTile inherits Rectangle {
+    in property <color> tint;
+    in property <string> badge;
+    width: 54px;
+    height: 66px;
+    drop-shadow-blur: 6px;
+    drop-shadow-color: #1F18101F;
+    drop-shadow-offset-y: 2px;
+    border-radius: 6px;
+    background: #FFFFFF;
+    border-width: 1px;
+    border-color: #1C1B1914;
+    Path {
+        x: parent.width - 16px;
+        y: 0;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M0 0 L0 10 Q0 16 6 16 L16 16 Z";
+        fill: #ECE6DA;
+    }
+    Rectangle {
+        x: parent.width - 16px;
+        y: 0;
+        width: 16px;
+        height: 16px;
+        Path {
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M0 0 L16 16";
+            stroke: #1C1B1914;
+            stroke-width: 1px;
+        }
+    }
+    if root.badge != "": Rectangle {
+        y: parent.height - 24px;
+        x: 7px;
+        width: parent.width - 14px;
+        height: 14px;
+        border-radius: 3px;
+        background: root.tint;
+        Text {
+            text: root.badge;
+            font-size: 8.5px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: #FFFFFF;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One row of the actions menu.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <string> shortcut;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    border-radius: 6px;
+    background: root.enabled && ta.has-hover ? Tokens.accent : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: !root.enabled ? Tokens.tertiary : ta.has-hover ? #FFFFFF : Tokens.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.shortcut;
+            font-size: 11.5px;
+            color: !root.enabled ? Tokens.tertiary : ta.has-hover ? #FFFFFFCC : Tokens.tertiary;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component FilesWindow inherits Window {
+    // The sidebar's two groups; places are numbered across both, favourites first.
+    in property <[Place]> favourites;
+    in property <[Place]> locations;
+    in property <int> current-place: -1;
+    in property <string> folder-name;
+    in property <[FileRow]> rows;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> can-up;
+    in property <string> status;
+    in property <string> message;
+    in property <string> empty-text: "This folder is empty";
+    in property <bool> in-trash;
+    in-out property <int> selected: -1;
+    in-out property <int> renaming: -1;
+    in-out property <bool> grid: true;
+    in property <bool> show-hidden;
+    callback go-place(int);
+    callback back();
+    callback forward();
+    callback up();
+    callback open(int);
+    callback new-folder();
+    callback rename(int, string);
+    callback trash(int);
+    callback toggle-hidden();
+    callback filter(string);
+    callback open-terminal();
+    callback win-move();
+    callback win-maximize();
+    callback win-minimize();
+    callback win-close();
+
+    title: root.folder-name;
+    no-frame: true;
+    preferred-width: 1000px;
+    preferred-height: 640px;
+    min-width: 640px;
+    min-height: 380px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    property <length> cell-w: 116px;
+    property <length> cell-h: 118px;
+    property <length> grid-pad: 20px;
+    property <int> cols: Math.max(1, Math.floor((content.width - 2 * root.grid-pad) / root.cell-w));
+
+    public function refocus() {
+        keys.focus();
+    }
+
+    init => {
+        keys.focus();
+    }
+
+    // Keep the selected tile in view when the keyboard moves it.
+    changed selected => {
+        if (root.grid && root.selected >= 0) {
+            let top = root.grid-pad + Math.floor(root.selected / root.cols) * root.cell-h;
+            if (top + flick.content-y < 0) {
+                flick.content-y = -top + root.grid-pad / 2;
+            } else if (top + root.cell-h + flick.content-y > flick.height) {
+                flick.content-y = flick.height - top - root.cell-h - root.grid-pad / 2;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (root.renaming >= 0) {
+                if (event.text == Key.Escape) {
+                    root.renaming = -1;
+                    keys.focus();
+                    return accept;
+                }
+                return reject;
+            }
+            if (search.focused) {
+                if (event.text == Key.Escape) {
+                    search.text = "";
+                    root.filter("");
+                    keys.focus();
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    keys.focus();
+                    root.selected = 0;
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.modifiers.control && (event.text == "h" || event.text == "H")) {
+                root.toggle-hidden();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "f" || event.text == "F")) {
+                search.focus-input();
+                return accept;
+            }
+            if (event.modifiers.control && event.modifiers.shift && (event.text == "n" || event.text == "N")) {
+                root.new-folder();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "1" || event.text == "2")) {
+                root.grid = event.text == "1";
+                return accept;
+            }
+            if (event.modifiers.alt && event.text == Key.LeftArrow) {
+                root.back();
+                return accept;
+            }
+            if (event.modifiers.alt && event.text == Key.RightArrow) {
+                root.forward();
+                return accept;
+            }
+            if (event.text == Key.Backspace || (event.modifiers.alt && event.text == Key.UpArrow)) {
+                root.up();
+                return accept;
+            }
+            if (root.grid && event.text == Key.RightArrow) {
+                root.selected = Math.min(root.selected + 1, root.rows.length - 1);
+                return accept;
+            }
+            if (root.grid && event.text == Key.LeftArrow) {
+                root.selected = Math.max(root.selected - 1, 0);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.selected = root.selected < 0 ? 0 : Math.min(root.selected + (root.grid ? root.cols : 1), root.rows.length - 1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.selected = Math.max(root.selected - (root.grid ? root.cols : 1), 0);
+                return accept;
+            }
+            if (event.text == Key.Return && root.selected >= 0) {
+                root.open(root.selected);
+                return accept;
+            }
+            if (event.text == Key.F2 && root.selected >= 0) {
+                root.renaming = root.selected;
+                return accept;
+            }
+            if (event.text == Key.Delete && root.selected >= 0) {
+                root.trash(root.selected);
+                return accept;
+            }
+            return reject;
+        }
+
+        HorizontalLayout {
+            // Sidebar, the window's full height.
+            Rectangle {
+                width: 212px;
+                background: Tokens.sidebar;
+                MoveArea {
+                    height: 52px;
+                    y: 0;
+                    start-move => { root.win-move(); }
+                    toggle-maximize => { root.win-maximize(); }
+                }
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Tokens.hairline;
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    padding-top: 52px;
+                    spacing: 2px;
+                    SectionLabel {
+                        text: "FAVOURITES";
+                    }
+                    Rectangle { height: 6px; }
+                    for p[i] in root.favourites: SidebarItem {
+                        icon: p.icon;
+                        text: p.name;
+                        selected: i == root.current-place;
+                        clicked => {
+                            root.go-place(i);
+                            keys.focus();
+                        }
+                    }
+                    Rectangle { height: 16px; }
+                    SectionLabel {
+                        text: "LOCATIONS";
+                    }
+                    Rectangle { height: 6px; }
+                    for p[i] in root.locations: SidebarItem {
+                        icon: p.icon;
+                        text: p.name;
+                        selected: root.favourites.length + i == root.current-place;
+                        clicked => {
+                            root.go-place(root.favourites.length + i);
+                            keys.focus();
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                // Toolbar: also the window's handle.
+                Rectangle {
+                    height: 56px;
+                    MoveArea {
+                        start-move => { root.win-move(); }
+                        toggle-maximize => { root.win-maximize(); }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Tokens.hairline;
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 14px;
+                        spacing: 4px;
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.back;
+                            enabled: root.can-back;
+                            clicked => { root.back(); }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.forward;
+                            enabled: root.can-forward;
+                            clicked => { root.forward(); }
+                        }
+                        Rectangle { width: 8px; }
+                        Text {
+                            text: root.folder-name;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        // View: tiles or list.
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 66px;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: Tokens.control;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    Rectangle {
+                                        border-radius: 6px;
+                                        background: root.grid ? #FFFFFF : transparent;
+                                        drop-shadow-blur: root.grid ? 2px : 0px;
+                                        drop-shadow-color: #1F18101A;
+                                        Glyph {
+                                            width: 15px;
+                                            height: 15px;
+                                            icon: Icons.grid;
+                                            tint: root.grid ? Tokens.text : Tokens.secondary;
+                                        }
+                                        TouchArea {
+                                            clicked => { root.grid = true; keys.focus(); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        border-radius: 6px;
+                                        background: !root.grid ? #FFFFFF : transparent;
+                                        drop-shadow-blur: !root.grid ? 2px : 0px;
+                                        drop-shadow-color: #1F18101A;
+                                        Glyph {
+                                            width: 15px;
+                                            height: 15px;
+                                            icon: Icons.list;
+                                            tint: !root.grid ? Tokens.text : Tokens.secondary;
+                                        }
+                                        TouchArea {
+                                            clicked => { root.grid = false; keys.focus(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { width: 6px; }
+                        actions-button := IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.more;
+                            clicked => { actions.show(); }
+                        }
+                        Rectangle { width: 6px; }
+                        search := Field {
+                            y: (parent.height - self.height) / 2;
+                            width: 190px;
+                            icon: Icons.search;
+                            placeholder: "Search";
+                            edited(t) => { root.filter(t); }
+                        }
+                        WindowControls {
+                            minimize => { root.win-minimize(); }
+                            maximize => { root.win-maximize(); }
+                            close => { root.win-close(); }
+                        }
+                    }
+                    actions := PopupWindow {
+                        x: actions-button.x + actions-button.width - 220px;
+                        y: parent.height - 4px;
+                        width: 220px;
+                        Rectangle {
+                            background: #FFFFFF;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Tokens.hairline-strong;
+                            drop-shadow-blur: 18px;
+                            drop-shadow-offset-y: 6px;
+                            drop-shadow-color: #1F181033;
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 0px;
+                                MenuRow {
+                                    text: "New Folder";
+                                    shortcut: "Ctrl Shift N";
+                                    enabled: !root.in-trash;
+                                    clicked => { root.new-folder(); }
+                                }
+                                MenuRow {
+                                    text: "Rename";
+                                    shortcut: "F2";
+                                    enabled: root.selected >= 0;
+                                    clicked => { root.renaming = root.selected; }
+                                }
+                                MenuRow {
+                                    text: root.in-trash ? "Delete Immediately" : "Move to Trash";
+                                    shortcut: "Delete";
+                                    enabled: root.selected >= 0;
+                                    clicked => { root.trash(root.selected); }
+                                }
+                                Rectangle {
+                                    height: 9px;
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Tokens.hairline;
+                                    }
+                                }
+                                MenuRow {
+                                    text: root.show-hidden ? "Hide Hidden Files" : "Show Hidden Files";
+                                    shortcut: "Ctrl H";
+                                    clicked => { root.toggle-hidden(); }
+                                }
+                                MenuRow {
+                                    text: "Open in Terminal";
+                                    clicked => { root.open-terminal(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                content := Rectangle {
+                    vertical-stretch: 1;
+
+                    // Tiles, as in the design.
+                    flick := Flickable {
+                        visible: root.grid;
+                        content-height: Math.max(self.height, 2 * root.grid-pad + Math.ceil(root.rows.length / root.cols) * root.cell-h);
+                        TouchArea {
+                            clicked => {
+                                root.selected = -1;
+                                keys.focus();
+                            }
+                        }
+                        for r[i] in root.rows: Rectangle {
+                            x: root.grid-pad + Math.mod(i, root.cols) * root.cell-w + (flick.width - 2 * root.grid-pad - root.cols * root.cell-w) / 2;
+                            y: root.grid-pad + Math.floor(i / root.cols) * root.cell-h;
+                            width: root.cell-w;
+                            height: root.cell-h;
+                            opacity: r.dimmed ? 0.55 : 1;
+                            Rectangle {
+                                x: (parent.width - 92px) / 2;
+                                y: 2px;
+                                width: 92px;
+                                height: 80px;
+                                border-radius: 12px;
+                                background: i == root.selected ? Tokens.selection : transparent;
+                            }
+                            if r.folder: FolderTile {
+                                x: (parent.width - self.width) / 2;
+                                y: 9px;
+                                tint: r.tile;
+                            }
+                            if !r.folder: PageTile {
+                                x: (parent.width - self.width) / 2;
+                                y: 9px;
+                                tint: r.tile;
+                                badge: r.badge;
+                            }
+                            if root.renaming != i: Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: 86px;
+                                width: Math.min(name.preferred-width, parent.width - 18px) + 12px;
+                                height: name.height + 4px;
+                                border-radius: 5px;
+                                background: i == root.selected ? Tokens.accent : transparent;
+                                name := Text {
+                                    x: 6px;
+                                    y: 2px;
+                                    width: parent.width - 12px;
+                                    height: Math.min(self.preferred-height, 32px);
+                                    text: r.name;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    color: i == root.selected ? #FFFFFF : Tokens.text;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                }
+                            }
+                            if root.renaming == i: Rectangle {
+                                x: 4px;
+                                y: 86px;
+                                width: parent.width - 8px;
+                                height: 24px;
+                                border-radius: 5px;
+                                background: #FFFFFF;
+                                border-width: 1.5px;
+                                border-color: Tokens.accent;
+                                TextInput {
+                                    x: 5px;
+                                    width: parent.width - 10px;
+                                    text: r.name;
+                                    font-size: 12.5px;
+                                    color: Tokens.text;
+                                    horizontal-alignment: center;
+                                    selection-background-color: Tokens.accent-soft;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    init => {
+                                        self.focus();
+                                        self.select-all();
+                                    }
+                                    accepted => {
+                                        root.rename(i, self.text);
+                                        root.renaming = -1;
+                                        keys.focus();
+                                    }
+                                }
+                            }
+                            TouchArea {
+                                enabled: root.renaming != i;
+                                clicked => {
+                                    root.selected = i;
+                                    keys.focus();
+                                }
+                                double-clicked => {
+                                    root.selected = i;
+                                    root.open(i);
+                                }
+                            }
+                        }
+                    }
+
+                    // The list, with columns.
+                    VerticalLayout {
+                        visible: !root.grid;
+                        HorizontalLayout {
+                            height: 30px;
+                            padding-left: 22px;
+                            padding-right: 22px;
+                            spacing: 12px;
+                            Column {
+                                text: "Name";
+                                horizontal-stretch: 1;
+                            }
+                            Column {
+                                text: "Kind";
+                                width: 130px;
+                            }
+                            Column {
+                                text: "Size";
+                                width: 80px;
+                                horizontal-alignment: right;
+                            }
+                            Column {
+                                text: "Modified";
+                                width: 150px;
+                            }
+                        }
+                        ListView {
+                            vertical-stretch: 1;
+                            for r[i] in root.rows: Rectangle {
+                                height: 34px;
+                                Rectangle {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    border-radius: 7px;
+                                    background: i == root.selected ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : transparent;
+                                }
+                                ta := TouchArea {
+                                    clicked => {
+                                        root.selected = i;
+                                        keys.focus();
+                                    }
+                                    double-clicked => {
+                                        root.selected = i;
+                                        root.open(i);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 22px;
+                                    padding-right: 22px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 10px;
+                                        Glyph {
+                                            y: (parent.height - self.height) / 2;
+                                            width: 18px;
+                                            height: 18px;
+                                            icon: r.icon;
+                                            tint: r.tint;
+                                            filled: r.filled;
+                                            opacity: r.dimmed ? 0.5 : 1;
+                                        }
+                                        if root.renaming != i: Text {
+                                            text: r.name;
+                                            font-size: 13.5px;
+                                            color: r.dimmed ? Tokens.secondary : Tokens.text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if root.renaming == i: Rectangle {
+                                            horizontal-stretch: 1;
+                                            y: 4px;
+                                            height: parent.height - 8px;
+                                            border-radius: 5px;
+                                            background: #FFFFFF;
+                                            border-width: 1.5px;
+                                            border-color: Tokens.accent;
+                                            TextInput {
+                                                x: 6px;
+                                                width: parent.width - 12px;
+                                                text: r.name;
+                                                font-size: 13.5px;
+                                                color: Tokens.text;
+                                                selection-background-color: Tokens.accent-soft;
+                                                single-line: true;
+                                                vertical-alignment: center;
+                                                init => {
+                                                    self.focus();
+                                                    self.select-all();
+                                                }
+                                                accepted => {
+                                                    root.rename(i, self.text);
+                                                    root.renaming = -1;
+                                                    keys.focus();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Column {
+                                        text: r.kind;
+                                        width: 130px;
+                                    }
+                                    Column {
+                                        text: r.size;
+                                        width: 80px;
+                                        horizontal-alignment: right;
+                                    }
+                                    Column {
+                                        text: r.modified;
+                                        width: 150px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.rows.length == 0: Text {
+                        text: root.empty-text;
+                        font-size: 14px;
+                        color: Tokens.tertiary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Status bar.
+                Rectangle {
+                    height: 30px;
+                    Rectangle {
+                        y: 0;
+                        height: 1px;
+                        background: Tokens.hairline;
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        Text {
+                            text: root.status;
+                            font-size: 12px;
+                            color: Tokens.secondary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.message;
+                            font-size: 12px;
+                            color: Tokens.warning;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

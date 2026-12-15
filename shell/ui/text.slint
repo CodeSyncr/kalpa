@@ -1,0 +1,163 @@
+// Text: a plain-text editor. The logic is in src/bin/kalpa-text.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, IconButton, WindowControls, MoveArea } from "common.slint";
+import { TextEdit } from "std-widgets.slint";
+
+export component TextWindow inherits Window {
+    in-out property <string> text;
+    in property <string> file-name: "Untitled";
+    in property <string> folder;
+    in property <bool> modified;
+    in property <string> status;
+    in property <string> message;
+    callback edited(string);
+    callback save();
+    callback new-window();
+    callback show-folder();
+    callback win-move();
+    callback win-maximize();
+    callback win-minimize();
+    callback win-close();
+
+    title: (root.modified ? "• " : "") + root.file-name;
+    no-frame: true;
+    preferred-width: 860px;
+    preferred-height: 620px;
+    min-width: 420px;
+    min-height: 300px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    init => {
+        editor.focus();
+    }
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                root.save();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "n" || event.text == "N")) {
+                root.new-window();
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: 52px;
+                MoveArea {
+                    start-move => { root.win-move(); }
+                    toggle-maximize => { root.win-maximize(); }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Tokens.hairline;
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Glyph {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        icon: Icons.doc-text;
+                        tint: Tokens.accent;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.file-name + (root.modified ? "  ·  Edited" : "");
+                            font-size: 14.5px;
+                            font-weight: 700;
+                            color: Tokens.text;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.folder;
+                            font-size: 11.5px;
+                            color: Tokens.tertiary;
+                            overflow: elide;
+                        }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.folder;
+                        enabled: root.folder != "";
+                        clicked => { root.show-folder(); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.plus;
+                        clicked => { root.new-window(); }
+                    }
+                    KButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.save;
+                        text: "Save";
+                        primary: root.modified;
+                        clicked => { root.save(); }
+                    }
+                    WindowControls {
+                        minimize => { root.win-minimize(); }
+                        maximize => { root.win-maximize(); }
+                        close => { root.win-close(); }
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                background: #FFFFFF;
+                editor := TextEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.text;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    edited(t) => { root.edited(t); }
+                }
+                // Fluent's editor underlines itself in blue when focused, a
+                // form-field look that a page of text does not want.
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 3px;
+                    background: #FFFFFF;
+                }
+            }
+            Rectangle {
+                height: 28px;
+                background: Tokens.sidebar;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Tokens.hairline;
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    Text {
+                        text: root.status;
+                        font-size: 12px;
+                        color: Tokens.secondary;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: root.message;
+                        font-size: 12px;
+                        color: Tokens.secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse and organise your files
+Exec=kalpa-files %f
+Icon=org.kalpa.files
+Terminal=false
+Categories=System;FileManager;
+Keywords=folder;explorer;finder;documents;
+StartupWMClass=org.kalpa.files
