@@ -3,3 +3,5 @@
 *.key
 !*.pub
 .DS_Store
+# Cargo output from local checks (rust-analyzer, cargo build); packages build in the container.
+target/
