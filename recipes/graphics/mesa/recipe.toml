@@ -164,6 +164,12 @@ url    = "https://static.crates.io/crates/zerocopy-derive/0.8.13/download"
 name   = "zerocopy-derive-0.8.13.tar.gz"
 sha256 = "7988d73a4303ca289df03316bc490e934accf371af6bc745393cf3c2c5c4f25d"
 
+# Venus (Vulkan over virtio-gpu) protocol headers. Mesa's wrap fetches them with
+# git; build.sh unpacks this tarball where the wrap expects them instead.
+[[source.extra]]
+url    = "https://gitlab.freedesktop.org/virgl/venus-protocol/-/archive/v1.1.3/venus-protocol-v1.1.3.tar.gz"
+name   = "venus-protocol-1.1.3.tar.gz"
+sha256 = "c5a362ca28e0a35042db1baeadaf9183500b216841e49d72714b80bae50b4445"
 
 [deps]
 build   = ["meson", "ninja", "pkgconf", "python", "python-mako", "python-pyyaml", "python-packaging", "bison", "flex", "glslang", "llvm", "spirv-tools", "spirv-llvm-translator", "spirv-headers", "rust", "bindgen", "libdrm", "wayland", "wayland-protocols", "vulkan-headers", "expat", "zlib", "zstd", "systemd", "libpng"]

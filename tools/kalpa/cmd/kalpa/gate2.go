@@ -203,6 +203,17 @@ func (v *vm) kill() {
 	<-v.done
 }
 
+// alive reports an error, with the console's last lines, once QEMU has exited.
+func (v *vm) alive() error {
+	v.con.mu.Lock()
+	exited, tail := v.con.exited, lastLines(escRe.ReplaceAllString(v.con.buf.String(), ""), 4)
+	v.con.mu.Unlock()
+	if exited {
+		return fmt.Errorf("boot %d: QEMU exited unexpectedly: %s", v.g.boots, tail)
+	}
+	return nil
+}
+
 // waitExit waits for QEMU to end (the guest rebooted or powered off).
 func (v *vm) waitExit(d time.Duration) error {
 	select {
