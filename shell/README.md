@@ -1,3 +1,28 @@
 # kalpa-shell
 
-Rust + Slint: menu bar, dock, launcher, control center, notifications, overview, lock, greeter, settings, design-system. Phase 5.
+The desktop shell: Rust + Slint on wlr-layer-shell. Phase 5. A preview is running now (ADR-0018).
+`docs/desktop-preview.md` says how to try it.
+
+- `kalpa-shell` draws the Dawn wallpaper, the menu bar, the dock and the desktop widgets.
+- `kalpa-launcher` is the Kalpa Bar (Super+Space or Option+Space): it finds apps and works out sums.
+- `kalpa-control` is the control centre under the menu bar's toggles button: network, Bluetooth, sound,
+  Restart and Shut down.
+- `kalpa-files`, `kalpa-text` and `kalpa-settings` are Kalpa's own Files, Text and Settings apps:
+  ordinary windows through Slint's winit backend, built from the same components and tokens.
+
+| Path | What it is |
+|---|---|
+| `design-system/tokens.json` | Colours, radii, type and motion. `build.rs` turns them into the Slint global `Tokens` |
+| `ui/main.slint`, `ui/icons.slint` | The shell's components and Kalpa's line icons |
+| `ui/common.slint` | Pieces the shell and the apps share: buttons, sidebar rows, cards, fields, the window buttons and toolbar drag area |
+| `ui/control.slint`, `ui/files.slint`, `ui/text.slint`, `ui/settings.slint` | The control centre and the apps |
+| `src/platform.rs` | A Slint platform whose windows are layer surfaces (software renderer into shared memory) |
+| `src/toplevels.rs` | The open windows, from wlr-foreign-toplevel |
+| `src/wallpaper.rs` | Dawn, drawn procedurally at any size |
+| `src/apps.rs` | Installed apps, from `.desktop` files |
+| `src/chrome.rs` | The apps' own window chrome: moving, maximising and minimising through the compositor (ADR-0019) |
+| `src/popup.rs` | One popup at a time, and a second click on its button closes it |
+| `src/sysinfo.rs` | What the control centre and Settings show about the machine, and power requests |
+
+Still to come in Phase 5: notifications, overview, lock screen and greeter, the rest of Settings,
+plus GTK and Qt themes generated from the tokens.

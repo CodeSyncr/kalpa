@@ -1,0 +1,16 @@
+name        = "kalpa-shell"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT", "Apache-2.0"]
+description = "Kalpa's desktop shell (menu bar, dock, Kalpa Bar, control centre) and its Files, Text and Settings apps (preview, ADR-0018)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:shell"
+
+[deps]
+build   = ["rust", "pkgconf", "libxkbcommon", "fontconfig", "freetype"]
+runtime = ["glibc", "gcc-libs", "wayland", "libxkbcommon", "fontconfig", "freetype", "font-inter", "font-fraunces", "font-jetbrains-mono", "font-noto-devanagari"]
+
+[build]
+system = "cargo"

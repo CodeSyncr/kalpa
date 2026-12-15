@@ -1,0 +1,13 @@
+[Unit]
+Description=Restart and shut down requests from the Kalpa desktop
+
+[Socket]
+ListenStream=/run/kalpa/power
+SocketUser=root
+SocketGroup=power
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

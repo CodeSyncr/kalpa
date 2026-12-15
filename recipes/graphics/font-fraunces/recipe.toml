@@ -1,0 +1,23 @@
+name        = "font-fraunces"
+version     = "1.000"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Fraunces: the display typeface (desktop clock, headings)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/undercasetype/Fraunces/releases/download/${version}/UnderCaseType_Fraunces_${version}.zip"
+sha256 = "8d8b81dfaeb89433f5c908e1d8d0a4b202bd627bd80d4cd5ff56f311fdcad19f"
+
+# The release zip carries no licence text; this is the OFL file from the same tag.
+[[source.extra]]
+url    = "https://raw.githubusercontent.com/undercasetype/Fraunces/1.000/OFL.txt"
+sha256 = "bdf4c22802eaf804f998195871c6b8938aac2ac14b2d78a8bd66a6f1eced833b"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

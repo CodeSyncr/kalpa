@@ -1,0 +1,38 @@
+[package]
+name = "kalpa-compositor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Kalpa's Wayland compositor, on Smithay"
+publish = false
+
+[[bin]]
+name = "kalpa-compositor"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+bitflags = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dependencies.smithay]
+version = "0.7.0"
+default-features = false
+features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_libinput",
+    "backend_udev",
+    "backend_session_libseat",
+    "renderer_gl",
+    "desktop",
+    "wayland_frontend",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

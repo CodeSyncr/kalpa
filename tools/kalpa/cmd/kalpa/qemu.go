@@ -31,6 +31,9 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	extra := fs.String("cmdline", "", "kernel arguments to add for this run (debugging; ignored under Secure Boot)")
 	native := fs.Bool("native", false, "macOS, aarch64 image: run on this Mac's own CPU (Apple hypervisor), screen in a Mac window; needs brew install qemu")
 	vnc := fs.Bool("vnc", false, "PC only: the --hardware machine with its screen on vnc://localhost:5900 (password kalpa), to use yourself")
+	headless := fs.Bool("headless", false, "with --native: no Mac window; the screen is still there for the monitor's screendump, and the serial console is a socket (for scripts)")
+	screen := fs.String("screen", "auto", "with --native: the virtual screen's size, one the virtual GPU offers (auto: the largest that fits this Mac's screen)")
+	fullscreen := fs.Bool("fullscreen", false, "with --native: run full screen (Ctrl-Cmd-F leaves); the default on a Retina screen")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -57,6 +60,16 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 	}
 	if *native && (runtime.GOOS != "darwin" || im.Arch != "aarch64") {
 		return errors.New("--native runs the aarch64 image on a Mac with Apple silicon")
+	}
+	if *headless && !*native {
+		return errors.New("--headless goes with --native")
+	}
+	var xres, yres int
+	zoom := *fullscreen
+	if *native {
+		if xres, yres, zoom, err = nativeScreen(*screen, *fullscreen, *headless, stderr); err != nil {
+			return err
+		}
 	}
 	if im.Boot.Method != image.BootUEFI {
 		return fmt.Errorf("%s boots through %s firmware, which QEMU can't emulate; use the aarch64 image for ARM", im.Name, im.Boot.Method)
@@ -129,15 +142,41 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			qargs = append(qargs, creds...)
 		}
 	} else if *native && !*test {
-		// A Mac window as the screen, USB keyboard and mouse; the first-boot
-		// questions show on it, as on real hardware.
+		// A Mac window as the screen, USB keyboard and mouse. The monitor and
+		// QMP sockets take screenshots and send input (see
+		// docs/desktop-preview.md); the serial port (this terminal or log)
+		// gets the boot messages and a login prompt. The screen is left as the
+		// image's command line has it: a desktop image shows only its logo
+		// until the desktop (ADR-0019), so the first-boot answers come as
+		// credentials, with this Mac's time zone.
+		// The Mac window keeps suggesting its own size to the guest (it starts
+		// at 640x480), so the session is pinned to the chosen size at scale 1
+		// (systemd.setenv reaches every service). In a window the guest is
+		// shown 1:1 and the window follows its size; full screen scales it.
+		pin := fmt.Sprintf(" systemd.setenv=KALPA_MODE=%dx%d systemd.setenv=KALPA_SCALE=1", xres, yres)
+		display := []string{"-display", "cocoa"}
+		if zoom {
+			display = []string{"-display", "cocoa,zoom-to-fit=on,full-screen=on"}
+		}
+		if *headless {
+			display = []string{"-display", "none"}
+		}
+		// The disk file may sit on a drive that drops out while the Mac
+		// sleeps: on a host read or write error the VM pauses instead of
+		// handing the error to the guest (which then breaks its file
+		// systems), and watchDisk resumes it once the file answers again.
 		qargs = append(qargs,
-			"-drive", "file="+disk+",format=raw,if=virtio",
+			"-drive", "file="+disk+",format=raw,if=virtio,werror=stop,rerror=stop",
+			"-qmp", "unix:"+filepath.Join(work, "qmp-watch.sock")+",server=on,wait=off",
 			"-nic", "user,model=virtio-net-pci",
 			"-device", "virtio-rng-pci",
-			"-device", "virtio-gpu-pci",
+			"-device", fmt.Sprintf("virtio-gpu-pci,xres=%d,yres=%d", xres, yres),
 			"-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet",
-			"-display", "cocoa,zoom-to-fit=on")
+			"-monitor", "unix:"+monitor+",server=on,wait=off",
+			"-qmp", "unix:"+filepath.Join(work, "qmp.sock")+",server=on,wait=off",
+			"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console="+serial+",,115200"+pin+qemuEscape(" "+*extra))
+		qargs = append(qargs, display...)
+		qargs = append(qargs, nativeCreds(macTimezone())...)
 	} else {
 		qargs = append(qargs,
 			"-drive", "file="+disk+",format=raw,if=virtio",
@@ -149,12 +188,28 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		qargs = append(qargs, "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200"+qemuEscape(" "+*extra), // ",," is a literal comma to QEMU
 			"-nographic")
 	}
-	qargs = append(qargs, "-serial", "mon:stdio", "-no-reboot")
+	if *headless {
+		sock := filepath.Join(work, "serial.sock")
+		qargs = append(qargs, "-serial", "unix:"+sock+",server=on,wait=off", "-no-reboot")
+		fmt.Fprintf(stderr, "Headless: monitor %s, QMP %s, serial console %s\n", monitor, filepath.Join(work, "qmp.sock"), sock)
+	} else {
+		qargs = append(qargs, "-serial", "mon:stdio", "-no-reboot")
+	}
 	if !*test {
 		cmd := exec.Command(qargs[0], qargs[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, stderr
 		if err := cmd.Start(); err != nil {
 			return err
+		}
+		if *native {
+			// Keep the Mac (and its disks) awake while the VM runs.
+			if c := exec.Command("caffeinate", "-i", "-m", "-s", "-w", fmt.Sprint(cmd.Process.Pid)); c.Start() == nil {
+				go c.Wait()
+			}
+			go watchDisk(filepath.Join(work, "qmp-watch.sock"), disk, stderr)
+			if !*headless {
+				fmt.Fprintf(stderr, "Screen: %dx%d. Option-Space opens Kalpa Bar; Cmd shortcuts reach Kalpa while the pointer is over its window.\n", xres, yres)
+			}
 		}
 		if *vnc {
 			// QEMU takes a VNC password only through its monitor.

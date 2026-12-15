@@ -1,0 +1,216 @@
+// Settings: sections on the left; each section is groups of label/value
+// rows with optional buttons. src/bin/kalpa-settings.rs fills them in.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, SidebarItem, SectionLabel, Card, WindowControls, MoveArea } from "common.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct SettingRow {
+    label: string,
+    value: string,
+}
+
+export struct SettingAction {
+    id: string,
+    label: string,
+    icon: string,
+    primary: bool,
+    danger: bool,
+}
+
+export struct SettingGroup {
+    title: string,
+    note: string,
+    rows: [SettingRow],
+    actions: [SettingAction],
+}
+
+export struct Section {
+    name: string,
+    icon: string,
+}
+
+export component SettingsWindow inherits Window {
+    in property <[Section]> sections;
+    in-out property <int> current: 0;
+    in property <string> heading;
+    in property <bool> hero;
+    in property <string> hero-title;
+    in property <string> hero-subtitle;
+    in property <[SettingGroup]> groups;
+    in property <string> message;
+    callback pick(int);
+    callback action(string);
+    callback win-move();
+    callback win-maximize();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Settings";
+    no-frame: true;
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 680px;
+    min-height: 420px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 220px;
+            background: Tokens.sidebar;
+            MoveArea {
+                y: 0;
+                height: 52px;
+                start-move => { root.win-move(); }
+                toggle-maximize => { root.win-maximize(); }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Tokens.hairline;
+            }
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 52px;
+                spacing: 2px;
+                for s[i] in root.sections: SidebarItem {
+                    icon: s.icon;
+                    text: s.name;
+                    selected: i == root.current;
+                    clicked => {
+                        root.current = i;
+                        root.pick(i);
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            // The top strip: window buttons, and a handle to move the window.
+            Rectangle {
+                height: 52px;
+                MoveArea {
+                    start-move => { root.win-move(); }
+                    toggle-maximize => { root.win-maximize(); }
+                }
+                HorizontalLayout {
+                    padding-right: 14px;
+                    alignment: end;
+                    WindowControls {
+                        minimize => { root.win-minimize(); }
+                        maximize => { root.win-maximize(); }
+                        close => { root.win-close(); }
+                    }
+                }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 28px;
+                    padding-top: 0px;
+                    spacing: 18px;
+                    alignment: start;
+
+                    if root.hero: VerticalLayout {
+                        spacing: 2px;
+                        padding-bottom: 6px;
+                        Text {
+                            text: "कल्प";
+                            font-family: Tokens.font-devanagari;
+                            font-weight: 700;
+                            font-size: 46px;
+                            color: Tokens.accent;
+                        }
+                        Text {
+                            text: root.hero-title;
+                            font-family: Tokens.font-display;
+                            font-size: 30px;
+                            color: Tokens.text;
+                        }
+                        Text {
+                            text: root.hero-subtitle;
+                            font-size: 13.5px;
+                            color: Tokens.secondary;
+                        }
+                    }
+                    if !root.hero: Text {
+                        text: root.heading;
+                        font-family: Tokens.font-display;
+                        font-size: 28px;
+                        color: Tokens.text;
+                    }
+
+                    for g in root.groups: VerticalLayout {
+                        spacing: 8px;
+                        if g.title != "": SectionLabel {
+                            text: g.title;
+                        }
+                        if g.rows.length > 0: Card {
+                            VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                for r[j] in g.rows: Rectangle {
+                                    min-height: 40px;
+                                    if j > 0: Rectangle {
+                                        y: 0;
+                                        height: 1px;
+                                        background: Tokens.hairline;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        Text {
+                                            text: r.label;
+                                            font-size: 13.5px;
+                                            color: Tokens.text;
+                                            width: 190px;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: r.value;
+                                            font-size: 13.5px;
+                                            color: Tokens.secondary;
+                                            horizontal-stretch: 1;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if g.actions.length > 0: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for a in g.actions: KButton {
+                                text: a.label;
+                                icon: a.icon;
+                                primary: a.primary;
+                                danger: a.danger;
+                                clicked => { root.action(a.id); }
+                            }
+                        }
+                        if g.note != "": Text {
+                            text: g.note;
+                            font-size: 12.5px;
+                            color: Tokens.secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.message != "": Text {
+                        text: root.message;
+                        font-size: 13px;
+                        color: Tokens.accent;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

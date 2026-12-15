@@ -1,0 +1,17 @@
+name        = "kalpa-test-autologin"
+version     = "1"
+release     = 1
+license     = ["MIT"]
+description = "Test images only: a 'kalpa' user logged straight into the desktop on tty1"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["kalpa-desktop", "systemd"]
+
+[build]
+system = "custom"
+script = "build.sh"

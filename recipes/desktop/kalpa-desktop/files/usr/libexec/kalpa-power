@@ -1,0 +1,14 @@
+#!/bin/sh
+# kalpa-power: one request per connection on /run/kalpa/power
+# (kalpa-power.socket, open to the "power" group). Until kalpad has its
+# power API (ADR-0018), this is how the desktop restarts or shuts down.
+read -r what || exit 0
+case "$what" in
+reboot | poweroff)
+	echo ok
+	exec systemctl --no-block "$what"
+	;;
+*)
+	echo "unknown request: $what"
+	;;
+esac

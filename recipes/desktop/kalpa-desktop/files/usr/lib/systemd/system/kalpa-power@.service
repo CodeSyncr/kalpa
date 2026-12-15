@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart or shut down for the Kalpa desktop
+
+[Service]
+ExecStart=/usr/libexec/kalpa-power
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal

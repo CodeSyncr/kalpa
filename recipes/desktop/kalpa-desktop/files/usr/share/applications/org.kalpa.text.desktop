@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Text
+GenericName=Text Editor
+Comment=Write and edit plain text
+Exec=kalpa-text %f
+Icon=org.kalpa.text
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=editor;notes;notepad;write;
+MimeType=text/plain;
+StartupWMClass=org.kalpa.text
