@@ -59,8 +59,9 @@ func cmdGate3(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	// A virtual X server for QEMU's GL window.
-	xvfb := exec.Command("Xvfb", ":77", "-screen", "0", "1280x800x24", "-nolisten", "tcp")
+	// A virtual X server for QEMU's GL window. It keeps its screen as a file
+	// in the work folder (-fbdir), for screenshots QEMU can't take itself.
+	xvfb := exec.Command("Xvfb", ":77", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-fbdir", g.work)
 	if err := xvfb.Start(); err != nil {
 		return fmt.Errorf("Xvfb: %w (is it in the build container?)", err)
 	}
@@ -68,7 +69,7 @@ func cmdGate3(args []string, stdout, stderr io.Writer) error {
 	time.Sleep(time.Second)
 	g.env = []string{"DISPLAY=:77"}
 
-	t := &gate3{gate: g, wav: filepath.Join(g.work, "audio.wav"), mon: filepath.Join(g.work, "monitor.sock")}
+	t := &gate3{gate: g, wav: filepath.Join(g.work, "audio.wav"), mon: filepath.Join(g.work, "monitor.sock"), xfb: filepath.Join(g.work, "Xvfb_screen0")}
 	// Venus is off unless asked for: with the build container's QEMU and
 	// virglrenderer, venus=on breaks QEMU's X connection as the firmware
 	// starts (virglrenderer's render server), and the guest never gets past
@@ -104,6 +105,7 @@ func cmdGate3(args []string, stdout, stderr io.Writer) error {
 type gate3 struct {
 	*gate
 	wav, mon string
+	xfb      string   // Xvfb's screen, an X window dump
 	open     []string // checks that could not run here (hardware items)
 	failed   []string
 }
@@ -115,7 +117,9 @@ func (t *gate3) fail(format string, a ...any) {
 	t.logf("[gate3] %s", r)
 }
 
-// screendump saves the guest's screen as PNG through QEMU's monitor.
+// screendump saves the guest's screen as PNG through QEMU's monitor. QEMU
+// can't read back a GL display ("no surface"), so then it takes QEMU's window
+// from the virtual X screen instead.
 func (t *gate3) screendump(name string) string {
 	path := filepath.Join(t.work, name)
 	c, err := net.Dial("unix", t.mon)
@@ -125,12 +129,20 @@ func (t *gate3) screendump(name string) string {
 	defer c.Close()
 	fmt.Fprintf(c, "screendump %s -f png\n", path)
 	time.Sleep(3 * time.Second)
-	if _, err := os.Stat(path); err != nil {
-		c.SetReadDeadline(time.Now().Add(time.Second))
-		reply, _ := io.ReadAll(c)
-		t.logf("[gate3] screendump %s: %s", name, lastLines(escRe.ReplaceAllString(string(reply), ""), 3))
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	reply, _ := io.ReadAll(c)
+	why := "no reply"
+	if m := regexp.MustCompile(`Error: [^\r\n(]*`).FindString(escRe.ReplaceAllString(string(reply), "")); m != "" {
+		why = strings.TrimSpace(m)
+	}
+	if err := xwdToPNG(t.xfb, path); err != nil {
+		t.logf("[gate3] screendump %s: QEMU: %s; X screen: %v", name, why, err)
 		return ""
 	}
+	t.logf("[gate3] screendump %s: from the X screen (QEMU: %s)", name, why)
 	return path
 }
 
@@ -299,14 +311,23 @@ func (t *gate3) bluetooth(v *vm) {
 		return
 	}
 	a, b := ctrls[0][1], ctrls[1][1]
-	v.sh(fmt.Sprintf("bluetoothctl select %s; bluetoothctl power on; bluetoothctl discoverable on", b), time.Minute)
-	out, _ := v.sh(fmt.Sprintf("bluetoothctl select %s; bluetoothctl power on; bluetoothctl --timeout 20 scan on", a), 2*time.Minute)
+	// One bluetoothctl session per controller: "select" lasts only for the
+	// session, so separate calls would all act on the default controller.
+	on, _ := v.sh(fmt.Sprintf(`{ echo "select %s"; echo "power on"; echo "discoverable on"; sleep 3; } | bluetoothctl 2>&1`, b), time.Minute)
+	if !strings.Contains(on, "Changing discoverable on succeeded") {
+		t.fail("bluetooth: %s did not power on and become discoverable: %s", b, lastLines(on, 6))
+		return
+	}
+	out, _ := v.sh(fmt.Sprintf(`{ echo "select %s"; echo "power on"; echo "scan on"; sleep 20; echo "devices"; sleep 1; } | bluetoothctl 2>&1`, a), 2*time.Minute)
 	if !strings.Contains(out, "Discovery started") {
 		t.fail("bluetooth scan did not start: %s", lastLines(out, 6))
 		return
 	}
-	found := strings.Contains(out, b)
-	t.pass("bluetooth: bluetoothd powered two virtual controllers (btvirt); %s scanned%s", a, map[bool]string{true: " and found " + b, false: " (peer not seen)"}[found])
+	if !regexp.MustCompile(`Device ` + regexp.QuoteMeta(b)).MatchString(out) {
+		t.fail("bluetooth: %s scanned but did not find %s: %s", a, b, lastLines(out, 6))
+		return
+	}
+	t.pass("bluetooth: bluetoothd powered two virtual controllers (btvirt); %s scanned and found %s", a, b)
 	t.open = append(t.open, "bluetooth: pairing and playing to a real headset")
 }
 
@@ -320,7 +341,13 @@ func (t *gate3) playTone(v *vm) bool {
 	v.sh(`mkdir -p /run/sysusers.d; printf 'u kalpa-test - "Gate 3 audio test"\nm kalpa-test audio\n' > /run/sysusers.d/kalpa-test.conf; systemd-sysusers; `+
 		`loginctl enable-linger kalpa-test; u=$(id -u kalpa-test); for i in $(seq 60); do [ -S /run/user/$u/pipewire-0 ] && break; sleep 1; done; ls /run/user/$u`, 2*time.Minute)
 	as := `systemd-run -q --wait --pipe --uid=kalpa-test -p Environment=XDG_RUNTIME_DIR=/run/user/$(id -u kalpa-test) `
-	status, _ := v.sh("sleep 5; "+as+"wpctl status 2>&1 | sed -n '/Sinks:/,/Sources:/p' | head -6", time.Minute)
+	// WirePlumber can take a while to add the card after PipeWire's socket
+	// appears: wait for a default sink rather than a fixed time. New sinks
+	// start at 40% on WirePlumber's cubic scale, 6% of the signal, which the
+	// silence check below would reject, so turn it up as a person would.
+	status, _ := v.sh(`for i in $(seq 90); do `+as+`wpctl inspect @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1 && break; sleep 1; done; echo "sink after ${i}s"; `+
+		as+"wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0; "+as+"wpctl status 2>&1 | sed -n '/Sinks:/,/Sources:/p' | head -6", 3*time.Minute)
+	t.logf("[gate3] %s", strings.ReplaceAll(strings.TrimSpace(status), "\n", " / "))
 	out, _ := v.sh(as+"pw-play --raw --format s16 --rate 48000 --channels 1 /tmp/tone.raw; echo rc=$?", 2*time.Minute)
 	if !strings.Contains(out, "rc=0") {
 		diag, _ := v.sh("u=$(id -u kalpa-test); echo uid=$u; loginctl list-users --no-legend; systemctl is-active user@$u.service; systemctl --user -M kalpa-test@ is-active pipewire.socket pipewire.service wireplumber.service; id kalpa-test; cat /proc/asound/cards; ls -l /dev/snd; "+
@@ -368,19 +395,42 @@ func (t *gate3) measureTone() {
 			last = i
 		}
 	}
-	cross := 0
+	// Gaps: runs of silence longer than 2 ms inside the tone, where the card
+	// ran dry (an underrun). The pitch is measured over the parts with sound,
+	// so a gap shows up as a gap, not as a wrong frequency.
+	quiet := func(i int) bool { return math.Abs(sample(i)) < peak/50 }
+	var gaps []string
+	cross, sounding, gapped := 0, 0, 0
 	for i := first + 1; i <= last; i++ {
+		if quiet(i) {
+			j := i
+			for j <= last && quiet(j) {
+				j++
+			}
+			if j-i > rate/500 {
+				gaps = append(gaps, fmt.Sprintf("%.0f ms at %.2f s", float64(j-i)*1000/float64(rate), float64(i-first)/float64(rate)))
+				gapped += j - i
+				i = j
+				continue
+			}
+		}
+		sounding++
 		if (sample(i-1) < 0) != (sample(i) < 0) {
 			cross++
 		}
 	}
-	secs := float64(last-first) / float64(rate)
+	span := float64(last-first) / float64(rate)
+	secs := float64(sounding) / float64(rate)
 	freq := float64(cross) / 2 / secs
-	if math.Abs(freq-440) > 10 || secs < 2 {
-		t.fail("recorded tone: %.1f Hz for %.2f s, want 440 Hz for about 3 s", freq, secs)
+	gapNote := "no gaps"
+	if len(gaps) > 0 {
+		gapNote = fmt.Sprintf("%d gap(s), %s", len(gaps), strings.Join(gaps, ", "))
+	}
+	if math.Abs(freq-440) > 10 || secs < 2 || gapped*10 > last-first {
+		t.fail("recorded tone: %.1f Hz over %.2f s of sound in %.2f s (%s), want 440 Hz for about 3 s", freq, secs, span, gapNote)
 		return
 	}
-	t.pass("audio: pw-play through PipeWire; QEMU's sound card recorded %.2f s at %.1f Hz (sent 440 Hz)", secs, freq)
+	t.pass("audio: pw-play through PipeWire; QEMU's sound card recorded %.1f Hz (sent 440 Hz) over %.2f s, peak %.0f of 12000, %s", freq, span, peak, gapNote)
 }
 
 func lastLine(s string) string {
