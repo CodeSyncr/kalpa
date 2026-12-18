@@ -3,8 +3,10 @@
 //! viewporter, xdg-activation.
 
 use crate::{
+    focus::KeyFocus,
     grabs::{MoveGrab, ResizeGrab},
     state::{ClientState, Kalpa},
+    win,
 };
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
@@ -32,7 +34,10 @@ use smithay::{
     utils::{Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
-        compositor::{get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{
+            get_children, get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState,
+            SubsurfaceCachedState,
+        },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler},
         output::OutputHandler,
@@ -40,7 +45,7 @@ use smithay::{
             data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
             primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState},
             wlr_data_control::{DataControlHandler, DataControlState},
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
         },
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState},
@@ -51,7 +56,9 @@ use smithay::{
         shm::{ShmHandler, ShmState},
         xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
     },
+    xwayland::XWaylandClientData,
 };
+use std::os::fd::OwnedFd;
 
 // ------------------------------------------------------------- compositor
 
@@ -61,17 +68,31 @@ impl CompositorHandler for Kalpa {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(d) = client.get_data::<XWaylandClientData>() {
+            return &d.compositor_state;
+        }
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        // wl_subsurface.set_position takes effect when the parent's state is
+        // applied (the protocol). Smithay keeps the position with the child's
+        // own state, which a desynchronized child applies only on its own
+        // commit, so a moved pop-up stayed put until it next drew.
+        for child in get_children(surface) {
+            with_states(&child, |s| {
+                let mut c = s.cached_state.get::<SubsurfaceCachedState>();
+                let at = c.pending().location;
+                c.current().location = at;
+            });
+        }
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(p) = get_parent(&root) {
                 root = p;
             }
-            if let Some(w) = self.space.elements().find(|w| w.toplevel().map(|t| *t.wl_surface() == root).unwrap_or(false)) {
+            if let Some(w) = self.space.elements().find(|w| win::has(w, &root)) {
                 w.on_commit();
             }
         }
@@ -86,7 +107,6 @@ impl CompositorHandler for Kalpa {
             } else if has_buffer(surface) {
                 self.unmapped.remove(i);
                 self.map_new_window(w);
-                self.foreign.refresh(&self.space, &self.minimized, self.focused_window().as_ref());
             }
         }
 
@@ -98,7 +118,8 @@ impl CompositorHandler for Kalpa {
         }
 
         // Layer surfaces: arrange, configure, and focus the launcher.
-        if let Some(o) = self.output() {
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        for o in outputs {
             let mut map = layer_map_for_output(&o);
             if let Some(layer) = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned() {
                 let sent = with_states(surface, |s| s.data_map.get::<LayerSurfaceData>().unwrap().lock().unwrap().initial_configure_sent);
@@ -109,11 +130,12 @@ impl CompositorHandler for Kalpa {
                 drop(map);
                 if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive && has_buffer(surface) {
                     if let Some(kb) = self.seat.get_keyboard() {
-                        if kb.current_focus().as_ref() != Some(surface) {
-                            kb.set_focus(self, Some(surface.clone()), SERIAL_COUNTER.next_serial());
+                        if !kb.current_focus().is_some_and(|f| f.is(surface)) && !self.lock.is_locked() {
+                            kb.set_focus(self, Some(surface.clone().into()), SERIAL_COUNTER.next_serial());
                         }
                     }
                 }
+                break;
             }
         }
 
@@ -187,7 +209,7 @@ impl XdgShellHandler for Kalpa {
         let Some(w) = self.window_for_surface(surface.wl_surface()) else { return };
         let Some(initial) = self.space.element_location(&w) else { return };
         let ptr = seat.get_pointer().unwrap();
-        ptr.set_grab(self, MoveGrab { start_data: start, window: w, initial_location: initial }, serial, Focus::Clear);
+        ptr.set_grab(self, MoveGrab::new(start, w, initial), serial, Focus::Clear);
     }
 
     fn resize_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial, edges: xdg_toplevel::ResizeEdge) {
@@ -196,8 +218,7 @@ impl XdgShellHandler for Kalpa {
         let Some(w) = self.window_for_surface(surface.wl_surface()) else { return };
         let Some(loc) = self.space.element_location(&w) else { return };
         let rect = Rectangle::new(loc, w.geometry().size);
-        surface.with_pending_state(|s| s.states.set(xdg_toplevel::State::Resizing));
-        surface.send_pending_configure();
+        win::set_resizing(&w, true);
         let ptr = seat.get_pointer().unwrap();
         ptr.set_grab(self, ResizeGrab::start(start, w, edges.into(), rect), serial, Focus::Clear);
     }
@@ -206,9 +227,21 @@ impl XdgShellHandler for Kalpa {
         // Popup grabs (menus closing on outside clicks) come with the shell work in Phase 4.
     }
 
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>) {
+        if let Some(w) = self.window_for_surface(surface.wl_surface()) {
+            self.set_fullscreen(&w, true);
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(w) = self.window_for_surface(surface.wl_surface()) {
+            self.set_fullscreen(&w, false);
+        }
+    }
+
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_for_surface(surface.wl_surface()) {
-            if crate::state::win_data(&w, |d| d.restore.is_none()) {
+            if crate::state::win_data(&w, |d| d.zone) != Some(crate::wm::Zone::Maximized) {
                 self.toggle_maximize(&w);
             }
         }
@@ -216,8 +249,8 @@ impl XdgShellHandler for Kalpa {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_for_surface(surface.wl_surface()) {
-            if crate::state::win_data(&w, |d| d.restore.is_some()) {
-                self.toggle_maximize(&w);
+            if crate::state::win_data(&w, |d| d.zone).is_some() {
+                self.unsnap(&w);
             }
         }
     }
@@ -230,24 +263,23 @@ impl XdgShellHandler for Kalpa {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let s = surface.wl_surface();
-        let is = |w: &Window| w.toplevel().map(|t| t.wl_surface() == s).unwrap_or(false);
-        self.unmapped.retain(|w| !is(w));
-        self.minimized.retain(|w| !is(w));
-        let found = self.space.elements().find(|w| is(w)).cloned();
+        let found = self.space.elements().chain(self.unmapped.iter()).chain(self.minimized.iter())
+            .chain(self.hidden.iter().map(|(w, _)| w)).find(|w| win::has(w, s)).cloned();
         if let Some(w) = found {
-            self.space.unmap_elem(&w);
+            self.ghost(&w, crate::ghost::GhostKind::Close);
+            self.forget_window(&w);
         }
         self.focus_top();
         self.queue_redraw();
     }
 
     fn title_changed(&mut self, _surface: ToplevelSurface) {
-        self.foreign.refresh(&self.space, &self.minimized, self.focused_window().as_ref());
+        self.refresh_foreign();
         self.queue_redraw();
     }
 
     fn app_id_changed(&mut self, _surface: ToplevelSurface) {
-        self.foreign.refresh(&self.space, &self.minimized, self.focused_window().as_ref());
+        self.refresh_foreign();
     }
 }
 
@@ -268,7 +300,7 @@ impl Kalpa {
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return };
         let Some(w) = self.window_for_surface(&root) else { return };
-        let Some(o) = self.output() else { return };
+        let Some(o) = self.output_of(&w) else { return };
         let Some(ogeo) = self.space.output_geometry(&o) else { return };
         let Some(wgeo) = self.space.element_geometry(&w) else { return };
         let mut target = ogeo;
@@ -313,7 +345,7 @@ impl WlrLayerShellHandler for Kalpa {
     }
 
     fn new_layer_surface(&mut self, surface: WlrLayerSurface, output: Option<WlOutput>, _layer: Layer, namespace: String) {
-        let Some(output) = output.as_ref().and_then(Output::from_resource).or_else(|| self.output()) else { return };
+        let Some(output) = output.as_ref().and_then(Output::from_resource).or_else(|| self.output_at(self.pointer.current_location())) else { return };
         tracing::info!("layer surface: {namespace}");
         let mut map = layer_map_for_output(&output);
         if let Err(e) = map.map_layer(&LayerSurface::new(surface, namespace)) {
@@ -323,11 +355,12 @@ impl WlrLayerShellHandler for Kalpa {
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
         let mut refocus = false;
-        if let Some(o) = self.output() {
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        for o in outputs {
             let mut map = layer_map_for_output(&o);
             let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();
             if let Some(l) = found {
-                refocus = self.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref() == Some(l.wl_surface());
+                refocus = self.seat.get_keyboard().and_then(|k| k.current_focus()).is_some_and(|f| f.is(l.wl_surface()));
                 map.unmap_layer(&l);
             }
         }
@@ -343,7 +376,7 @@ delegate_layer_shell!(Kalpa);
 // ------------------------------------------------------------- seat & clipboard
 
 impl SeatHandler for Kalpa {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = KeyFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -356,8 +389,8 @@ impl SeatHandler for Kalpa {
         self.queue_redraw();
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyFocus>) {
+        let client = focused.and_then(|f| f.surface()).and_then(|s| self.dh.get_client(s.id()).ok());
         set_data_device_focus(&self.dh, seat, client.clone());
         set_primary_focus(&self.dh, seat, client);
     }
@@ -367,6 +400,24 @@ delegate_seat!(Kalpa);
 
 impl SelectionHandler for Kalpa {
     type SelectionUserData = ();
+
+    /// A Wayland client copied: offer it to X11 clients too.
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(e) = xwm.new_selection(ty, source.map(|s| s.mime_types())) {
+                tracing::warn!("passing the selection to X11: {e}");
+            }
+        }
+    }
+
+    /// A Wayland client pastes what an X11 client copied.
+    fn send_selection(&mut self, ty: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, _user_data: &()) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(e) = xwm.send_selection(ty, mime_type, fd, self.lh.clone()) {
+                tracing::warn!("reading the X11 selection: {e}");
+            }
+        }
+    }
 }
 
 impl DataDeviceHandler for Kalpa {

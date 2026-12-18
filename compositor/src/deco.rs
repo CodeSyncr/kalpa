@@ -1,5 +1,5 @@
-//! Window decorations ("Kalpa Dawn"): a light title bar with the title on the
-//! left and round minimize / maximize / close buttons on the right, rounded
+//! Window decorations ("Kalpa Dawn"): a light title bar with round close /
+//! minimize / full-screen buttons on the left and the title centred, rounded
 //! corners (radius 14) and a soft shadow. Drawn with GLES shaders; the title
 //! text is rasterised with Inter into a texture.
 
@@ -26,7 +26,18 @@ const BTN_R: f64 = 11.0;
 const BTN_PITCH: f64 = 30.0;
 const BTN_PAD: f64 = 12.0;
 
+/// Do we draw this window's title bar and frame? Wayland windows that asked
+/// for server-side decorations; X11 windows that don't draw their own (and
+/// aren't menus or tooltips). Not in full screen: see [`peeking`].
 pub fn is_ssd(w: &Window) -> bool {
+    !crate::state::is_fullscreen(w) && wants_ssd(w)
+}
+
+/// Does this window take our title bar, full screen or not?
+pub fn wants_ssd(w: &Window) -> bool {
+    if let Some(x) = w.x11_surface() {
+        return !x.is_override_redirect() && !x.is_decorated();
+    }
     w.toplevel()
         .map(|t| t.current_state().decoration_mode == Some(DecorationMode::ServerSide))
         .unwrap_or(false)
@@ -40,10 +51,26 @@ pub fn titlebar_height(w: &Window) -> i32 {
     }
 }
 
-/// Centre x of title-bar button `i` (1 minimize, 2 maximize, 3 close),
-/// measured from the title bar's left edge, for a window `width` wide.
-pub fn button_x(width: f64, i: u8) -> f64 {
-    width - BTN_PAD - BTN_R - (3 - i) as f64 * BTN_PITCH
+/// A full-screen window with our title bar hides it; pointing at the top
+/// edge of the screen brings it down over the window, as on a Mac. Not to
+/// be called inside `win_data`.
+pub fn peeking(w: &Window) -> bool {
+    crate::state::is_fullscreen(w) && wants_ssd(w) && crate::state::win_data(w, |d| d.peek.is_some())
+}
+
+/// How far the buttons reach from the title bar's left edge, with a gap.
+pub const BUTTONS_W: i32 = (BTN_PAD + 2.0 * BTN_PITCH + 2.0 * BTN_R + BTN_PAD) as i32;
+
+/// Centre x of title-bar button `i` (1 minimize, 2 full screen, 3 close),
+/// measured from the title bar's left edge. They sit on the left, close
+/// first, then minimize, then full screen.
+pub fn button_x(i: u8) -> f64 {
+    let slot = match i {
+        3 => 0.0,
+        1 => 1.0,
+        _ => 2.0,
+    };
+    BTN_PAD + BTN_R + slot * BTN_PITCH
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,28 +82,34 @@ pub enum Hit {
 
 /// Is `pos` on `w`'s title bar, one of its buttons, or a resize edge?
 pub fn frame_hit(state: &Kalpa, w: &Window, pos: Point<f64, Logical>) -> Option<Hit> {
+    if crate::win::is_override_redirect(w) {
+        return None;
+    }
     let loc = state.space.element_location(w)?;
     let size = w.geometry().size;
-    let tb = titlebar_height(w);
-    let frame = Rectangle::<i32, Logical>::new((loc.x, loc.y - tb).into(), (size.w, size.h + tb).into()).to_f64();
+    let peek = peeking(w);
+    let tb = if peek { TITLEBAR } else { titlebar_height(w) };
+    // The peeking bar lies over the top of the full-screen window.
+    let top = if peek { 0 } else { tb };
+    let frame = Rectangle::<i32, Logical>::new((loc.x, loc.y - top).into(), (size.w, size.h + top).into()).to_f64();
     if tb > 0 {
         let bar = Rectangle::<f64, Logical>::new(frame.loc, (frame.size.w, tb as f64).into());
         if bar.contains(pos) {
             let local = pos - bar.loc;
             for i in 1..=3u8 {
-                let dx = local.x - button_x(bar.size.w, i);
+                let dx = local.x - button_x(i);
                 let dy = local.y - tb as f64 / 2.0;
                 if dx * dx + dy * dy <= (BTN_R + 3.0) * (BTN_R + 3.0) {
                     return Some(Hit::Button(i));
                 }
             }
-            if local.y < 4.0 && state_allows_resize(w) {
+            if local.y < 4.0 && !peek && state_allows_resize(w) {
                 return Some(Hit::Edge(edges_at(frame, pos)));
             }
             return Some(Hit::Titlebar);
         }
     }
-    if !state_allows_resize(w) {
+    if crate::state::is_fullscreen(w) || !state_allows_resize(w) {
         return None;
     }
     let b = GRAB_BORDER as f64;
@@ -140,7 +173,8 @@ uniform float strength;
 uniform float scale;
 uniform float fade;
 void main() {
-    vec2 p = v_coords * size;
+    // Smithay sets `size` to the element's logical size; work in physical pixels.
+    vec2 p = v_coords * size * scale;
     vec2 c = rect.xy + rect.zw * 0.5;
     float inside = sdRoundRect(p - c, rect.zw * 0.5, radius);
     if (inside < -1.0) {
@@ -159,7 +193,8 @@ void main() {
 "#;
 
 /// The title bar: base colour with rounded top corners, a bottom hairline,
-/// and three round buttons with minus / square / cross glyphs.
+/// and three round buttons on the left: close (a cross), minimize (a minus)
+/// and full screen (two corner wedges).
 const TITLEBAR_FRAG: &str = r#"
 uniform vec2 size;
 uniform float alpha;
@@ -179,19 +214,23 @@ vec4 over(vec4 top, vec4 bottom) {
     return top + bottom * (1.0 - top.a);
 }
 void main() {
-    vec2 p = v_coords * size;
-    vec2 half_size = vec2(size.x * 0.5, (size.y + radius) * 0.5);
+    // Smithay sets `size` to the element's logical size; work in physical pixels.
+    vec2 size_px = size * scale;
+    vec2 p = v_coords * size_px;
+    vec2 half_size = vec2(size_px.x * 0.5, (size_px.y + radius) * 0.5);
     float d = sdRoundRect(p - half_size, half_size, radius);
     float bg_a = clamp(0.5 - d, 0.0, 1.0);
     vec3 bg = mix(vec3(0.941, 0.929, 0.906), vec3(0.980, 0.980, 0.969), active);
     vec4 col = vec4(bg, 1.0) * bg_a;
-    float hl = step(size.y - scale, p.y);
+    float hl = step(size_px.y - scale, p.y);
     col = over(vec4(0.110, 0.106, 0.098, 1.0) * 0.07 * hl * bg_a, col);
     float r = 11.0 * scale;
-    float cy = size.y * 0.5;
+    float cy = size_px.y * 0.5;
     for (int i = 0; i < 3; i++) {
         float fi = float(i);
-        float cx = size.x - (12.0 + 11.0 + (2.0 - fi) * 30.0) * scale;
+        // Close first, then minimize, then full screen: see button_x.
+        float slot = (i == 2) ? 0.0 : fi + 1.0;
+        float cx = (12.0 + 11.0 + slot * 30.0) * scale;
         vec2 q = p - vec2(cx, cy);
         float a = clamp(0.5 - (length(q) - r), 0.0, 1.0);
         bool hov = abs(hover - (fi + 1.0)) < 0.5;
@@ -206,8 +245,14 @@ void main() {
         if (i == 0) {
             g = sdSeg(q, vec2(-s, 0.0), vec2(s, 0.0)) - w;
         } else if (i == 1) {
-            vec2 aq = abs(q);
-            g = abs(max(aq.x, aq.y) - s * 0.85) - w * 0.9;
+            // Two wedges in opposite corners, pointing out.
+            float k = s * 0.9;
+            float l = k * 1.3;
+            vec2 u1 = q + vec2(k);
+            vec2 u2 = vec2(k) - q;
+            float t1 = max(max(-u1.x, -u1.y), (u1.x + u1.y - l) * 0.7071);
+            float t2 = max(max(-u2.x, -u2.y), (u2.x + u2.y - l) * 0.7071);
+            g = min(t1, t2) - w * 0.3;
         } else {
             float k = s * 0.85;
             g = min(sdSeg(q, vec2(-k, -k), vec2(k, k)), sdSeg(q, vec2(-k, k), vec2(k, -k))) - w;
@@ -276,6 +321,7 @@ pub struct Shaders {
     pub shadow: GlesPixelProgram,
     pub titlebar: GlesPixelProgram,
     pub clip: GlesTexProgram,
+    pub blur: crate::blur::Programs,
 }
 
 impl Shaders {
@@ -311,7 +357,8 @@ impl Shaders {
                 UniformName::new("top_round", UniformType::_1f),
             ],
         )?;
-        Ok(Shaders { shadow, titlebar, clip })
+        let blur = crate::blur::Programs::compile(r)?;
+        Ok(Shaders { shadow, titlebar, clip, blur })
     }
 }
 
@@ -352,6 +399,10 @@ impl Fonts {
 pub struct TitleTexture {
     pub key: (String, u32, i32, bool),
     pub buffer: MemoryRenderBuffer,
+    /// The buffer's size in pixels: the source rectangle to draw it from.
+    /// (Smithay takes the source from `size` when none is given, which crops
+    /// a buffer rasterised at more than scale 1.)
+    pub px: Size<i32, Logical>,
     pub logical: Size<i32, Logical>,
 }
 
@@ -417,5 +468,5 @@ pub fn title_texture(fonts: &Fonts, text: &str, scale: f64, max_w: i32, active: 
     }
     let buffer = MemoryRenderBuffer::from_slice(&px_data, Fourcc::Argb8888, (w as i32, h as i32), 1, Transform::Normal, None);
     let logical = Size::from(((w as f64 / scale).ceil() as i32, (h as f64 / scale).ceil() as i32));
-    Some(TitleTexture { key: (text.to_string(), (scale * 1000.0) as u32, max_w, active), buffer, logical })
+    Some(TitleTexture { key: (text.to_string(), (scale * 1000.0) as u32, max_w, active), buffer, px: Size::from((w as i32, h as i32)), logical })
 }

@@ -1,6 +1,6 @@
 [package]
 name = "kalpa-compositor"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Kalpa's Wayland compositor, on Smithay"
@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x11rb = "0.13"
 
 [dependencies.smithay]
 version = "0.7.0"
@@ -27,10 +28,12 @@ features = [
     "backend_egl",
     "backend_libinput",
     "backend_udev",
+    "backend_winit",
     "backend_session_libseat",
     "renderer_gl",
     "desktop",
     "wayland_frontend",
+    "xwayland",
 ]
 
 [profile.release]
