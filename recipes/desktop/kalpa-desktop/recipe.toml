@@ -1,8 +1,8 @@
 name        = "kalpa-desktop"
 version     = "0.1"
-release     = 2
+release     = 5
 license     = ["MIT"]
-description = "The Kalpa desktop session: compositor, shell, terminal, the session launcher, app entries and the power socket"
+description = "The Kalpa desktop session: compositor, shell, browser, terminal, the session launcher, app entries and the power socket"
 arch        = ["x86_64", "aarch64"]
 
 [source]
@@ -10,7 +10,7 @@ url = "local:files"
 
 [deps]
 build   = []
-runtime = ["kalpa-compositor", "kalpa-shell", "kalpa-session", "foot"]
+runtime = ["kalpa-compositor", "kalpa-shell", "kalpa-session", "kalpa-browser", "foot", "grim"]
 
 [build]
 system = "custom"

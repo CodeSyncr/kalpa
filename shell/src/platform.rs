@@ -39,6 +39,11 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+};
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
@@ -101,7 +106,13 @@ pub struct LayerSpec {
     pub namespace: &'static str,
     /// Where the surface takes pointer input (x, y, w, h); None for all of it.
     pub input: Option<(i32, i32, i32, i32)>,
+    /// The parts that are glass, for the surface's size: the compositor
+    /// blurs what is behind them (ext-background-effect-v1).
+    pub glass: Option<GlassFn>,
 }
+
+/// The glass rectangles (x, y, w, h) of a surface of the given size.
+pub type GlassFn = Box<dyn Fn((u32, u32)) -> Vec<(i32, i32, i32, i32)>>;
 
 pub type Painter = Box<dyn FnMut(&mut [Bgra], u32, u32)>;
 
@@ -119,6 +130,10 @@ struct Surface {
     scale: i32,
     configured: bool,
     frame_pending: bool,
+    glass: Option<GlassFn>,
+    effect: Option<ExtBackgroundEffectSurfaceV1>,
+    /// The glass rectangles last sent.
+    glass_sent: Vec<(i32, i32, i32, i32)>,
 }
 
 /// What the shell learns about open windows (zwlr_foreign_toplevel).
@@ -152,6 +167,7 @@ pub struct AppState {
     kb_focus: Option<wl_surface::WlSurface>,
     pub seat: Option<wl_seat::WlSeat>,
     pub toplevels: crate::toplevels::Toplevels,
+    effects: Option<ExtBackgroundEffectManagerV1>,
     on_toplevels: Option<ToplevelCallback>,
     actions: Actions,
     quit: Rc<Cell<bool>>,
@@ -181,6 +197,7 @@ impl App {
         let shm = Shm::bind(&globals, &qh)?;
         let pool = SlotPool::new(4 * 1024 * 1024, &shm)?;
         let toplevels = crate::toplevels::Toplevels::bind(&globals, &qh);
+        let effects = globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, GlassData).ok();
         let state = AppState {
             registry: RegistryState::new(&globals),
             seat_state: SeatState::new(&globals, &qh),
@@ -196,6 +213,7 @@ impl App {
             kb_focus: None,
             seat: None,
             toplevels,
+            effects,
             on_toplevels: None,
             actions: Actions::default(),
             quit: Rc::new(Cell::new(false)),
@@ -287,6 +305,9 @@ impl AppState {
             scale: 1,
             configured: false,
             frame_pending: false,
+            glass: spec.glass,
+            effect: None,
+            glass_sent: Vec::new(),
         });
     }
 
@@ -386,6 +407,37 @@ impl AppState {
         }
     }
 
+    /// Tell the compositor which parts of surface `i` are glass, for its
+    /// current size (sent with the next commit).
+    fn update_glass(&mut self, i: usize) {
+        let Some(mgr) = self.effects.clone() else { return };
+        let s = &mut self.surfaces[i];
+        let Some(f) = &s.glass else { return };
+        let rects = f(s.size);
+        if rects == s.glass_sent {
+            return;
+        }
+        let surface = s.layer.wl_surface().clone();
+        let effect = s.effect.get_or_insert_with(|| mgr.get_background_effect(&surface, &self.qh, GlassData));
+        if let Ok(region) = Region::new(&self.compositor) {
+            for &(x, y, w, h) in &rects {
+                region.add(x, y, w, h);
+            }
+            effect.set_blur_region(Some(region.wl_region()));
+        }
+        s.glass_sent = rects;
+    }
+
+    /// The glass of the layer surface in `namespace` changed shape.
+    pub fn refresh_glass(&mut self, namespace: &str) {
+        if let Some(i) = self.surfaces.iter().position(|s| s.namespace == namespace) {
+            self.update_glass(i);
+            if let Content::Slint(w) = &self.surfaces[i].content {
+                w.request_redraw();
+            }
+        }
+    }
+
     fn surface_index(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
         self.surfaces.iter().position(|s| s.layer.wl_surface() == surface)
     }
@@ -458,6 +510,8 @@ impl LayerShellHandler for AppState {
             win.set_size(PhysicalSize::new(w * s.scale as u32, h * s.scale as u32));
             win.request_redraw();
         }
+        // After the size is set: the glass may follow the layout.
+        self.update_glass(i);
     }
 }
 
@@ -640,6 +694,17 @@ impl ProvidesRegistryState for AppState {
 }
 
 smithay_client_toolkit::delegate_dispatch2!(AppState);
+
+/// User data for the background-effect objects (they send nothing we need).
+pub struct GlassData;
+
+impl Dispatch2<ExtBackgroundEffectManagerV1, AppState> for GlassData {
+    fn event(&self, _: &mut AppState, _: &ExtBackgroundEffectManagerV1, _: ext_background_effect_manager_v1::Event, _: &Connection, _: &QueueHandle<AppState>) {}
+}
+
+impl Dispatch2<ExtBackgroundEffectSurfaceV1, AppState> for GlassData {
+    fn event(&self, _: &mut AppState, _: &ExtBackgroundEffectSurfaceV1, _: ext_background_effect_surface_v1::Event, _: &Connection, _: &QueueHandle<AppState>) {}
+}
 
 /// Run a command line detached from the shell.
 /// Quotes one argument for the shell command line `spawn` runs.

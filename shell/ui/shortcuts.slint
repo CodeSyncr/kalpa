@@ -1,0 +1,715 @@
+// Shortcuts: your shortcuts as coloured tiles (click one to run it), a
+// gallery of starters, and an editor where a shortcut is built from actions,
+// each passing its result to the next. The logic is in src/shortcuts.rs and
+// src/bin/kalpa-shortcuts.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea } from "common.slint";
+import { Segmented, Switch, Swatch } from "kit.slint";
+
+export struct ScTile {
+    name: string,
+    icon: string,
+    color: color,
+    detail: string,
+    note: string,
+    running: bool,
+    status: string,
+}
+
+export struct ScStep {
+    title: string,
+    icon: string,
+    tint: color,
+    a-label: string,
+    a: string,
+    a-hint: string,
+    a-choices: [string],
+    a-choice: int,
+    b-label: string,
+    b: string,
+    b-hint: string,
+    b-choices: [string],
+    b-choice: int,
+}
+
+export struct ScAction {
+    kind: string,
+    title: string,
+    summary: string,
+    icon: string,
+    tint: color,
+    // A category heading rather than an action.
+    header: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <ScTile> tile;
+    in property <bool> gallery;
+    callback run();
+    callback edit();
+    callback stop();
+    width: 184px;
+    height: 116px;
+    border-radius: 16px;
+    background: ta.pressed ? root.tile.color.darker(15%) : ta.has-hover ? root.tile.color.brighter(8%) : root.tile.color;
+    drop-shadow-blur: ta.has-hover ? 14px : 6px;
+    drop-shadow-offset-y: ta.has-hover ? 4px : 2px;
+    drop-shadow-color: #0000002a;
+    animate drop-shadow-blur, drop-shadow-offset-y { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.tile.running ? root.stop() : root.run(); }
+    }
+    Rectangle {
+        x: 14px;
+        y: 14px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: #FFFFFF2e;
+        Glyph {
+            width: 18px;
+            height: 18px;
+            icon: root.tile.icon;
+            tint: #FFFFFF;
+        }
+    }
+    // Edit (or, in the gallery, Add).
+    Rectangle {
+        x: parent.width - self.width - 10px;
+        y: 10px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: et.has-hover ? #FFFFFF40 : ta.has-hover || root.gallery ? #FFFFFF26 : transparent;
+        Glyph {
+            width: 16px;
+            height: 16px;
+            icon: root.gallery ? Icons.plus : Icons.more;
+            tint: #FFFFFF;
+            opacity: ta.has-hover || et.has-hover || root.gallery ? 1 : 0;
+        }
+        et := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.gallery ? root.run() : root.edit(); }
+        }
+    }
+    VerticalLayout {
+        x: 14px;
+        y: 56px;
+        width: parent.width - 28px;
+        height: parent.height - 56px - 12px;
+        alignment: end;
+        spacing: 1px;
+        Text {
+            text: root.tile.name;
+            font-size: 14.5px;
+            font-weight: 700;
+            color: #FFFFFF;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        Text {
+            text: root.tile.running ? root.tile.status : root.tile.detail;
+            font-size: 11.5px;
+            color: #FFFFFFc0;
+            overflow: elide;
+        }
+    }
+    if root.tile.running: Rectangle {
+        x: parent.width - 34px;
+        y: parent.height - 34px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: #FFFFFF;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            background: root.tile.color;
+        }
+    }
+}
+
+// One step of the shortcut being edited.
+component StepCard inherits Rectangle {
+    in property <ScStep> step;
+    in property <int> index;
+    in property <int> count;
+    in property <bool> current;
+    callback edited(int, string);
+    callback picked(int, int);
+    callback move(int);
+    callback remove();
+    background: #FFFFFF;
+    border-radius: 12px;
+    border-width: root.current ? 2px : 1px;
+    border-color: root.current ? Tokens.accent : Tokens.hairline-strong;
+    min-height: lay.preferred-height;
+    lay := VerticalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        spacing: 9px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 26px;
+                height: 26px;
+                border-radius: 7px;
+                background: root.step.tint;
+                Glyph {
+                    width: 15px;
+                    height: 15px;
+                    icon: root.step.icon;
+                    tint: #FFFFFF;
+                }
+            }
+            Text {
+                text: root.step.title;
+                font-size: 14px;
+                font-weight: 700;
+                color: Tokens.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                icon: Icons.up;
+                enabled: root.index > 0;
+                clicked => { root.move(-1); }
+            }
+            IconButton {
+                icon: Icons.down;
+                enabled: root.index < root.count - 1;
+                clicked => { root.move(1); }
+            }
+            IconButton {
+                icon: Icons.close;
+                clicked => { root.remove(); }
+            }
+        }
+        if root.step.a-label != "": HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 104px;
+                text: root.step.a-label;
+                font-size: 12.5px;
+                color: Tokens.secondary;
+                vertical-alignment: center;
+            }
+            if root.step.a-choices.length > 0: HorizontalLayout {
+                alignment: start;
+                Segmented {
+                    items: root.step.a-choices;
+                    current: root.step.a-choice;
+                    picked(k) => { root.picked(0, k); }
+                }
+            }
+            if root.step.a-choices.length == 0: Field {
+                horizontal-stretch: 1;
+                text: root.step.a;
+                placeholder: root.step.a-hint;
+                edited(t) => { root.edited(0, t); }
+            }
+        }
+        if root.step.b-label != "": HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 104px;
+                text: root.step.b-label;
+                font-size: 12.5px;
+                color: Tokens.secondary;
+                vertical-alignment: center;
+            }
+            if root.step.b-choices.length > 0: HorizontalLayout {
+                alignment: start;
+                Segmented {
+                    items: root.step.b-choices;
+                    current: root.step.b-choice;
+                    picked(k) => { root.picked(1, k); }
+                }
+            }
+            if root.step.b-choices.length == 0: Field {
+                horizontal-stretch: 1;
+                text: root.step.b;
+                placeholder: root.step.b-hint;
+                edited(t) => { root.edited(1, t); }
+            }
+        }
+    }
+}
+
+component ActionRow inherits Rectangle {
+    in property <ScAction> action;
+    callback add();
+    height: root.action.header ? 30px : 46px;
+    border-radius: 8px;
+    background: !root.action.header && ta.has-hover ? Tokens.selection : transparent;
+    if root.action.header: SectionLabel {
+        x: 8px;
+        y: parent.height - self.height - 6px;
+        text: root.action.title;
+    }
+    if !root.action.header: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 26px;
+            height: 26px;
+            border-radius: 7px;
+            background: root.action.tint;
+            Glyph {
+                width: 15px;
+                height: 15px;
+                icon: root.action.icon;
+                tint: #FFFFFF;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.action.title;
+                font-size: 13px;
+                font-weight: 600;
+                color: Tokens.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.action.summary;
+                font-size: 11.5px;
+                color: Tokens.secondary;
+                overflow: elide;
+            }
+        }
+        Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 15px;
+            height: 15px;
+            icon: Icons.plus;
+            tint: Tokens.accent;
+            opacity: ta.has-hover ? 1 : 0;
+        }
+    }
+    ta := TouchArea {
+        enabled: !root.action.header;
+        mouse-cursor: pointer;
+        clicked => { root.add(); }
+    }
+}
+
+export component ShortcutsWindow inherits Window {
+    // 0 your shortcuts, 1 starters, 2 the editor
+    in property <int> page;
+    in property <[ScTile]> tiles;
+    in property <[ScTile]> starters;
+    in property <string> toast;
+    // The editor.
+    in-out property <string> name;
+    in property <[color]> colors;
+    in property <[string]> icons;
+    in property <int> color-index;
+    in property <int> icon-index;
+    in property <bool> in-bar;
+    in property <[ScStep]> steps;
+    in property <[ScAction]> actions;
+    in property <bool> running;
+    in property <int> running-step: -1;
+    in property <color> tint;
+    in property <string> glyph;
+    property <bool> confirm-delete;
+
+    callback view(int);
+    callback search(string);
+    callback run(int);
+    callback stop();
+    callback edit(int);
+    callback add-starter(int);
+    callback new-shortcut();
+    callback back();
+    callback rename(string);
+    callback pick-color(int);
+    callback pick-icon(int);
+    callback set-in-bar(bool);
+    callback delete-current();
+    callback run-current();
+    callback add-action(string);
+    callback filter-actions(string);
+    callback step-edited(int, int, string);
+    callback step-picked(int, int, int);
+    callback step-move(int, int);
+    callback step-remove(int);
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Shortcuts";
+    no-frame: true;
+    preferred-width: 1040px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    HorizontalLayout {
+        // The sidebar.
+        Rectangle {
+            width: 210px;
+            background: Tokens.sidebar;
+            MoveArea {
+                y: 0;
+                height: 52px;
+                start-move => { root.win-move(); }
+                toggle-maximize => { root.win-maximize(); }
+            }
+            // Close, minimise and full screen, at the top left.
+            HorizontalLayout {
+                y: 0;
+                height: 52px;
+                padding-left: 16px;
+                alignment: start;
+                WindowControls {
+                    close => { root.win-close(); }
+                    minimize => { root.win-minimize(); }
+                    fullscreen => { root.win-fullscreen(); }
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Tokens.hairline;
+            }
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 56px;
+                spacing: 2px;
+                SidebarItem {
+                    icon: Icons.grid;
+                    text: "All Shortcuts";
+                    selected: root.page != 1;
+                    clicked => { root.view(0); }
+                }
+                SidebarItem {
+                    icon: Icons.sparkle;
+                    text: "Starter Shortcuts";
+                    selected: root.page == 1;
+                    clicked => { root.view(1); }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: "Shortcuts also show up in Kalpa Bar: press Alt + Space and type a name.";
+                    font-size: 11.5px;
+                    color: Tokens.tertiary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Your shortcuts, or the starters.
+        if root.page != 2: VerticalLayout {
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 52px;
+                MoveArea {
+                    start-move => { root.win-move(); }
+                    toggle-maximize => { root.win-maximize(); }
+                }
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    alignment: end;
+                    if root.page == 0: Field {
+                        y: (parent.height - self.height) / 2;
+                        width: 210px;
+                        icon: Icons.search;
+                        placeholder: "Search shortcuts";
+                        edited(t) => { root.search(t); }
+                    }
+                    KButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.plus;
+                        text: "New Shortcut";
+                        primary: true;
+                        clicked => { root.new-shortcut(); }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 28px;
+                padding-right: 28px;
+                padding-bottom: 12px;
+                spacing: 2px;
+                Text {
+                    text: root.page == 0 ? "All Shortcuts" : "Starter Shortcuts";
+                    font-family: Tokens.font-display;
+                    font-size: 28px;
+                    color: Tokens.text;
+                }
+                Text {
+                    text: root.page == 0
+                        ? (root.tiles.length == 0 ? "No shortcuts yet." : "Click a shortcut to run it; ⋯ to change it.")
+                        : "Add one to your shortcuts, then make it yours.";
+                    font-size: 13px;
+                    color: Tokens.secondary;
+                }
+            }
+            grid := Flickable {
+                vertical-stretch: 1;
+                property <[ScTile]> items: root.page == 0 ? root.tiles : root.starters;
+                property <int> cols: max(1, floor((self.width - 56px + 16px) / 200px));
+                property <length> row-h: root.page == 0 ? 132px : 176px;
+                content-height: ceil(self.items.length / self.cols) * self.row-h + 24px;
+                for t[i] in grid.items: Rectangle {
+                    x: 28px + mod(i, grid.cols) * 200px;
+                    y: 6px + floor(i / grid.cols) * grid.row-h;
+                    width: 184px;
+                    height: grid.row-h - 16px;
+                    Tile {
+                        x: 0;
+                        y: 0;
+                        tile: t;
+                        gallery: root.page == 1;
+                        run => { root.page == 0 ? root.run(i) : root.add-starter(i); }
+                        edit => { root.edit(i); }
+                        stop => { root.stop(); }
+                    }
+                    if root.page == 1: Text {
+                        x: 2px;
+                        y: 124px;
+                        width: parent.width - 4px;
+                        text: t.note;
+                        font-size: 12px;
+                        color: Tokens.secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // The editor: steps on the left, the action library on the right.
+        if root.page == 2: VerticalLayout {
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 52px;
+                MoveArea {
+                    start-move => { root.win-move(); }
+                    toggle-maximize => { root.win-maximize(); }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Tokens.hairline;
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    KButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.back;
+                        text: "Shortcuts";
+                        clicked => {
+                            root.confirm-delete = false;
+                            root.back();
+                        }
+                    }
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 9px;
+                        background: root.tint;
+                        Glyph {
+                            width: 16px;
+                            height: 16px;
+                            icon: root.glyph;
+                            tint: #FFFFFF;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        name-input := TextInput {
+                            text <=> root.name;
+                            font-family: Tokens.font-display;
+                            font-size: 20px;
+                            color: Tokens.text;
+                            single-line: true;
+                            vertical-alignment: center;
+                            selection-background-color: Tokens.accent-soft;
+                            edited => { root.rename(self.text); }
+                        }
+                    }
+                    KButton {
+                        y: (parent.height - self.height) / 2;
+                        text: root.confirm-delete ? "Click again to delete" : "Delete";
+                        icon: Icons.trash;
+                        danger: true;
+                        clicked => {
+                            if (root.confirm-delete) {
+                                root.confirm-delete = false;
+                                root.delete-current();
+                            } else {
+                                root.confirm-delete = true;
+                            }
+                        }
+                    }
+                    KButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: root.running ? Icons.stop : Icons.play;
+                        text: root.running ? "Stop" : "Run";
+                        primary: true;
+                        clicked => { root.running ? root.stop() : root.run-current(); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Flickable {
+                    horizontal-stretch: 1;
+                    content-height: steps-lay.preferred-height;
+                    steps-lay := VerticalLayout {
+                        padding: 24px;
+                        padding-top: 18px;
+                        spacing: 0px;
+                        alignment: start;
+                        // How the shortcut looks and where it shows.
+                        HorizontalLayout {
+                            spacing: 6px;
+                            padding-bottom: 10px;
+                            for c[i] in root.colors: Swatch {
+                                paint: c;
+                                chosen: i == root.color-index;
+                                clicked => { root.pick-color(i); }
+                            }
+                            Rectangle { width: 10px; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: "In Kalpa Bar";
+                                font-size: 12.5px;
+                                color: Tokens.secondary;
+                                vertical-alignment: center;
+                            }
+                            Switch {
+                                y: (parent.height - self.height) / 2;
+                                on: root.in-bar;
+                                toggled(v) => { root.set-in-bar(v); }
+                            }
+                        }
+                        // The icons wrap, so a narrow window never pushes
+                        // the steps under the action library.
+                        icon-grid := Rectangle {
+                            property <int> cols: max(1, floor((self.width + 2px) / 34px));
+                            height: ceil(root.icons.length / self.cols) * 32px + 14px;
+                            for g[i] in root.icons: IconButton {
+                                x: mod(i, icon-grid.cols) * 34px;
+                                y: floor(i / icon-grid.cols) * 32px;
+                                icon: g;
+                                active: i == root.icon-index;
+                                clicked => { root.pick-icon(i); }
+                            }
+                        }
+                        if root.steps.length == 0: Rectangle {
+                            height: 160px;
+                            border-radius: 12px;
+                            border-width: 1.5px;
+                            border-color: Tokens.hairline-strong;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 4px;
+                                Text {
+                                    text: "Add actions from the list on the right";
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    color: Tokens.text;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: "They run from top to bottom, each passing its result on as {Result}.";
+                                    font-size: 12.5px;
+                                    color: Tokens.secondary;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                        for s[i] in root.steps: VerticalLayout {
+                            if i > 0: Rectangle {
+                                height: 14px;
+                                Rectangle {
+                                    width: 2px;
+                                    background: Tokens.hairline-strong;
+                                }
+                            }
+                            StepCard {
+                                step: s;
+                                index: i;
+                                count: root.steps.length;
+                                current: root.running && i == root.running-step;
+                                edited(f, t) => { root.step-edited(i, f, t); }
+                                picked(f, k) => { root.step-picked(i, f, k); }
+                                move(d) => { root.step-move(i, d); }
+                                remove => { root.step-remove(i); }
+                            }
+                        }
+                    }
+                }
+                // The action library.
+                Rectangle {
+                    width: 300px;
+                    background: Tokens.sidebar;
+                    Rectangle {
+                        x: 0;
+                        width: 1px;
+                        background: Tokens.hairline;
+                    }
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Field {
+                            icon: Icons.search;
+                            placeholder: "Search actions";
+                            edited(t) => { root.filter-actions(t); }
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            content-height: lib-lay.preferred-height;
+                            lib-lay := VerticalLayout {
+                                alignment: start;
+                                for a in root.actions: ActionRow {
+                                    action: a;
+                                    add => { root.add-action(a.kind); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.toast != "": Rectangle {
+        x: (parent.width - self.width) / 2 + 105px;
+        y: parent.height - self.height - 22px;
+        width: min(toast-text.preferred-width + 32px, parent.width - 260px);
+        height: toast-text.preferred-height + 18px;
+        border-radius: 10px;
+        background: #1C1B19e6;
+        toast-text := Text {
+            width: parent.width - 32px;
+            text: root.toast;
+            font-size: 13px;
+            color: #FFFFFF;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+}

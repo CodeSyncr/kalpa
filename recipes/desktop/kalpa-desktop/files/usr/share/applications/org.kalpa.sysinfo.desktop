@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=System Information
+GenericName=System Information
+Comment=This computer's processor, memory, screens and software
+Exec=kalpa-sysinfo
+Icon=org.kalpa.sysinfo
+Terminal=false
+Categories=System;
+Keywords=about;hardware;specs;system profiler;
+StartupWMClass=org.kalpa.sysinfo

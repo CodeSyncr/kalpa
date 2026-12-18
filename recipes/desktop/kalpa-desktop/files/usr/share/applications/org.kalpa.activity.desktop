@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Activity
+GenericName=Activity Monitor
+Comment=See what's running and how busy the computer is
+Exec=kalpa-activity
+Icon=org.kalpa.activity
+Terminal=false
+Categories=System;Monitor;
+Keywords=task manager;processes;cpu;memory;monitor;kill;
+StartupWMClass=org.kalpa.activity

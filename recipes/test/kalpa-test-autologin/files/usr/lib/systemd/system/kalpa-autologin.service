@@ -18,6 +18,8 @@ StandardError=journal
 UtmpIdentifier=tty1
 UtmpMode=user
 Environment=XDG_SESSION_TYPE=wayland
+# The boot animation hands the display over (kalpa-splash.service).
+ExecStartPre=+-/usr/bin/systemctl stop kalpa-splash.service
 ExecStart=/usr/bin/kalpa-session
 Restart=always
 RestartSec=3

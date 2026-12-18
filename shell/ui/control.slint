@@ -98,6 +98,8 @@ component Level inherits Rectangle {
 }
 
 export component ControlCentre inherits Window {
+    // The panel's height, for the glass behind it.
+    out property <length> panel-height: panel.height;
     in property <string> network-kind: "wired";
     in property <string> network-title: "Ethernet";
     in property <string> network-detail;
@@ -133,16 +135,17 @@ export component ControlCentre inherits Window {
             return reject;
         }
 
-        Rectangle {
+        panel := Rectangle {
             x: ControlMetrics.margin;
             y: 0;
             width: parent.width - 2 * ControlMetrics.margin;
             // As tall as what it holds: no gap when there is no sound card.
             height: min(parent.height - ControlMetrics.margin, content.preferred-height);
             border-radius: Tokens.radius-panel;
-            background: Tokens.base;
+            // Glass: the compositor blurs what is behind (ext-background-effect).
+            background: Tokens.glass;
             border-width: 1px;
-            border-color: Tokens.hairline-strong;
+            border-color: Tokens.glass-border;
             drop-shadow-blur: 30px;
             drop-shadow-offset-y: 12px;
             drop-shadow-color: #1C1B1933;

@@ -1,0 +1,555 @@
+// Clock: world clock, alarms, stopwatch and timer. The logic is in
+// src/bin/kalpa-clock.rs; alarms ring from the shell even when Clock is closed.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, IconButton, Card, Field, SectionLabel } from "common.slint";
+import { AppBar, Segmented, Switch, Stepper } from "kit.slint";
+
+export struct CityRow {
+    name: string,
+    sub: string,
+    time: string,
+    offset: string,
+}
+
+export struct AlarmRow {
+    index: int,
+    time: string,
+    label: string,
+    days: string,
+    enabled: bool,
+}
+
+export struct LapRow {
+    name: string,
+    split: string,
+    total: string,
+}
+
+component BigButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    callback clicked();
+    width: 84px;
+    height: 84px;
+    border-radius: 42px;
+    background: root.primary ? (ta.pressed ? Tokens.accent-hover : Tokens.accent) : root.danger ? #F3DED5 : (ta.pressed ? Tokens.control-hover : Tokens.control);
+    Text {
+        text: root.text;
+        font-size: 15px;
+        font-weight: 650;
+        color: root.primary ? #FFFFFF : root.danger ? Tokens.warning : Tokens.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ClockWindow inherits Window {
+    in-out property <int> tab;
+    // World
+    in property <string> local-time;
+    in property <string> local-seconds;
+    in property <string> local-date;
+    in property <string> local-place;
+    in property <[CityRow]> cities;
+    in property <[CityRow]> matches;
+    in-out property <string> query;
+    callback search(string);
+    callback add-city(int);
+    callback remove-city(int);
+    // Alarms
+    in property <[AlarmRow]> alarms;
+    in-out property <bool> editing;
+    in property <bool> edit-new;
+    in property <string> edit-hour;
+    in property <string> edit-minute;
+    in-out property <string> edit-label;
+    in property <[bool]> edit-days;
+    callback new-alarm();
+    callback edit-alarm(int);
+    callback toggle-alarm(int, bool);
+    callback hour-step(int);
+    callback minute-step(int);
+    callback day-toggle(int);
+    callback save-alarm();
+    callback delete-alarm();
+    // Stopwatch
+    in property <string> sw-time;
+    in property <bool> sw-running;
+    in property <bool> sw-started;
+    in property <[LapRow]> laps;
+    callback sw-start-stop();
+    callback sw-lap-reset();
+    // Timer
+    in property <string> tm-time;
+    in property <bool> tm-running;
+    in property <bool> tm-active;
+    in property <bool> tm-done;
+    in property <float> tm-progress;
+    in property <string> tm-h;
+    in property <string> tm-m;
+    in property <string> tm-s;
+    callback tm-step(int, int);
+    callback tm-preset(int);
+    callback tm-start-pause();
+    callback tm-cancel();
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Clock";
+    no-frame: true;
+    preferred-width: 720px;
+    preferred-height: 560px;
+    min-width: 520px;
+    min-height: 460px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    VerticalLayout {
+        AppBar {
+            icon: Icons.clock;
+            title: "Clock";
+            win-move => { root.win-move(); }
+            win-maximize => { root.win-maximize(); }
+            win-fullscreen => { root.win-fullscreen(); }
+            win-minimize => { root.win-minimize(); }
+            win-close => { root.win-close(); }
+            Segmented {
+                y: (parent.height - self.height) / 2;
+                items: ["World", "Alarms", "Stopwatch", "Timer"];
+                current <=> root.tab;
+            }
+        }
+
+        // ---------------------------------------------------------- World
+        if root.tab == 0: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 22px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.local-time;
+                    font-family: Tokens.font-display;
+                    font-size: 60px;
+                    color: Tokens.text;
+                }
+                Text {
+                    vertical-alignment: bottom;
+                    text: root.local-seconds;
+                    font-family: Tokens.font-mono;
+                    font-size: 18px;
+                    color: Tokens.tertiary;
+                    height: 62px;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.local-date;
+                        font-size: 14px;
+                        color: Tokens.text;
+                        horizontal-alignment: right;
+                    }
+                    Text {
+                        text: root.local-place;
+                        font-size: 12.5px;
+                        color: Tokens.secondary;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+            Field {
+                icon: Icons.search;
+                placeholder: "Add a city";
+                text <=> root.query;
+                edited(t) => { root.search(t); }
+                accepted => { if (root.matches.length > 0) { root.add-city(0); } }
+            }
+            if root.matches.length > 0: Card {
+                VerticalLayout {
+                    padding: 4px;
+                    for m[i] in root.matches: Rectangle {
+                        height: 36px;
+                        border-radius: 8px;
+                        background: mta.has-hover ? Tokens.selection : transparent;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text { text: m.name; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: m.time; font-size: 13px; color: Tokens.secondary; vertical-alignment: center; }
+                        }
+                        mta := TouchArea { clicked => { root.add-city(i); } }
+                    }
+                }
+            }
+            Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    if root.cities.length == 0 && root.matches.length == 0: Text {
+                        text: "Add cities to see their time at a glance.";
+                        font-size: 13px;
+                        color: Tokens.tertiary;
+                    }
+                    for c[i] in root.cities: Card {
+                        height: 64px;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 10px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text { text: c.name; font-size: 15px; font-weight: 650; color: Tokens.text; }
+                                Text { text: c.sub; font-size: 12px; color: Tokens.secondary; }
+                            }
+                            Text {
+                                text: c.time;
+                                font-family: Tokens.font-display;
+                                font-size: 26px;
+                                color: Tokens.text;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: Icons.close;
+                                clicked => { root.remove-city(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- Alarms
+        if root.tab == 1 && !root.editing: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 22px;
+            spacing: 10px;
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Alarms";
+                    font-family: Tokens.font-display;
+                    font-size: 26px;
+                    color: Tokens.text;
+                }
+                KButton {
+                    icon: Icons.plus;
+                    text: "New alarm";
+                    primary: true;
+                    clicked => { root.new-alarm(); }
+                }
+            }
+            if root.alarms.length == 0: Text {
+                text: "No alarms. Alarms ring even when Clock is closed.";
+                font-size: 13px;
+                color: Tokens.tertiary;
+            }
+            Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    for a in root.alarms: Card {
+                        height: 72px;
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: a.time;
+                                    font-family: Tokens.font-display;
+                                    font-size: 28px;
+                                    color: a.enabled ? Tokens.text : Tokens.tertiary;
+                                }
+                                Text {
+                                    text: (a.label != "" ? a.label + " · " : "") + a.days;
+                                    font-size: 12.5px;
+                                    color: Tokens.secondary;
+                                }
+                            }
+                            Switch {
+                                y: (parent.height - self.height) / 2;
+                                on: a.enabled;
+                                toggled(on) => { root.toggle-alarm(a.index, on); }
+                            }
+                        }
+                        TouchArea {
+                            width: parent.width - 70px;
+                            x: 0;
+                            clicked => { root.edit-alarm(a.index); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.tab == 1 && root.editing: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 22px;
+            spacing: 16px;
+            alignment: start;
+            Text {
+                text: root.edit-new ? "New alarm" : "Edit alarm";
+                font-family: Tokens.font-display;
+                font-size: 26px;
+                color: Tokens.text;
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 4px;
+                    SectionLabel { text: "HOUR"; }
+                    Stepper {
+                        text: root.edit-hour;
+                        up => { root.hour-step(1); }
+                        down => { root.hour-step(-1); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    SectionLabel { text: "MINUTE"; }
+                    Stepper {
+                        text: root.edit-minute;
+                        up => { root.minute-step(1); }
+                        down => { root.minute-step(-1); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                SectionLabel { text: "LABEL"; }
+                Field {
+                    placeholder: "Alarm";
+                    text <=> root.edit-label;
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                SectionLabel { text: "REPEAT"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for d[i] in ["M", "T", "W", "T", "F", "S", "S"]: Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: root.edit-days[i] ? Tokens.accent : Tokens.control;
+                        Text {
+                            text: d;
+                            font-size: 13px;
+                            font-weight: 650;
+                            color: root.edit-days[i] ? #FFFFFF : Tokens.text;
+                        }
+                        TouchArea { clicked => { root.day-toggle(i); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                KButton {
+                    text: "Save";
+                    primary: true;
+                    clicked => { root.save-alarm(); }
+                }
+                KButton {
+                    text: "Cancel";
+                    clicked => { root.editing = false; }
+                }
+                if !root.edit-new: KButton {
+                    text: "Delete";
+                    danger: true;
+                    icon: Icons.trash;
+                    clicked => { root.delete-alarm(); }
+                }
+            }
+        }
+
+        // ------------------------------------------------------- Stopwatch
+        if root.tab == 2: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 22px;
+            spacing: 18px;
+            Text {
+                text: root.sw-time;
+                font-family: Tokens.font-mono;
+                font-size: 64px;
+                color: Tokens.text;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 40px;
+                BigButton {
+                    text: root.sw-running ? "Lap" : "Reset";
+                    clicked => { root.sw-lap-reset(); }
+                }
+                BigButton {
+                    text: root.sw-running ? "Stop" : "Start";
+                    primary: !root.sw-running;
+                    danger: root.sw-running;
+                    clicked => { root.sw-start-stop(); }
+                }
+            }
+            Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for l[i] in root.laps: Rectangle {
+                        height: 38px;
+                        if i > 0: Rectangle { y: 0; height: 1px; background: Tokens.hairline; }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text { text: l.name; font-size: 13.5px; color: Tokens.secondary; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: l.split; font-family: Tokens.font-mono; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
+                            Text { text: l.total; font-family: Tokens.font-mono; font-size: 13.5px; color: Tokens.tertiary; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ----------------------------------------------------------- Timer
+        if root.tab == 3: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 22px;
+            spacing: 18px;
+            alignment: center;
+            if !root.tm-active: VerticalLayout {
+                spacing: 18px;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    for unit[u] in ["HOURS", "MINUTES", "SECONDS"]: VerticalLayout {
+                        spacing: 4px;
+                        SectionLabel { text: unit; horizontal-alignment: center; }
+                        Stepper {
+                            text: u == 0 ? root.tm-h : u == 1 ? root.tm-m : root.tm-s;
+                            up => { root.tm-step(u, 1); }
+                            down => { root.tm-step(u, -1); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    for p in [1, 3, 5, 10, 15, 30]: Rectangle {
+                        width: 58px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: pta.has-hover ? Tokens.control-hover : Tokens.control;
+                        Text { text: p + " min"; font-size: 12.5px; color: Tokens.text; }
+                        pta := TouchArea { clicked => { root.tm-preset(p); } }
+                    }
+                }
+            }
+            if root.tm-active: Rectangle {
+                height: 240px;
+                // A ring that empties as time runs out.
+                Path {
+                    width: 220px;
+                    height: 220px;
+                    viewbox-width: 100;
+                    viewbox-height: 100;
+                    commands: "M 50 4 A 46 46 0 1 1 49.99 4";
+                    stroke: Tokens.control;
+                    stroke-width: 6px;
+                    fill: transparent;
+                }
+                Path {
+                    width: 220px;
+                    height: 220px;
+                    viewbox-width: 100;
+                    viewbox-height: 100;
+                    // 0..1 of the circle, from the top, clockwise.
+                    commands: root.tm-progress <= 0.001 ? "M 50 4" : root.tm-progress >= 0.999 ? "M 50 4 A 46 46 0 1 1 49.99 4"
+                        : "M 50 4 A 46 46 0 " + (root.tm-progress > 0.5 ? "1" : "0") + " 1 "
+                        + (50 + 46 * sin(root.tm-progress * 360deg)) + " " + (50 - 46 * cos(root.tm-progress * 360deg));
+                    stroke: root.tm-done ? Tokens.warning : Tokens.accent;
+                    stroke-width: 6px;
+                    stroke-line-cap: round;
+                    fill: transparent;
+                }
+                Text {
+                    text: root.tm-done ? "Time's up" : root.tm-time;
+                    font-family: root.tm-done ? Tokens.font-display : Tokens.font-mono;
+                    font-size: root.tm-done ? 30px : 40px;
+                    color: root.tm-done ? Tokens.warning : Tokens.text;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 40px;
+                if root.tm-active: BigButton {
+                    text: root.tm-done ? "Done" : "Cancel";
+                    clicked => { root.tm-cancel(); }
+                }
+                if !root.tm-done: BigButton {
+                    text: root.tm-running ? "Pause" : root.tm-active ? "Resume" : "Start";
+                    primary: !root.tm-running;
+                    clicked => { root.tm-start-pause(); }
+                }
+            }
+        }
+    }
+}
+
+// The alarm, ringing: shown by `kalpa-clock --ring ID`.
+export component RingWindow inherits Window {
+    in property <string> time;
+    in property <string> label;
+    callback stop();
+    callback snooze();
+    title: "Alarm";
+    preferred-width: 380px;
+    preferred-height: 300px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+    VerticalLayout {
+        padding: 28px;
+        spacing: 10px;
+        alignment: center;
+        Glyph {
+            x: (parent.width - self.width) / 2;
+            width: 40px;
+            height: 40px;
+            icon: Icons.clock;
+            tint: Tokens.accent;
+        }
+        Text {
+            text: root.time;
+            font-family: Tokens.font-display;
+            font-size: 52px;
+            color: Tokens.text;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.label;
+            font-size: 15px;
+            color: Tokens.secondary;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            padding-top: 10px;
+            KButton { text: "Snooze 9 min"; clicked => { root.snooze(); } }
+            KButton { text: "Stop"; primary: true; clicked => { root.stop(); } }
+        }
+    }
+}

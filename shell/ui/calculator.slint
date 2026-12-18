@@ -1,0 +1,278 @@
+// Calculator: basic and scientific keypads, a running answer as you type,
+// and a tape of past sums. The logic is in src/bin/kalpa-calculator.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { IconButton } from "common.slint";
+import { AppBar, Segmented } from "kit.slint";
+
+export struct CalcKey {
+    label: string,
+    id: string,
+    // 0 digit, 1 operator, 2 function, 3 equals, 4 clear
+    kind: int,
+}
+
+export struct CalcRow {
+    keys: [CalcKey],
+}
+
+export struct TapeLine {
+    sum: string,
+    answer: string,
+}
+
+component Key inherits Rectangle {
+    in property <CalcKey> key;
+    callback pressed(string);
+    border-radius: 12px;
+    min-height: 46px;
+    background: root.key.kind == 3 ? (ta.pressed ? Tokens.accent-hover : Tokens.accent)
+        : root.key.kind == 1 ? (ta.pressed ? #CFE3D7 : Tokens.accent-soft)
+        : root.key.kind == 0 ? (ta.pressed ? Tokens.control-hover : #FFFFFF)
+        : (ta.pressed ? Tokens.control-hover : Tokens.control);
+    border-width: root.key.kind == 0 ? 1px : 0px;
+    border-color: Tokens.hairline-strong;
+    Text {
+        text: root.key.label;
+        font-size: root.key.kind == 2 ? 14px : 19px;
+        font-weight: root.key.kind == 0 ? 500 : 600;
+        color: root.key.kind == 3 ? #FFFFFF : root.key.kind == 1 ? Tokens.accent-hover : root.key.kind == 4 ? Tokens.warning : Tokens.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pressed(root.key.id); }
+    }
+}
+
+export component CalculatorWindow inherits Window {
+    in property <[CalcRow]> basic;
+    in property <[CalcRow]> science;
+    in property <string> sum;
+    in property <string> answer;
+    in property <string> preview;
+    in property <bool> error;
+    in property <string> angle;
+    in-out property <int> mode;
+    in-out property <bool> show-tape;
+    in property <[TapeLine]> tape;
+    callback key(string);
+    callback typed(string);
+    callback recall(int);
+    callback clear-tape();
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Calculator";
+    no-frame: true;
+    // Basic is wide enough for the toolbar: the window buttons, the name,
+    // Basic / Scientific and the tape button.
+    preferred-width: (root.mode == 1 ? 700px : 460px) + (root.show-tape ? 240px : 0px);
+    preferred-height: 600px;
+    min-width: 420px;
+    min-height: 520px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) {
+                return reject;
+            }
+            root.typed(event.text);
+            return accept;
+        }
+
+        VerticalLayout {
+            AppBar {
+                icon: Icons.calculator;
+                title: "Calculator";
+                win-move => { root.win-move(); }
+                win-maximize => { root.win-maximize(); }
+                win-fullscreen => { root.win-fullscreen(); }
+                win-minimize => { root.win-minimize(); }
+                win-close => { root.win-close(); }
+                Segmented {
+                    y: (parent.height - self.height) / 2;
+                    items: ["Basic", "Scientific"];
+                    current <=> root.mode;
+                    picked => { fs.focus(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.list;
+                    active: root.show-tape;
+                    clicked => {
+                        root.show-tape = !root.show-tape;
+                        fs.focus();
+                    }
+                }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: 16px;
+                    spacing: 12px;
+                    // The display.
+                    Rectangle {
+                        min-height: 132px;
+                        border-radius: 14px;
+                        background: #FFFFFF;
+                        border-width: 1px;
+                        border-color: Tokens.hairline-strong;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 4px;
+                            alignment: end;
+                            HorizontalLayout {
+                                if root.mode == 1: Text {
+                                    text: root.angle;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: Tokens.tertiary;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.sum;
+                                    font-family: Tokens.font-mono;
+                                    font-size: 15px;
+                                    color: Tokens.secondary;
+                                    horizontal-alignment: right;
+                                    overflow: elide;
+                                }
+                            }
+                            Text {
+                                text: root.answer;
+                                font-family: Tokens.font-display;
+                                font-size: root.answer.character-count > 14 ? 30px : 44px;
+                                color: root.error ? Tokens.warning : Tokens.text;
+                                horizontal-alignment: right;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.preview;
+                                font-size: 13px;
+                                color: Tokens.tertiary;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+                    // The keys: scientific ones to the left of the basic pad.
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 12px;
+                        if root.mode == 1: VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            for row in root.science: HorizontalLayout {
+                                spacing: 8px;
+                                for k in row.keys: Key {
+                                    horizontal-stretch: 1;
+                                    key: k;
+                                    pressed(id) => {
+                                        root.key(id);
+                                        fs.focus();
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 8px;
+                            for row in root.basic: HorizontalLayout {
+                                spacing: 8px;
+                                for k in row.keys: Key {
+                                    horizontal-stretch: 1;
+                                    key: k;
+                                    pressed(id) => {
+                                        root.key(id);
+                                        fs.focus();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // The tape.
+                if root.show-tape: Rectangle {
+                    width: 240px;
+                    background: Tokens.sidebar;
+                    Rectangle {
+                        x: 0;
+                        width: 1px;
+                        background: Tokens.hairline;
+                    }
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "TAPE";
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                letter-spacing: 0.6px;
+                                color: Tokens.tertiary;
+                                vertical-alignment: center;
+                            }
+                            if root.tape.length > 0: Text {
+                                text: "Clear";
+                                font-size: 12px;
+                                color: Tokens.accent;
+                                TouchArea { clicked => { root.clear-tape(); } }
+                            }
+                        }
+                        if root.tape.length == 0: Text {
+                            text: "Sums you work out show here. Click one to use its answer.";
+                            font-size: 12.5px;
+                            color: Tokens.tertiary;
+                            wrap: word-wrap;
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                for t[i] in root.tape: Rectangle {
+                                    border-radius: 8px;
+                                    background: ta.has-hover ? Tokens.selection : transparent;
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        Text {
+                                            text: t.sum;
+                                            font-family: Tokens.font-mono;
+                                            font-size: 12px;
+                                            color: Tokens.secondary;
+                                            horizontal-alignment: right;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: "= " + t.answer;
+                                            font-size: 16px;
+                                            font-weight: 600;
+                                            color: Tokens.text;
+                                            horizontal-alignment: right;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    ta := TouchArea {
+                                        clicked => {
+                                            root.recall(i);
+                                            fs.focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    init => { fs.focus(); }
+}

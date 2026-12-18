@@ -186,7 +186,7 @@ export component Field inherits Rectangle {
 // One of the three window buttons: a 26px circle with a minus, a rounded
 // square or a cross. Close turns clay on hover, as in the compositor's bar.
 component WindowButton inherits Rectangle {
-    in property <int> kind; // 0 minimise, 1 maximise, 2 close
+    in property <int> kind; // 0 minimise, 1 full screen, 2 close
     callback clicked();
     width: 26px;
     height: 26px;
@@ -199,28 +199,35 @@ component WindowButton inherits Rectangle {
         height: 10px;
         viewbox-width: 10;
         viewbox-height: 10;
+        // Full screen: two wedges in opposite corners, pointing out.
         commands: root.kind == 0 ? "M2 5h6"
-            : root.kind == 1 ? "M3.5 2h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3a1.5 1.5 0 0 1-1.5-1.5v-3a1.5 1.5 0 0 1 1.5-1.5z"
+            : root.kind == 1 ? "M2.2 2.2h3.6L2.2 5.8zM7.8 7.8H4.2L7.8 4.2z"
             : "M2.5 2.5l5 5M7.5 2.5l-5 5";
         stroke: root.kind == 2 && ta.has-hover ? #FFFFFF : #4A4740;
-        stroke-width: root.kind == 1 ? 1.4px : 1.6px;
+        stroke-width: root.kind == 1 ? 0.8px : 1.6px;
         stroke-line-cap: round;
-        fill: transparent;
+        fill: root.kind == 1 ? #4A4740 : transparent;
     }
     ta := TouchArea {
         clicked => { root.clicked(); }
     }
 }
 
-// Minimise, maximise and close, at the end of an app's own toolbar: Kalpa's
-// apps have no separate title bar (ADR-0019).
+// Close, minimise and full screen, at the top left of an app's own toolbar
+// or sidebar, as on a Mac: Kalpa's apps have no separate title bar (ADR-0019).
 export component WindowControls inherits HorizontalLayout {
     callback minimize();
-    callback maximize();
+    callback fullscreen();
     callback close();
     spacing: 6px;
     alignment: center;
-    padding-left: 8px;
+    VerticalLayout {
+        alignment: center;
+        WindowButton {
+            kind: 2;
+            clicked => { root.close(); }
+        }
+    }
     VerticalLayout {
         alignment: center;
         WindowButton {
@@ -232,14 +239,7 @@ export component WindowControls inherits HorizontalLayout {
         alignment: center;
         WindowButton {
             kind: 1;
-            clicked => { root.maximize(); }
-        }
-    }
-    VerticalLayout {
-        alignment: center;
-        WindowButton {
-            kind: 2;
-            clicked => { root.close(); }
+            clicked => { root.fullscreen(); }
         }
     }
 }

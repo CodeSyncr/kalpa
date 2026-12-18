@@ -69,6 +69,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::OnDemand,
         namespace: "kalpa-control",
         input: Some((margin, 0, w as i32 - 2 * margin, h as i32 - margin)),
+        glass: {
+            let ui = ui.as_weak();
+            Some(Box::new(move |(w, _)| {
+                let ph = ui.upgrade().map(|u| u.get_panel_height().ceil() as i32).unwrap_or(0);
+                vec![(margin, 0, w as i32 - 2 * margin, ph)]
+            }))
+        },
     });
     ui.show()?;
 

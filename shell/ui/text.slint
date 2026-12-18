@@ -18,6 +18,7 @@ export component TextWindow inherits Window {
     callback show-folder();
     callback win-move();
     callback win-maximize();
+    callback win-fullscreen();
     callback win-minimize();
     callback win-close();
 
@@ -60,9 +61,15 @@ export component TextWindow inherits Window {
                     background: Tokens.hairline;
                 }
                 HorizontalLayout {
-                    padding-left: 16px;
+                    padding-left: 14px;
                     padding-right: 12px;
                     spacing: 10px;
+                    WindowControls {
+                        close => { root.win-close(); }
+                        minimize => { root.win-minimize(); }
+                        fullscreen => { root.win-fullscreen(); }
+                    }
+                    Rectangle { width: 6px; }
                     Glyph {
                         y: (parent.height - self.height) / 2;
                         width: 18px;
@@ -104,11 +111,6 @@ export component TextWindow inherits Window {
                         text: "Save";
                         primary: root.modified;
                         clicked => { root.save(); }
-                    }
-                    WindowControls {
-                        minimize => { root.win-minimize(); }
-                        maximize => { root.win-maximize(); }
-                        close => { root.win-close(); }
                     }
                 }
             }

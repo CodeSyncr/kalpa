@@ -1,0 +1,328 @@
+// Calendar: a month of days with their events, and the chosen day on the
+// right with its events or the editor. The logic is in src/bin/kalpa-calendar.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { KButton, IconButton, Card, Field, SectionLabel } from "common.slint";
+import { AppBar, Segmented, Switch, Stepper, Swatch } from "kit.slint";
+
+export struct EventChip {
+    title: string,
+    time: string,
+    paint: color,
+    index: int,
+    notes: string,
+}
+
+export struct DayCell {
+    day: string,
+    key: string,
+    in-month: bool,
+    today: bool,
+    selected: bool,
+    events: [EventChip],
+    more: int,
+}
+
+export struct WeekRow {
+    days: [DayCell],
+}
+
+export component CalendarWindow inherits Window {
+    in property <string> month-title;
+    in property <[WeekRow]> weeks;
+    in property <string> day-name;
+    in property <string> day-date;
+    in property <[EventChip]> day-events;
+    in property <[color]> palette;
+    in-out property <bool> editing;
+    in property <bool> edit-new;
+    in-out property <string> edit-title;
+    in-out property <string> edit-notes;
+    in-out property <bool> edit-all-day;
+    in property <string> edit-start;
+    in property <string> edit-end;
+    in property <int> edit-paint;
+    in-out property <int> edit-repeat;
+    callback prev();
+    callback next();
+    callback today();
+    callback pick(string);
+    callback new-event();
+    callback edit-event(int);
+    callback start-step(int);
+    callback end-step(int);
+    callback paint(int);
+    callback save();
+    callback delete();
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Calendar";
+    no-frame: true;
+    preferred-width: 1040px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    VerticalLayout {
+        AppBar {
+            icon: Icons.calendar;
+            title: "Calendar";
+            win-move => { root.win-move(); }
+            win-maximize => { root.win-maximize(); }
+            win-fullscreen => { root.win-fullscreen(); }
+            win-minimize => { root.win-minimize(); }
+            win-close => { root.win-close(); }
+            KButton {
+                y: (parent.height - self.height) / 2;
+                text: "Today";
+                clicked => { root.today(); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.back;
+                clicked => { root.prev(); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.forward;
+                clicked => { root.next(); }
+            }
+            KButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.plus;
+                text: "New event";
+                primary: true;
+                clicked => { root.new-event(); }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            // The month.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 18px;
+                padding-top: 12px;
+                spacing: 8px;
+                Text {
+                    text: root.month-title;
+                    font-family: Tokens.font-display;
+                    font-size: 28px;
+                    color: Tokens.text;
+                }
+                HorizontalLayout {
+                    for d in ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]: Text {
+                        horizontal-stretch: 1;
+                        width: 0px;
+                        text: d;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        color: Tokens.tertiary;
+                        horizontal-alignment: right;
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: #FFFFFF;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Tokens.hairline-strong;
+                    clip: true;
+                    VerticalLayout {
+                        for w[r] in root.weeks: HorizontalLayout {
+                            vertical-stretch: 1;
+                            for c[k] in w.days: Rectangle {
+                                horizontal-stretch: 1;
+                                width: 0px;
+                                background: c.selected ? Tokens.accent-soft.with-alpha(0.5) : cta.has-hover ? Tokens.sidebar : transparent;
+                                if r > 0: Rectangle { y: 0; height: 1px; background: Tokens.hairline; }
+                                if k > 0: Rectangle { x: 0; width: 1px; background: Tokens.hairline; }
+                                cta := TouchArea {
+                                    clicked => { root.pick(c.key); }
+                                    double-clicked => {
+                                        root.pick(c.key);
+                                        root.new-event();
+                                    }
+                                }
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 3px;
+                                    alignment: start;
+                                    HorizontalLayout {
+                                        alignment: end;
+                                        Rectangle {
+                                            width: 26px;
+                                            height: 26px;
+                                            border-radius: 13px;
+                                            background: c.today ? Tokens.accent : transparent;
+                                            Text {
+                                                text: c.day;
+                                                font-size: 13px;
+                                                font-weight: c.today ? 700 : 500;
+                                                color: c.today ? #FFFFFF : c.in-month ? Tokens.text : Tokens.tertiary;
+                                            }
+                                        }
+                                    }
+                                    for e in c.events: Rectangle {
+                                        height: 18px;
+                                        border-radius: 5px;
+                                        background: e.paint.with-alpha(0.16);
+                                        HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: 4px;
+                                            spacing: 4px;
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 3px;
+                                                background: e.paint;
+                                            }
+                                            Text {
+                                                text: e.title;
+                                                font-size: 11px;
+                                                color: Tokens.text;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                    }
+                                    if c.more > 0: Text {
+                                        text: c.more + " more";
+                                        font-size: 10.5px;
+                                        color: Tokens.secondary;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // The day.
+            Rectangle {
+                width: 300px;
+                background: Tokens.sidebar;
+                Rectangle { x: 0; width: 1px; background: Tokens.hairline; }
+                if !root.editing: VerticalLayout {
+                    padding: 18px;
+                    spacing: 10px;
+                    Text {
+                        text: root.day-name;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: Tokens.accent;
+                    }
+                    Text {
+                        text: root.day-date;
+                        font-family: Tokens.font-display;
+                        font-size: 26px;
+                        color: Tokens.text;
+                    }
+                    if root.day-events.length == 0: Text {
+                        text: "Nothing planned. Double-click a day, or New event, to add one.";
+                        font-size: 12.5px;
+                        color: Tokens.tertiary;
+                        wrap: word-wrap;
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            for e in root.day-events: Card {
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 10px;
+                                    Rectangle {
+                                        width: 4px;
+                                        border-radius: 2px;
+                                        background: e.paint;
+                                    }
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        horizontal-stretch: 1;
+                                        Text { text: e.title; font-size: 14px; font-weight: 650; color: Tokens.text; wrap: word-wrap; }
+                                        Text { text: e.time; font-size: 12px; color: Tokens.secondary; }
+                                        if e.notes != "": Text { text: e.notes; font-size: 12px; color: Tokens.secondary; wrap: word-wrap; }
+                                    }
+                                }
+                                TouchArea { clicked => { root.edit-event(e.index); } }
+                            }
+                        }
+                    }
+                }
+                if root.editing: VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+                    alignment: start;
+                    Text {
+                        text: root.edit-new ? "New event" : "Edit event";
+                        font-family: Tokens.font-display;
+                        font-size: 22px;
+                        color: Tokens.text;
+                    }
+                    Text {
+                        text: root.day-name + ", " + root.day-date;
+                        font-size: 12.5px;
+                        color: Tokens.secondary;
+                    }
+                    Field {
+                        placeholder: "Title";
+                        text <=> root.edit-title;
+                    }
+                    HorizontalLayout {
+                        Text { text: "All day"; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch { on <=> root.edit-all-day; }
+                    }
+                    if !root.edit-all-day: HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            SectionLabel { text: "STARTS"; }
+                            Stepper { text: root.edit-start; up => { root.start-step(1); } down => { root.start-step(-1); } }
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            SectionLabel { text: "ENDS"; }
+                            Stepper { text: root.edit-end; up => { root.end-step(1); } down => { root.end-step(-1); } }
+                        }
+                    }
+                    SectionLabel { text: "REPEAT"; }
+                    Segmented {
+                        items: ["Never", "Day", "Week", "Month", "Year"];
+                        current <=> root.edit-repeat;
+                    }
+                    SectionLabel { text: "COLOUR"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for p[i] in root.palette: Swatch {
+                            paint: p;
+                            chosen: i == root.edit-paint;
+                            clicked => { root.paint(i); }
+                        }
+                    }
+                    Field {
+                        placeholder: "Notes";
+                        text <=> root.edit-notes;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        KButton { text: "Save"; primary: true; clicked => { root.save(); } }
+                        KButton { text: "Cancel"; clicked => { root.editing = false; } }
+                        if !root.edit-new: KButton { text: "Delete"; danger: true; clicked => { root.delete(); } }
+                    }
+                }
+            }
+        }
+    }
+}

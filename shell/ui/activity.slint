@@ -1,0 +1,295 @@
+// Activity: what is running and how hard the machine is working. The
+// sampling is in src/procs.rs and src/bin/kalpa-activity.rs.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, Card, Field } from "common.slint";
+import { AppBar, Segmented, StatCard } from "kit.slint";
+
+export struct ProcRow {
+    pid: int,
+    name: string,
+    detail: string,
+    cpu: string,
+    // 0..1 of one core, for the bar behind the number.
+    load: float,
+    mem: string,
+    threads: string,
+    user: string,
+}
+
+export struct Stat {
+    value: string,
+    detail: string,
+    line: string,
+    area: string,
+}
+
+// A column heading; clicking it sorts by that column.
+component Head inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> desc;
+    in property <bool> right;
+    callback clicked();
+    HorizontalLayout {
+        alignment: root.right ? end : start;
+        spacing: 4px;
+        Text {
+            text: root.text;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: root.active ? Tokens.text : Tokens.tertiary;
+            vertical-alignment: center;
+        }
+        if root.active: Text {
+            text: root.desc ? "↓" : "↑";
+            font-size: 11.5px;
+            color: Tokens.text;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ActivityWindow inherits Window {
+    in property <Stat> cpu;
+    in property <Stat> mem;
+    in property <Stat> disk;
+    in property <Stat> net;
+    in property <[ProcRow]> rows;
+    in property <string> summary;
+    in property <string> note;
+    in-out property <int> scope;
+    in-out property <string> query;
+    in-out property <int> selected: -1;
+    in property <string> selected-name;
+    in property <int> sort-col: 1;
+    in property <bool> sort-desc: true;
+    in-out property <bool> confirming;
+    callback scope-changed(int);
+    callback search(string);
+    callback sort(int);
+    callback select(int);
+    callback end-process(bool);
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Activity";
+    no-frame: true;
+    preferred-width: 920px;
+    preferred-height: 640px;
+    min-width: 680px;
+    min-height: 460px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    VerticalLayout {
+        AppBar {
+            icon: Icons.activity;
+            title: "Activity";
+            subtitle: root.summary;
+            win-move => { root.win-move(); }
+            win-maximize => { root.win-maximize(); }
+            win-fullscreen => { root.win-fullscreen(); }
+            win-minimize => { root.win-minimize(); }
+            win-close => { root.win-close(); }
+            Segmented {
+                y: (parent.height - self.height) / 2;
+                items: ["My apps", "Everything"];
+                current <=> root.scope;
+                picked(i) => { root.scope-changed(i); }
+            }
+            Field {
+                y: (parent.height - self.height) / 2;
+                width: 220px;
+                icon: Icons.search;
+                placeholder: "Find a process";
+                text <=> root.query;
+                edited(t) => { root.search(t); }
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                height: 128px;
+                StatCard {
+                    label: "PROCESSOR";
+                    value: root.cpu.value;
+                    detail: root.cpu.detail;
+                    line: root.cpu.line;
+                    area: root.cpu.area;
+                    tint: Tokens.accent;
+                }
+                StatCard {
+                    label: "MEMORY";
+                    value: root.mem.value;
+                    detail: root.mem.detail;
+                    line: root.mem.line;
+                    area: root.mem.area;
+                    tint: #5B8EC4;
+                }
+                StatCard {
+                    label: "DISK";
+                    value: root.disk.value;
+                    detail: root.disk.detail;
+                    line: root.disk.line;
+                    area: root.disk.area;
+                    tint: #B9603D;
+                }
+                StatCard {
+                    label: "NETWORK";
+                    value: root.net.value;
+                    detail: root.net.detail;
+                    line: root.net.line;
+                    area: root.net.area;
+                    tint: #6B4E8C;
+                }
+            }
+
+            Card {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    Rectangle {
+                        height: 34px;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 8px;
+                            Head { horizontal-stretch: 1; text: "NAME"; active: root.sort-col == 0; desc: root.sort-desc; clicked => { root.sort(0); } }
+                            Head { width: 90px; right: true; text: "CPU"; active: root.sort-col == 1; desc: root.sort-desc; clicked => { root.sort(1); } }
+                            Head { width: 90px; right: true; text: "MEMORY"; active: root.sort-col == 2; desc: root.sort-desc; clicked => { root.sort(2); } }
+                            Head { width: 70px; right: true; text: "THREADS"; active: root.sort-col == 3; desc: root.sort-desc; clicked => { root.sort(3); } }
+                            Head { width: 64px; right: true; text: "PID"; active: root.sort-col == 4; desc: root.sort-desc; clicked => { root.sort(4); } }
+                            Head { width: 90px; text: "USER"; active: root.sort-col == 5; desc: root.sort-desc; clicked => { root.sort(5); } }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.hairline; }
+                    }
+                    Flickable {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            for r in root.rows: Rectangle {
+                                height: 36px;
+                                background: r.pid == root.selected ? Tokens.selection : ta.has-hover ? Tokens.control.with-alpha(0.5) : transparent;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        Text { text: r.name; font-size: 13px; font-weight: 600; color: Tokens.text; overflow: elide; }
+                                        if r.detail != "": Text { text: r.detail; font-size: 11px; color: Tokens.tertiary; overflow: elide; }
+                                    }
+                                    Rectangle {
+                                        width: 90px;
+                                        // How busy, as a soft bar behind the number.
+                                        Rectangle {
+                                            x: parent.width - self.width;
+                                            y: (parent.height - self.height) / 2;
+                                            height: 20px;
+                                            width: max(0px, min(1, r.load) * parent.width);
+                                            border-radius: 4px;
+                                            background: Tokens.accent.with-alpha(0.13);
+                                        }
+                                        Text {
+                                            width: parent.width - 6px;
+                                            x: 0;
+                                            text: r.cpu;
+                                            font-family: Tokens.font-mono;
+                                            font-size: 12.5px;
+                                            color: Tokens.text;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Text { width: 90px; text: r.mem; font-family: Tokens.font-mono; font-size: 12.5px; color: Tokens.text; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 70px; text: r.threads; font-family: Tokens.font-mono; font-size: 12.5px; color: Tokens.secondary; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 64px; text: r.pid; font-family: Tokens.font-mono; font-size: 12.5px; color: Tokens.secondary; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { width: 90px; text: r.user; font-size: 12.5px; color: Tokens.secondary; vertical-alignment: center; overflow: elide; }
+                                }
+                                ta := TouchArea {
+                                    clicked => { root.select(r.pid); }
+                                    double-clicked => {
+                                        root.select(r.pid);
+                                        root.confirming = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.note;
+                    font-size: 12.5px;
+                    color: Tokens.secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                KButton {
+                    icon: Icons.close;
+                    text: "End process";
+                    enabled: root.selected > 0;
+                    clicked => { root.confirming = true; }
+                }
+            }
+        }
+    }
+
+    // Asking before ending a process: its unsaved work may be lost.
+    if root.confirming && root.selected > 0: Rectangle {
+        background: #00000033;
+        TouchArea { }
+        Card {
+            width: 420px;
+            height: lay.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000040;
+            lay := VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text {
+                    text: "End “" + root.selected-name + "”?";
+                    font-family: Tokens.font-display;
+                    font-size: 22px;
+                    color: Tokens.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Anything unsaved in it may be lost. End asks it to close; Force end stops it at once.";
+                    font-size: 13px;
+                    color: Tokens.secondary;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 6px;
+                    KButton { text: "Cancel"; clicked => { root.confirming = false; } }
+                    KButton { text: "Force end"; danger: true; clicked => { root.confirming = false; root.end-process(true); } }
+                    KButton { text: "End"; primary: true; clicked => { root.confirming = false; root.end-process(false); } }
+                }
+            }
+        }
+    }
+}

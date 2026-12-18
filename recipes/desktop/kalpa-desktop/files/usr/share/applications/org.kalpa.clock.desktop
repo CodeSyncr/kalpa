@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+GenericName=Clock
+Comment=World clock, alarms, stopwatch and timer
+Exec=kalpa-clock
+Icon=org.kalpa.clock
+Terminal=false
+Categories=Utility;Clock;
+Keywords=alarm;timer;stopwatch;world clock;time zones;
+StartupWMClass=org.kalpa.clock

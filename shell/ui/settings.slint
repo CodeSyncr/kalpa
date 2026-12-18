@@ -40,14 +40,17 @@ export component SettingsWindow inherits Window {
     in property <string> hero-subtitle;
     in property <[SettingGroup]> groups;
     in property <string> message;
+    // System Info uses this window too, under its own name.
+    in property <string> app-title: "Settings";
     callback pick(int);
     callback action(string);
     callback win-move();
     callback win-maximize();
+    callback win-fullscreen();
     callback win-minimize();
     callback win-close();
 
-    title: "Settings";
+    title: root.app-title;
     no-frame: true;
     preferred-width: 900px;
     preferred-height: 620px;
@@ -65,6 +68,18 @@ export component SettingsWindow inherits Window {
                 height: 52px;
                 start-move => { root.win-move(); }
                 toggle-maximize => { root.win-maximize(); }
+            }
+            // Close, minimise and full screen, at the top left.
+            HorizontalLayout {
+                y: 0;
+                height: 52px;
+                padding-left: 16px;
+                alignment: start;
+                WindowControls {
+                    close => { root.win-close(); }
+                    minimize => { root.win-minimize(); }
+                    fullscreen => { root.win-fullscreen(); }
+                }
             }
             Rectangle {
                 x: parent.width - 1px;
@@ -100,11 +115,6 @@ export component SettingsWindow inherits Window {
                 HorizontalLayout {
                     padding-right: 14px;
                     alignment: end;
-                    WindowControls {
-                        minimize => { root.win-minimize(); }
-                        maximize => { root.win-maximize(); }
-                        close => { root.win-close(); }
-                    }
                 }
             }
             ScrollView {

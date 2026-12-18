@@ -23,11 +23,17 @@ pub fn toggle_maximized(w: &slint::Window) {
     w.set_maximized(!w.is_maximized());
 }
 
+/// The window buttons' third one: full screen over the menu bar and dock.
+pub fn toggle_fullscreen(w: &slint::Window) {
+    w.set_fullscreen(!w.is_fullscreen());
+}
+
 pub fn minimize(w: &slint::Window) {
     w.set_minimized(true);
 }
 
-/// Wire a window's `win-move`, `win-maximize` and `win-minimize` callbacks.
+/// Wire a window's `win-move`, `win-maximize` (a toolbar double-click),
+/// `win-fullscreen` and `win-minimize` callbacks.
 /// Closing is each app's own business (Text saves first).
 #[macro_export]
 macro_rules! wire_chrome {
@@ -50,6 +56,12 @@ macro_rules! wire_chrome {
         $ui.on_win_maximize(move || {
             if let Some(u) = h.upgrade() {
                 $crate::chrome::toggle_maximized(u.window());
+            }
+        });
+        let h = $ui.as_weak();
+        $ui.on_win_fullscreen(move || {
+            if let Some(u) = h.upgrade() {
+                $crate::chrome::toggle_fullscreen(u.window());
             }
         });
         let h = $ui.as_weak();
