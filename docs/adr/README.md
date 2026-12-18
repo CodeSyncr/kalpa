@@ -24,3 +24,10 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0017](0017-gate3-in-qemu.md) | Gate 3 in QEMU, hardware later | Accepted |
 | [0018](0018-desktop-preview.md) | A desktop preview before Gate 3 closes | Accepted |
 | [0019](0019-boot-and-window-look.md) | Logo-only boot; apps with their own toolbars | Accepted |
+| [0020](0020-gate4-in-qemu.md) | Gate 4 in QEMU, hardware later | Accepted |
+| [0021](0021-kalpa-browser.md) | Kalpa Browser, our own browser on WPE WebKit | Accepted |
+| [0022](0022-glass-and-screen-capture.md) | Glass through ext-background-effect; screen capture through wlr-screencopy | Accepted |
+| [0023](0023-fullscreen-vrr-nested.md) | Full screen, variable refresh, and the nested backend | Accepted |
+| [0024](0024-boot-animation-and-utility-apps.md) | The boot animation and Kalpa's utility apps | Accepted |
+| [0025](0025-kalpa-browser-on-the-mac.md) | Kalpa Browser on the Mac, and one browser core for both | Accepted |
+| [0026](0026-window-buttons-on-the-left.md) | Window buttons on the left, and the third one is full screen | Accepted |
