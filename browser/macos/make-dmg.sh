@@ -1,0 +1,46 @@
+#!/bin/sh
+# Builds Kalpa Browser for the Mac: Kalpa Browser.app and a .dmg to install
+# it from, in browser/target/mac/. Needs Rust and the Xcode command line
+# tools. The app is signed ad hoc: fine on the Mac that built it; another
+# Mac needs right-click > Open the first time (or a Developer ID).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+crate=$(dirname "$here")
+out="$crate/target/mac"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate/Cargo.toml" | head -1)
+build=$(git -C "$crate" rev-list --count HEAD 2>/dev/null || echo 1)
+
+echo "==> building $version (release)"
+(cd "$crate" && cargo build --release)
+
+app="$out/Kalpa Browser.app"
+rm -rf "$out" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$crate/target/release/kalpa-browser" "$app/Contents/MacOS/"
+sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build/" "$here/Info.plist" > "$app/Contents/Info.plist"
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+echo "==> icon"
+work=$(mktemp -d)
+swift "$here/icon.swift" "$work/icon.png"
+set_dir="$work/AppIcon.iconset"
+mkdir "$set_dir"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$work/icon.png" --out "$set_dir/icon_${s}x${s}.png" >/dev/null
+  d=$((s * 2))
+  sips -z $d $d "$work/icon.png" --out "$set_dir/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$set_dir" -o "$app/Contents/Resources/AppIcon.icns"
+
+echo "==> signing (ad hoc)"
+codesign --force --deep --sign - --timestamp=none "$app"
+codesign --verify --strict "$app"
+
+echo "==> disk image"
+stage="$work/dmg"
+mkdir "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+dmg="$out/Kalpa-Browser-$version.dmg"
+hdiutil create -volname "Kalpa Browser" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+rm -rf "$work"
+echo "$dmg"

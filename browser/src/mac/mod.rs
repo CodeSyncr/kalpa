@@ -1,0 +1,258 @@
+//! Kalpa Browser on the Mac (ADR-0025): the same browser (kalpa_browser::browser)
+//! and toolbar (ChromeBar), with the Mac's own WebKit (WKWebView) for pages.
+//!
+//! The toolbar is a Slint window (winit, software renderer). Each window's
+//! pages are WKWebViews in a container view laid over the window's content
+//! under the toolbar. Everything WebKit and AppKit report goes through one
+//! queue (`post`), so the browser is never re-entered while it is working.
+
+mod debug;
+mod delegate;
+mod engine;
+mod icon;
+mod menu;
+
+use kalpa_browser::browser::{Action, Browser, DownloadEvent, TabId, UiEvent, WebEvent, WinId};
+use kalpa_browser::profile::{self, Profile, SavedWindow};
+use kalpa_browser::ChromeBar;
+use engine::MacEngine;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_web_kit::{WKContentRuleList, WKURLSchemeTask, WKWebView};
+use slint::ComponentHandle;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::time::Duration;
+
+pub(crate) enum Ev {
+    Ui(WinId, UiEvent),
+    Action(Action),
+    Web(TabId, WebEvent),
+    Download(DownloadEvent),
+    /// A page opened a window: its view, made by WebKit's request.
+    Adopt { opener: TabId, id: TabId, view: Retained<WKWebView> },
+    Scheme(Retained<WKWebView>, Retained<ProtocolObject<dyn WKURLSchemeTask>>),
+    RuleList(Retained<WKContentRuleList>),
+    CloseWindow(WinId),
+    /// A link from another app.
+    OpenUrl(String),
+    Tick,
+}
+
+struct App {
+    browser: RefCell<Option<Browser<MacEngine>>>,
+    queue: RefCell<VecDeque<Ev>>,
+    busy: Cell<bool>,
+    /// Work that runs its own event loop (a pop-up menu): after the queue.
+    later: RefCell<Vec<Box<dyn FnOnce()>>>,
+}
+
+thread_local! {
+    static APP: App = App {
+        browser: RefCell::new(None),
+        queue: RefCell::new(VecDeque::new()),
+        busy: Cell::new(false),
+        later: RefCell::new(Vec::new()),
+    };
+}
+
+/// Hands an event to the browser, now or once it has finished what it is
+/// doing.
+pub(crate) fn post(e: Ev) {
+    APP.with(|a| a.queue.borrow_mut().push_back(e));
+    drain();
+}
+
+/// Runs `f` once the queue is empty, outside the browser.
+pub(crate) fn later(f: impl FnOnce() + 'static) {
+    APP.with(|a| a.later.borrow_mut().push(Box::new(f)));
+}
+
+fn drain() {
+    APP.with(|a| {
+        if a.busy.replace(true) {
+            return;
+        }
+        loop {
+            let next = a.queue.borrow_mut().pop_front();
+            let Some(e) = next else { break };
+            if let Some(b) = a.browser.borrow_mut().as_mut() {
+                handle(b, e);
+            }
+        }
+        a.busy.set(false);
+    });
+    let jobs: Vec<_> = APP.with(|a| a.later.borrow_mut().drain(..).collect());
+    for j in jobs {
+        j();
+    }
+}
+
+fn handle(b: &mut Browser<MacEngine>, e: Ev) {
+    match e {
+        Ev::Ui(win, ui) => b.ui_event(win, ui),
+        Ev::Action(a) => {
+            let win = b.engine.key_window().unwrap_or(b.focused);
+            match a {
+                Action::NewWindow | Action::NewPrivateWindow => {
+                    new_window(b, a == Action::NewPrivateWindow, None);
+                }
+                _ => b.action(win, a),
+            }
+        }
+        Ev::Web(tab, w) => b.web_event(tab, w),
+        Ev::Download(d) => b.download_event(d),
+        Ev::Adopt { opener, id, view } => {
+            b.engine.track(id, &view);
+            b.adopt_tab(opener, id, view);
+        }
+        Ev::Scheme(view, task) => {
+            let url = engine::task_url(&task);
+            let html = b.internal_page(&url);
+            b.engine.answer(&view, &task, &url, &html);
+        }
+        Ev::RuleList(list) => b.engine.rules_ready(list),
+        Ev::CloseWindow(win) => b.close_window(win),
+        Ev::OpenUrl(url) => {
+            let win = b.engine.key_window().unwrap_or(b.focused);
+            if b.win(win).is_some() {
+                b.add_tab(win, Some(&url), false);
+            } else if let Some(w) = b.windows.first().map(|w| w.id) {
+                b.add_tab(w, Some(&url), false);
+            } else {
+                let id = new_window(b, false, None);
+                b.ui_event(id, UiEvent::Navigate(url));
+            }
+        }
+        Ev::Tick => {
+            for (tab, w) in b.engine.poll() {
+                b.web_event(tab, w);
+            }
+            for d in b.engine.poll_downloads() {
+                b.download_event(d);
+            }
+            b.engine.attach_pending();
+            debug::poll(b);
+            b.tick();
+        }
+    }
+}
+
+/// A browser window, with a New Tab page or the tabs of a saved one.
+fn new_window(b: &mut Browser<MacEngine>, private: bool, saved: Option<&SavedWindow>) -> WinId {
+    let ui = ChromeBar::new().expect("making the browser window");
+    ui.set_left_inset(78.0);
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+    let id = b.open_window(ui.clone_strong(), private);
+    kalpa_browser::browser::wire(&ui, id, |w, e| post(Ev::Ui(w, e)));
+    let weak = ui.as_weak();
+    ui.on_drag_window(move || {
+        if let Some(ui) = weak.upgrade() {
+            engine::drag_window(&ui);
+        }
+    });
+    ui.on_zoom_window(move || later(move || post_zoom(id)));
+    ui.window().on_close_requested(move || {
+        post(Ev::CloseWindow(id));
+        slint::CloseRequestResponse::KeepWindowShown
+    });
+    match saved {
+        Some(s) => b.restore(id, s),
+        None => {
+            b.add_tab(id, None, false);
+        }
+    }
+    id
+}
+
+fn post_zoom(win: WinId) {
+    APP.with(|a| {
+        if let Ok(b) = a.browser.try_borrow() {
+            if let Some(b) = b.as_ref() {
+                b.engine.zoom_window(win);
+            }
+        }
+    });
+}
+
+thread_local! {
+    /// Links that came before the first window.
+    static EARLY: RefCell<Option<Vec<String>>> = const { RefCell::new(Some(Vec::new())) };
+}
+
+pub(crate) fn open_url(url: String) {
+    let early = EARLY.with(|e| e.borrow_mut().as_mut().map(|v| v.push(url.clone())).is_some());
+    if !early {
+        post(Ev::OpenUrl(url));
+    }
+}
+
+/// Runs an action from the menu bar.
+pub(crate) fn act(a: Action) {
+    post(Ev::Action(a));
+}
+
+pub fn main() {
+    // Pages, alerts and menus are AppKit's; the toolbar is winit's window.
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_window_attributes_hook(|attrs| {
+            use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
+        })
+        .select()
+        .expect("starting the window system");
+
+    let profile = Profile::open(profile::dir());
+    let engine = MacEngine::new(profile.settings.block_trackers);
+    let browser = Browser::new(engine, profile);
+    APP.with(|a| *a.browser.borrow_mut() = Some(browser));
+
+    menu::listen_for_links();
+
+    // Once the event loop runs: the menu bar, then the windows.
+    slint::Timer::single_shot(Duration::from_millis(0), || {
+        menu::install();
+        APP.with(|a| {
+            let mut guard = a.browser.borrow_mut();
+            let b = guard.as_mut().unwrap();
+            a.busy.set(true);
+            let session = b.profile.load_session();
+            let restore = b.profile.settings.startup == "restore" && !session.windows.is_empty();
+            let links = EARLY.with(|e| e.borrow_mut().take()).unwrap_or_default();
+            if restore {
+                for w in &session.windows {
+                    new_window(b, false, Some(w));
+                }
+                if let Some(id) = b.windows.last().map(|w| w.id) {
+                    for l in &links {
+                        b.add_tab(id, Some(l), false);
+                    }
+                }
+            } else if let Some((first, rest)) = links.split_first() {
+                let id = new_window(b, false, None);
+                b.ui_event(id, UiEvent::Navigate(first.clone()));
+                for l in rest {
+                    b.add_tab(id, Some(l), false);
+                }
+            } else {
+                new_window(b, false, None);
+            }
+            a.busy.set(false);
+        });
+        drain();
+    });
+
+    let tick = slint::Timer::default();
+    tick.start(slint::TimerMode::Repeated, Duration::from_millis(60), || post(Ev::Tick));
+
+    slint::run_event_loop_until_quit().expect("running the browser");
+    APP.with(|a| {
+        if let Ok(mut b) = a.browser.try_borrow_mut() {
+            if let Some(b) = b.as_mut() {
+                b.flush();
+            }
+        }
+    });
+}

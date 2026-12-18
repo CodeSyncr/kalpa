@@ -86,7 +86,7 @@ an RK3588 board (optional, Phase 9), and QEMU for x86_64 + aarch64.
 
 **Gate 4**
 - [ ] Runs as the session on the test PC (real DRM) and the RPi 5.
-- [ ] Firefox, a GTK4 app, a Qt6 app and an X11 app (xterm via Xwayland) all work, crisp at 150% scaling.
+- [ ] Kalpa Browser (in place of Firefox, ADR-0021), a GTK4 app, a Qt6 app and an X11 app (xterm via Xwayland) all work, crisp at 150% scaling.
 - [ ] Frame-time histogram during window animations: 0 dropped at 60 Hz on PC (and 120 Hz if the panel supports it), < 1% on RPi 5.
 - [ ] Input-to-photon latency measured (high-speed phone video or an LDAT-style rig) vs budget.
 - [ ] Monitor hotplug and suspend/resume don't crash the session.
@@ -107,7 +107,7 @@ an RK3588 board (optional, Phase 9), and QEMU for x86_64 + aarch64.
 - [ ] Light mode is the first-run default. Side-by-side screenshots (light) vs macOS for: desktop, launcher, control center, notifications, overview, settings. I'll review the polish.
 - [ ] Launcher latency and idle RAM vs CLAUDE.md §7.
 - [ ] Theme switch (light/dark + accent) applies live to shell, GTK and Qt apps without logout.
-- [ ] Hindi input works in the text editor and in Firefox.
+- [ ] Hindi input works in the text editor and in Kalpa Browser.
 
 ---
 
@@ -181,7 +181,7 @@ an RK3588 board (optional, Phase 9), and QEMU for x86_64 + aarch64.
 **Gate 8**
 - [ ] PC ⇄ RPi 5: copy on one, paste on the other in < 1 s. Drop a 1 GB file → throughput logged.
 - [ ] Notification on the PC appears on a Megh OS device (or a Megh simulator) and dismissal syncs back.
-- [ ] Handoff a Firefox tab PC → Pi with one click.
+- [ ] Handoff a Kalpa Browser tab PC → Pi with one click.
 - [ ] Pairing keys survive an OS update; unpairing revokes access immediately.
 
 ---

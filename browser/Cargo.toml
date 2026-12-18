@@ -1,0 +1,39 @@
+[package]
+name = "kalpa-browser"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Kalpa Browser: Kalpa's own web browser, on WPE WebKit (ADR-0021) and, on the Mac, WKWebView (ADR-0025)"
+publish = false
+build = "build.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+
+# Kalpa: WPE WebKit under our own Wayland client.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+# The Mac: the system's WebKit (WKWebView) in a winit window (ADR-0025).
+[target.'cfg(target_os = "macos")'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-web-kit = "0.3"
+objc2-quartz-core = "0.3"
+block2 = "0.6"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
