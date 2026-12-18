@@ -1,0 +1,18 @@
+name        = "qtbase"
+version     = "6.12.1"
+release     = 1
+license     = ["LGPL-3.0-only", "GPL-2.0-only", "GPL-3.0-only"]
+description = "Qt 6 base: Core, Gui, Widgets and the Wayland client"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.qt.io/official_releases/qt/6.12/${version}/submodules/qtbase-everywhere-src-${version}.tar.xz"
+sha256 = "cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53"
+
+[deps]
+build   = ["cmake", "ninja", "pkgconf", "perl", "python", "zlib", "zstd", "pcre2", "harfbuzz", "freetype", "fontconfig", "libpng", "libjpeg-turbo", "openssl", "icu", "glib", "dbus", "libdrm", "mesa", "libxkbcommon", "wayland", "wayland-protocols", "systemd"]
+runtime = ["glibc", "gcc-libs", "zlib", "zstd", "pcre2", "harfbuzz", "freetype", "fontconfig", "libpng", "libjpeg-turbo", "openssl", "icu", "glib", "dbus", "libdrm", "mesa", "libxkbcommon", "wayland", "systemd"]
+
+[build]
+system = "cmake"
+configure_args = ["-DQT_BUILD_EXAMPLES=OFF", "-DQT_BUILD_TESTS=OFF", "-DINSTALL_BINDIR=lib/qt6/bin", "-DINSTALL_PUBLICBINDIR=bin", "-DINSTALL_LIBEXECDIR=lib/qt6/libexec", "-DINSTALL_ARCHDATADIR=lib/qt6", "-DINSTALL_PLUGINSDIR=lib/qt6/plugins", "-DINSTALL_QMLDIR=lib/qt6/qml", "-DINSTALL_MKSPECSDIR=lib/qt6/mkspecs", "-DINSTALL_INCLUDEDIR=include/qt6", "-DINSTALL_DATADIR=share/qt6", "-DINSTALL_DOCDIR=share/doc/qt6", "-DINSTALL_TRANSLATIONSDIR=share/qt6/translations", "-DINSTALL_EXAMPLESDIR=share/doc/qt6/examples", "-DINPUT_opengl=es2", "-DFEATURE_wayland=ON", "-DFEATURE_xcb=OFF", "-DFEATURE_xlib=OFF", "-DFEATURE_eglfs=OFF", "-DFEATURE_linuxfb=OFF", "-DFEATURE_vnc=OFF", "-DFEATURE_vulkan=OFF", "-DFEATURE_libinput=OFF", "-DFEATURE_gtk3=OFF", "-DFEATURE_cups=OFF", "-DFEATURE_sql=OFF", "-DFEATURE_openssl_linked=ON", "-DFEATURE_system_zlib=ON", "-DFEATURE_system_pcre2=ON", "-DFEATURE_system_harfbuzz=ON", "-DFEATURE_system_freetype=ON", "-DFEATURE_system_png=ON", "-DFEATURE_system_jpeg=ON", "-DFEATURE_journald=ON"]

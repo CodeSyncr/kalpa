@@ -1,0 +1,18 @@
+name        = "libx11"
+version     = "1.8.14"
+release     = 1
+license     = ["MIT"]
+description = "X11 client library (Xlib)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libX11-${version}.tar.xz"
+sha256 = "bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "xtrans", "libxcb"]
+runtime = ["glibc", "libxcb"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-specs", "--disable-docs", "--without-xmlto", "--without-fop"]

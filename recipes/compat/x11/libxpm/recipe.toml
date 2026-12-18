@@ -1,0 +1,21 @@
+name        = "libxpm"
+version     = "3.5.20"
+release     = 1
+license     = ["MIT"]
+description = "X11 pixmap library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXpm-${version}.tar.xz"
+sha256 = "c064ead03e4dde78afdeb121fe0b644d25c550444cf903fbdc537f1a78f3ef74"
+
+[deps]
+# Without libXt and libXext here, configure skips sxpm, a demo viewer.
+build   = ["pkgconf", "xorgproto", "libx11"]
+runtime = ["glibc", "libx11"]
+
+[build]
+system = "autotools"
+# The cxpm tool's message catalog needs xgettext, which the build root lacks;
+# the library itself has no messages to translate.
+configure_args = ["--disable-static", "--disable-open-zfile", "--disable-stat-zfile", "ac_cv_search_gettext=no"]

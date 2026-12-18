@@ -1,0 +1,18 @@
+name        = "libtasn1"
+version     = "4.21.0"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "ASN.1 parser (Web Crypto keys)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/libtasn1/libtasn1-${version}.tar.gz"
+sha256 = "1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-doc"]

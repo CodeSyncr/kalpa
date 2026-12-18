@@ -1,0 +1,18 @@
+name        = "libgpg-error"
+version     = "1.62"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Error codes for libgcrypt"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${version}.tar.bz2"
+sha256 = "d83366a8b18ed79fcd8225bf5711bf7091edde40728b6a490b8ad0a7c012efd7"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-doc", "--disable-tests", "--disable-nls"]

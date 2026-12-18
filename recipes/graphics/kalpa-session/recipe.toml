@@ -1,6 +1,6 @@
 name        = "kalpa-session"
 version     = "1"
-release     = 1
+release     = 2
 license     = ["MIT"]
 description = "Kalpa session defaults: PipeWire and WirePlumber per user, Bluetooth, font preferences"
 arch        = ["x86_64", "aarch64"]
@@ -10,7 +10,7 @@ url = "local:files"
 
 [deps]
 build   = []
-runtime = ["pipewire", "wireplumber", "bluez", "fontconfig", "font-inter", "font-noto-sans", "font-noto-devanagari", "font-noto-emoji", "font-jetbrains-mono"]
+runtime = ["pipewire", "wireplumber", "bluez", "fontconfig", "shared-mime-info", "font-inter", "font-noto-sans", "font-noto-devanagari", "font-noto-arabic", "font-noto-hebrew", "font-noto-thai", "font-noto-cjk", "font-noto-emoji", "font-jetbrains-mono"]
 
 [build]
 system = "custom"

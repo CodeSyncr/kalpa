@@ -1,0 +1,16 @@
+name        = "qt6-hello"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT"]
+description = "A small Qt 6 Widgets window (Gate 4's Qt6 app)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:tests/apps/qt6-hello"
+
+[deps]
+build   = ["cmake", "ninja", "pkgconf", "qtbase"]
+runtime = ["glibc", "gcc-libs", "qtbase", "font-noto-sans", "font-noto-devanagari"]
+
+[build]
+system = "cmake"

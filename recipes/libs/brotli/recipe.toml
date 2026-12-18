@@ -1,0 +1,18 @@
+name        = "brotli"
+version     = "1.2.1"
+release     = 1
+license     = ["MIT"]
+description = "Brotli compression (HTTP and WOFF2 fonts)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/google/brotli/archive/refs/tags/v${version}.tar.gz"
+sha256 = "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f"
+
+[deps]
+build   = ["cmake", "ninja"]
+runtime = ["glibc"]
+
+[build]
+system = "cmake"
+configure_args = ["-DBUILD_SHARED_LIBS=ON", "-DBROTLI_DISABLE_TESTS=ON"]

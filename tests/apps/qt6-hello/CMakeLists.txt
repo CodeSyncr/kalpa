@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(qt6-hello LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+qt_standard_project_setup()
+qt_add_executable(qt6-hello main.cpp)
+target_link_libraries(qt6-hello PRIVATE Qt6::Widgets)
+install(TARGETS qt6-hello RUNTIME DESTINATION bin)

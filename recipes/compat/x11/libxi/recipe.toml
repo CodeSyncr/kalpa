@@ -1,0 +1,18 @@
+name        = "libxi"
+version     = "1.8.4"
+release     = 1
+license     = ["MIT"]
+description = "X11 input extension library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXi-${version}.tar.xz"
+sha256 = "ddd6057b89a91903bc2f884d55c8467440906945e482c36547260dff28661afc"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "libx11", "libxext", "libxfixes"]
+runtime = ["glibc", "libx11", "libxext", "libxfixes"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-specs", "--disable-docs", "--without-xmlto", "--without-fop", "--without-asciidoc"]

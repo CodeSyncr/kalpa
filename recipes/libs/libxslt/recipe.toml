@@ -1,0 +1,18 @@
+name        = "libxslt"
+version     = "1.1.45"
+release     = 1
+license     = ["MIT"]
+description = "XSLT processor"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/libxslt/1.1/libxslt-${version}.tar.xz"
+sha256 = "9acfe68419c4d06a45c550321b3212762d92f41465062ca4ea19e632ee5d216e"
+
+[deps]
+build   = ["pkgconf", "libxml2"]
+runtime = ["glibc", "libxml2"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--without-python", "--without-crypto", "--without-debugger"]

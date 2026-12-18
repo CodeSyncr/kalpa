@@ -1,0 +1,18 @@
+name        = "libjpeg-turbo"
+version     = "3.2.1"
+release     = 1
+license     = ["IJG", "BSD-3-Clause", "Zlib"]
+description = "JPEG images"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${version}/libjpeg-turbo-${version}.tar.gz"
+sha256 = "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f"
+
+[deps]
+build   = ["cmake", "ninja"]
+runtime = ["glibc"]
+
+[build]
+system = "cmake"
+configure_args = ["-DENABLE_STATIC=OFF", "-DCMAKE_INSTALL_DEFAULT_LIBDIR=lib"]

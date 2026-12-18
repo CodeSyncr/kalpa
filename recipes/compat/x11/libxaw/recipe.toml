@@ -1,0 +1,18 @@
+name        = "libxaw"
+version     = "1.0.16"
+release     = 1
+license     = ["MIT"]
+description = "X11 Athena widgets (xterm's menus)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXaw-${version}.tar.xz"
+sha256 = "731d572b54c708f81e197a6afa8016918e2e06dfd3025e066ca642a5b8c39c8f"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "libx11", "libxext", "libxt", "libxmu", "libxpm"]
+runtime = ["glibc", "libx11", "libxext", "libxt", "libxmu", "libxpm"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-specs", "--disable-docs", "--without-xmlto", "--without-fop", "--disable-xaw6"]

@@ -1,0 +1,18 @@
+name        = "grim"
+version     = "1.5.0"
+release     = 1
+license     = ["MIT"]
+description = "Screenshot tool for Wayland (wlr-screencopy); Gate 4 checks the compositor's screen capture with it"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/emersion/grim/-/archive/v${version}/grim-v${version}.tar.gz"
+sha256 = "9e72a98f7621b1f5741b405b8dbd447acf7d300ddb12667ec526db1ce6154eaa"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "wayland", "wayland-protocols", "pixman", "libpng"]
+runtime = ["glibc", "wayland", "pixman", "libpng"]
+
+[build]
+system = "meson"
+configure_args = ["-Djpeg=disabled", "-Dman-pages=disabled"]

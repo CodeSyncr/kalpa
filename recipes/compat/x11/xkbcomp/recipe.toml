@@ -1,0 +1,18 @@
+name        = "xkbcomp"
+version     = "1.5.0"
+release     = 1
+license     = ["MIT"]
+description = "X11 keymap compiler (Xwayland loads keymaps with it)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/app/xkbcomp-${version}.tar.xz"
+sha256 = "2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "libx11", "libxkbfile"]
+runtime = ["glibc", "libx11", "libxkbfile", "xkeyboard-config"]
+
+[build]
+system = "autotools"
+configure_args = ["--with-xkb-config-root=/usr/share/X11/xkb"]

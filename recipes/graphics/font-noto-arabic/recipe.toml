@@ -1,0 +1,18 @@
+name        = "font-noto-arabic"
+version     = "2.013"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Sans Arabic: Arabic, Persian, Urdu"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/notofonts/arabic/releases/download/NotoSansArabic-v${version}/NotoSansArabic-v${version}.zip"
+sha256 = "1301aceaea84c501cf2e6dcfb3182e2328c8eae5725817fcb239672bda7154f1"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

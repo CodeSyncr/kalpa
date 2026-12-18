@@ -1,0 +1,18 @@
+name        = "font-noto-hebrew"
+version     = "3.001"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Sans Hebrew"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/notofonts/hebrew/releases/download/NotoSansHebrew-v${version}/NotoSansHebrew-v${version}.zip"
+sha256 = "df0a71814b4e63644cf40fcc4529111b61266b7a2dafbe95068b29a7520cc3cb"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"
