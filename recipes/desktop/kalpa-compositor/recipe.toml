@@ -1,8 +1,8 @@
 name        = "kalpa-compositor"
-version     = "0.1.0"
-release     = 1
+version     = "0.2.0"
+release     = 4
 license     = ["MIT", "Apache-2.0"]
-description = "Kalpa's Wayland compositor, on Smithay (preview, ADR-0018)"
+description = "Kalpa's Wayland compositor, on Smithay"
 arch        = ["x86_64", "aarch64"]
 
 [source]
@@ -10,7 +10,8 @@ url = "repo:compositor"
 
 [deps]
 build   = ["rust", "pkgconf", "systemd", "libinput", "seatd", "libdrm", "mesa", "libxkbcommon"]
-runtime = ["glibc", "gcc-libs", "systemd", "libinput", "seatd", "libdrm", "mesa", "libxkbcommon", "font-inter"]
+# Xwayland for X11 apps, started with the session.
+runtime = ["glibc", "gcc-libs", "systemd", "libinput", "seatd", "libdrm", "mesa", "libxkbcommon", "font-inter", "xwayland"]
 
 [build]
 system = "cargo"

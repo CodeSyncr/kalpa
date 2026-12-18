@@ -1,7 +1,10 @@
-//! Pointer grabs: moving a window (title bar drag, Super+drag, xdg move
-//! request) and resizing one (frame edges, xdg resize request).
+//! Pointer grabs: moving a window (title bar drag, Super+drag, xdg or X11
+//! move request) and resizing one (frame edges, xdg or X11 resize request).
+//! Wayland and X11 windows alike, through `win`.
+//!
+//! Dropping a dragged window at a screen edge snaps it there (see wm.rs).
 
-use crate::state::Kalpa;
+use crate::{state::Kalpa, win, wm::Zone};
 use smithay::{
     desktop::Window,
     input::pointer::{
@@ -12,7 +15,7 @@ use smithay::{
     },
     reexports::{wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, Size},
-    wayland::{compositor, shell::xdg::SurfaceCachedState},
+    wayland::compositor,
 };
 use std::cell::RefCell;
 
@@ -71,6 +74,14 @@ pub struct MoveGrab {
     pub start_data: GrabStartData<Kalpa>,
     pub window: Window,
     pub initial_location: Point<i32, Logical>,
+    /// Where it snaps if dropped now.
+    pub zone: Option<Zone>,
+}
+
+impl MoveGrab {
+    pub fn new(start_data: GrabStartData<Kalpa>, window: Window, initial_location: Point<i32, Logical>) -> Self {
+        MoveGrab { start_data, window, initial_location, zone: None }
+    }
 }
 
 impl PointerGrab<Kalpa> for MoveGrab {
@@ -88,13 +99,14 @@ impl PointerGrab<Kalpa> for MoveGrab {
         let top = data.usable_area().loc.y + crate::deco::titlebar_height(&self.window);
         loc.y = loc.y.max(top);
         // Dragging a maximized or snapped window restores its size.
-        if crate::state::win_data(&self.window, |d| d.restore.is_some()) && (delta.x.abs() > 8.0 || delta.y.abs() > 8.0) {
+        if crate::state::win_data(&self.window, |d| d.zone.is_some()) && (delta.x.abs() > 8.0 || delta.y.abs() > 8.0) {
             data.unmaximize_under_pointer(&self.window, event.location);
             self.initial_location = data.space.element_location(&self.window).unwrap_or(loc);
             self.start_data.location = event.location;
             return;
         }
-        data.space.map_element(self.window.clone(), loc, true);
+        data.place(&self.window, loc, true);
+        self.zone = data.update_snap_preview(&self.window, event.location);
         data.queue_redraw();
     }
 
@@ -102,6 +114,12 @@ impl PointerGrab<Kalpa> for MoveGrab {
         handle.button(data, event);
         if !handle.current_pressed().contains(&BTN_LEFT) {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            if data.snap_preview.take().is_some() {
+                data.queue_redraw();
+            }
+            if let Some(z) = self.zone.take() {
+                data.snap_to(&self.window, z);
+            }
         }
     }
 
@@ -141,7 +159,25 @@ impl ResizeGrab {
         if let Some(t) = window.toplevel() {
             ResizeState::with(t.wl_surface(), |s| *s = ResizeState::Resizing { edges, initial_rect });
         }
+        // Resizing by hand ends a snap; the window keeps its snapped size to start from.
+        crate::state::win_data(&window, |d| {
+            d.zone = None;
+            d.restore = None;
+        });
+        win::set_resizing(&window, true);
         ResizeGrab { start_data, window, edges, initial_rect, last_size: initial_rect.size }
+    }
+
+    /// Where the window's top-left goes for `size`, keeping the far edges put.
+    fn origin_for(&self, size: Size<i32, Logical>) -> Point<i32, Logical> {
+        let mut loc = self.initial_rect.loc;
+        if self.edges.intersects(ResizeEdge::LEFT) {
+            loc.x += self.initial_rect.size.w - size.w;
+        }
+        if self.edges.intersects(ResizeEdge::TOP) {
+            loc.y += self.initial_rect.size.h - size.h;
+        }
+        loc
     }
 }
 
@@ -154,7 +190,6 @@ impl PointerGrab<Kalpa> for ResizeGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
-        let Some(xdg) = self.window.toplevel() else { return };
         let mut delta = event.location - self.start_data.location;
         let mut w = self.initial_rect.size.w;
         let mut h = self.initial_rect.size.h;
@@ -170,31 +205,24 @@ impl PointerGrab<Kalpa> for ResizeGrab {
             }
             h = (self.initial_rect.size.h as f64 + delta.y) as i32;
         }
-        let (min, max) = compositor::with_states(xdg.wl_surface(), |states| {
-            let mut guard = states.cached_state.get::<SurfaceCachedState>();
-            let d = guard.current();
-            (d.min_size, d.max_size)
-        });
+        let (min, max) = win::size_limits(&self.window);
         let max_w = if max.w == 0 { i32::MAX } else { max.w };
         let max_h = if max.h == 0 { i32::MAX } else { max.h };
         self.last_size = Size::from((w.max(min.w.max(160)).min(max_w), h.max(min.h.max(80)).min(max_h)));
-        xdg.with_pending_state(|s| {
-            s.states.set(xdg_toplevel::State::Resizing);
-            s.size = Some(self.last_size);
-        });
-        xdg.send_pending_configure();
+        let origin = self.origin_for(self.last_size);
+        win::configure(&self.window, origin, self.last_size, None);
+        if self.window.is_x11() {
+            // X11 windows take the new geometry at once: place them now.
+            data.place(&self.window, origin, false);
+        }
     }
 
     fn button(&mut self, data: &mut Kalpa, handle: &mut PointerInnerHandle<'_, Kalpa>, event: &ButtonEvent) {
         handle.button(data, event);
         if !handle.current_pressed().contains(&BTN_LEFT) {
             handle.unset_grab(self, data, event.serial, event.time, true);
+            win::set_resizing(&self.window, false);
             let Some(xdg) = self.window.toplevel() else { return };
-            xdg.with_pending_state(|s| {
-                s.states.unset(xdg_toplevel::State::Resizing);
-                s.size = Some(self.last_size);
-            });
-            xdg.send_pending_configure();
             ResizeState::with(xdg.wl_surface(), |s| {
                 *s = ResizeState::WaitingForLastCommit { edges: self.edges, initial_rect: self.initial_rect }
             });
@@ -236,7 +264,7 @@ impl ResizeState {
 /// On commit: a window resized by its top or left edge moves so the opposite
 /// edge stays put.
 pub fn handle_commit(state: &mut Kalpa, surface: &WlSurface) {
-    let Some(window) = state.space.elements().find(|w| w.toplevel().map(|t| t.wl_surface() == surface).unwrap_or(false)).cloned() else {
+    let Some(window) = state.space.elements().find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface)).cloned() else {
         return;
     };
     let Some(mut loc) = state.space.element_location(&window) else { return };

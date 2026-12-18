@@ -14,6 +14,10 @@ Kalpa's Wayland compositor: Rust, on Smithay. Phase 4. A preview is running now 
 | `src/grabs.rs` | Interactive move and resize |
 | `src/handlers.rs` | Wayland protocol handlers |
 | `src/foreign.rs` | wlr-foreign-toplevel, for the dock and menu bar |
+| `src/ghost.rs` | The close and minimise animations: a snapshot of the window that shrinks and fades, or slides to the dock |
+| `src/blur.rs` | Glass: ext-background-effect-v1 and the dual Kawase blur behind it (ADR-0022) |
+| `src/screencopy.rs` | wlr-screencopy, for screenshot and recording tools (ADR-0022) |
+| `src/nested.rs` | `--nested`: the compositor in a window of another session, for development (ADR-0023) |
 | `src/config.rs` | `compositor.toml`: scale, autostart, keyboard, bindings |
 
 The packaged build is `recipes/desktop/kalpa-compositor`.

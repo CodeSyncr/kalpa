@@ -1,23 +1,23 @@
 //! zwlr_foreign_toplevel_manager_v1: tells the shell which windows exist,
 //! their titles and app ids, which one is active, and lets the dock activate,
-//! minimize or close them.
+//! minimize or close them. Wayland and X11 windows alike: entries are keyed
+//! by the window, and each handle carries its entry's id.
 
-use crate::{render, state::Kalpa};
+use crate::{state::Kalpa, win};
 use smithay::{
-    desktop::{Space, Window},
+    desktop::Window,
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
             zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
             zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
         },
-        wayland_server::{
-            protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-        },
+        wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource},
     },
 };
 
 struct Entry {
-    surface: WlSurface,
+    id: u64,
+    window: Window,
     title: String,
     app_id: String,
     activated: bool,
@@ -30,37 +30,42 @@ pub struct ForeignToplevels {
     dh: DisplayHandle,
     managers: Vec<ZwlrForeignToplevelManagerV1>,
     entries: Vec<Entry>,
+    next_id: u64,
 }
 
 impl ForeignToplevels {
     pub fn new(dh: &DisplayHandle) -> Self {
         dh.create_global::<Kalpa, ZwlrForeignToplevelManagerV1, ()>(3, ());
-        ForeignToplevels { dh: dh.clone(), managers: Vec::new(), entries: Vec::new() }
+        ForeignToplevels { dh: dh.clone(), managers: Vec::new(), entries: Vec::new(), next_id: 1 }
     }
 
     fn new_handle(dh: &DisplayHandle, mgr: &ZwlrForeignToplevelManagerV1, e: &Entry) -> Option<ZwlrForeignToplevelHandleV1> {
         let client = dh.get_client(mgr.id()).ok()?;
         let h = client
-            .create_resource::<ZwlrForeignToplevelHandleV1, WlSurface, Kalpa>(dh, mgr.version(), e.surface.clone())
+            .create_resource::<ZwlrForeignToplevelHandleV1, u64, Kalpa>(dh, mgr.version(), e.id)
             .ok()?;
         mgr.toplevel(&h);
         send_all(&h, e);
         Some(h)
     }
 
-    /// Bring every client's view up to date with the windows.
-    pub fn refresh(&mut self, space: &Space<Window>, minimized: &[Window], focused: Option<&Window>) {
+    /// The window a handle stands for.
+    fn window(&self, id: u64) -> Option<Window> {
+        self.entries.iter().find(|e| e.id == id).map(|e| e.window.clone())
+    }
+
+    /// Bring every client's view up to date with `windows` (each with whether
+    /// it counts as minimized).
+    pub fn refresh(&mut self, windows: &[(Window, bool)], focused: Option<&Window>) {
         let mut seen = Vec::new();
-        let windows = space.elements().map(|w| (w, false)).chain(minimized.iter().map(|w| (w, true)));
         for (w, is_min) in windows {
-            let Some(t) = w.toplevel() else { continue };
-            let surface = t.wl_surface().clone();
-            let title = render::window_title(w);
-            let app_id = render::window_app_id(w);
+            let is_min = *is_min;
+            let title = win::title(w);
+            let app_id = win::app_id(w);
             let activated = focused == Some(w);
-            let maximized = crate::state::win_data(w, |d| d.restore.is_some());
-            seen.push(surface.clone());
-            if let Some(e) = self.entries.iter_mut().find(|e| e.surface == surface) {
+            let maximized = crate::state::win_data(w, |d| d.zone == Some(crate::wm::Zone::Maximized));
+            seen.push(w.clone());
+            if let Some(e) = self.entries.iter_mut().find(|e| &e.window == w) {
                 let changed = e.title != title || e.app_id != app_id || e.activated != activated || e.minimized != is_min || e.maximized != maximized;
                 if changed {
                     e.title = title;
@@ -73,7 +78,9 @@ impl ForeignToplevels {
                     }
                 }
             } else {
-                let mut e = Entry { surface, title, app_id, activated, minimized: is_min, maximized, handles: Vec::new() };
+                let id = self.next_id;
+                self.next_id += 1;
+                let mut e = Entry { id, window: w.clone(), title, app_id, activated, minimized: is_min, maximized, handles: Vec::new() };
                 for m in &self.managers {
                     if let Some(h) = Self::new_handle(&self.dh, m, &e) {
                         e.handles.push(h);
@@ -83,7 +90,7 @@ impl ForeignToplevels {
             }
         }
         self.entries.retain(|e| {
-            let keep = seen.contains(&e.surface);
+            let keep = seen.contains(&e.window);
             if !keep {
                 for h in &e.handles {
                     h.closed();
@@ -125,7 +132,8 @@ impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for Kalpa {
         let f = &mut state.foreign;
         for e in &mut f.entries {
             let snapshot = Entry {
-                surface: e.surface.clone(),
+                id: e.id,
+                window: e.window.clone(),
                 title: e.title.clone(),
                 app_id: e.app_id.clone(),
                 activated: e.activated,
@@ -162,42 +170,39 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Kalpa {
     }
 }
 
-impl Dispatch<ZwlrForeignToplevelHandleV1, WlSurface> for Kalpa {
+impl Dispatch<ZwlrForeignToplevelHandleV1, u64> for Kalpa {
     fn request(
         state: &mut Kalpa,
         _client: &Client,
         resource: &ZwlrForeignToplevelHandleV1,
         request: zwlr_foreign_toplevel_handle_v1::Request,
-        surface: &WlSurface,
+        id: &u64,
         _dh: &DisplayHandle,
         _init: &mut DataInit<'_, Kalpa>,
     ) {
         use zwlr_foreign_toplevel_handle_v1::Request;
-        let Some(w) = state.window_for_surface(surface) else { return };
+        if let Request::Destroy = request {
+            for e in &mut state.foreign.entries {
+                e.handles.retain(|h| h != resource);
+            }
+            return;
+        }
+        let Some(w) = state.foreign.window(*id) else { return };
+        let maximized = crate::state::win_data(&w, |d| d.zone == Some(crate::wm::Zone::Maximized));
         match request {
-            Request::Activate { .. } | Request::UnsetMinimized => state.activate(&w),
+            Request::Activate { .. } | Request::UnsetMinimized => {
+                state.show_space_of(&w);
+                state.activate(&w);
+            }
             Request::SetMinimized => state.minimize(&w),
             Request::Close => state.close(&w),
-            Request::SetMaximized => {
-                if crate::state::win_data(&w, |d| d.restore.is_none()) {
-                    state.toggle_maximize(&w);
-                }
-            }
-            Request::UnsetMaximized => {
-                if crate::state::win_data(&w, |d| d.restore.is_some()) {
-                    state.toggle_maximize(&w);
-                }
-            }
-            Request::Destroy => {
-                for e in &mut state.foreign.entries {
-                    e.handles.retain(|h| h != resource);
-                }
-            }
+            Request::SetMaximized if !maximized => state.toggle_maximize(&w),
+            Request::UnsetMaximized if maximized => state.toggle_maximize(&w),
             _ => {}
         }
     }
 
-    fn destroyed(state: &mut Kalpa, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &ZwlrForeignToplevelHandleV1, _data: &WlSurface) {
+    fn destroyed(state: &mut Kalpa, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &ZwlrForeignToplevelHandleV1, _data: &u64) {
         for e in &mut state.foreign.entries {
             e.handles.retain(|h| h != resource);
         }

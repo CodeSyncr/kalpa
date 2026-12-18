@@ -19,6 +19,27 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn new(scale: f64) -> Cursor {
+        let (px, n) = arrow_pixels(scale);
+        let buffer = MemoryRenderBuffer::from_slice(&px, Fourcc::Argb8888, (n as i32, n as i32), 1, Transform::Normal, None);
+        Cursor { scale, buffer }
+    }
+
+    /// The image's offset from the pointer position (the tip is the hotspot).
+    pub fn hotspot(&self) -> Point<f64, Logical> {
+        Point::from((PAD, PAD))
+    }
+}
+
+/// The hotspot in pixels at `scale`.
+pub fn hotspot(scale: f64) -> (u32, u32) {
+    let h = (PAD * scale).round() as u32;
+    (h, h)
+}
+
+/// The arrow at `scale`: premultiplied ARGB32 (B, G, R, A bytes), `n` × `n`.
+/// X11's ARGB32 cursors use the same layout.
+pub fn arrow_pixels(scale: f64) -> (Vec<u8>, usize) {
+    {
         let n = (SIZE * scale).ceil() as usize;
         let mut px = vec![0u8; n * n * 4];
         let pts: Vec<(f64, f64)> = ARROW.iter().map(|(x, y)| ((x + PAD) * scale, (y + PAD) * scale)).collect();
@@ -53,13 +74,7 @@ impl Cursor {
                 px[i + 3] = (a * 255.0).min(255.0) as u8;
             }
         }
-        let buffer = MemoryRenderBuffer::from_slice(&px, Fourcc::Argb8888, (n as i32, n as i32), 1, Transform::Normal, None);
-        Cursor { scale, buffer }
-    }
-
-    /// The image's offset from the pointer position (the tip is the hotspot).
-    pub fn hotspot(&self) -> Point<f64, Logical> {
-        Point::from((PAD, PAD))
+        (px, n)
     }
 }
 

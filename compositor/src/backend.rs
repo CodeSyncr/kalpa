@@ -2,6 +2,11 @@
 //! GLES, libinput, one DRM output per connected connector, and the frame loop
 //! (render on change, at most one frame queued per output, continue while
 //! something animates).
+//!
+//! Each queued frame carries the apps' presentation feedback; its vblank
+//! tells them (and the frame-timing log) when it reached the screen.
+//! Screens come and go (hotplug), and the machine may sleep: a watchdog
+//! notices a resume, or a vblank that never came, and redraws everything.
 
 use crate::{
     config::Config,
@@ -20,39 +25,59 @@ use smithay::{
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, VrrSupport,
         },
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{gles::GlesRenderer, ImportDma, ImportMemWl},
+        renderer::{
+            element::{default_primary_scanout_output_compare, RenderElementStates},
+            gles::GlesRenderer,
+            ImportDma, ImportMemWl,
+        },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
     },
+    desktop::utils::{
+        surface_presentation_feedback_flags_from_states, surface_primary_scanout_output,
+        update_surface_primary_scanout_output, OutputPresentationFeedback,
+    },
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
     reexports::{
-        calloop::{EventLoop, RegistrationToken},
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop, RegistrationToken,
+        },
         drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode, ModeTypeFlags},
         input::Libinput,
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{backend::GlobalId, Display},
     },
+    backend::input::InputEvent,
     utils::{DeviceFd, Transform},
+    wayland::presentation::Refresh,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
-pub type Outputs = DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>;
+/// What rides along with a queued frame: the apps waiting to hear when it showed.
+type FrameData = Option<OutputPresentationFeedback>;
+pub type Outputs = DrmOutputManager<Allocator, Exporter, FrameData, DrmDeviceFd>;
 
 pub struct Surface {
     pub crtc: crtc::Handle,
     pub connector: connector::Handle,
     pub output: Output,
-    pub drm_output: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    pub drm_output: DrmOutput<Allocator, Exporter, FrameData, DrmDeviceFd>,
     pub global: GlobalId,
     pub mode: DrmMode,
-    /// A frame is queued and its vblank hasn't come yet.
+    /// A frame is queued and its vblank hasn't come yet (since when).
     pub pending: bool,
+    pub queued_at: Option<Instant>,
     /// Something changed while a frame was pending: render on the vblank.
     pub again: bool,
 }
@@ -68,10 +93,25 @@ pub struct Gpu {
 }
 
 pub struct Udev {
-    pub session: LibSeatSession,
-    pub libinput: Libinput,
+    /// The logind seat and libinput; None when nested in another session.
+    pub session: Option<LibSeatSession>,
+    pub libinput: Option<Libinput>,
     pub gpu: Option<Gpu>,
+    /// In a window of another session (`--nested`) instead of on the GPU.
+    pub nested: Option<crate::nested::Nested>,
     pub idle_queued: bool,
+    /// CLOCK_BOOTTIME − CLOCK_MONOTONIC: it grows only while the machine sleeps.
+    pub slept: Duration,
+}
+
+impl Udev {
+    /// The renderer, with the shaders and cursor that go with it.
+    pub fn parts(&mut self) -> Option<(&mut GlesRenderer, &Shaders, &Cursor)> {
+        if let Some(g) = self.gpu.as_mut() {
+            return Some((&mut g.renderer, &g.shaders, &g.cursor));
+        }
+        self.nested.as_mut().map(|n| n.parts())
+    }
 }
 
 pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
@@ -85,13 +125,20 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     libinput.udev_assign_seat(&seat).map_err(|_| "libinput: can't assign the seat")?;
     event_loop
         .handle()
-        .insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, state| state.process_input(event))?;
+        .insert_source(LibinputInputBackend::new(libinput.clone()), |mut event, _, state| {
+            if let InputEvent::DeviceAdded { device } = &mut event {
+                crate::input::configure_libinput_device(device);
+            }
+            state.process_input(event)
+        })?;
 
     event_loop.handle().insert_source(notifier, |event, _, state| match event {
         SessionEvent::PauseSession => {
             tracing::info!("session paused");
             if let Some(b) = state.backend.as_mut() {
-                b.libinput.suspend();
+                if let Some(l) = b.libinput.as_mut() {
+                    l.suspend();
+                }
                 if let Some(g) = b.gpu.as_mut() {
                     g.outputs.pause();
                 }
@@ -100,7 +147,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         SessionEvent::ActivateSession => {
             tracing::info!("session active");
             if let Some(b) = state.backend.as_mut() {
-                if let Err(e) = b.libinput.resume() {
+                if let Some(Err(e)) = b.libinput.as_mut().map(|l| l.resume()) {
                     tracing::warn!("libinput resume: {e:?}");
                 }
                 if let Some(g) = b.gpu.as_mut() {
@@ -120,7 +167,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| all_gpus(&seat).ok().and_then(|v| v.into_iter().next()))
         .ok_or("no GPU found")?;
     tracing::info!("GPU: {}", gpu_path.display());
-    state.backend = Some(Udev { session, libinput, gpu: None, idle_queued: false });
+    state.backend = Some(Udev { session: Some(session), libinput: Some(libinput), gpu: None, nested: None, idle_queued: false, slept: slept() });
     state.add_gpu(&gpu_path)?;
 
     let udev = UdevBackend::new(&seat)?;
@@ -130,9 +177,18 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
 
+    // Once a second: did the machine sleep, or did a vblank go missing?
+    event_loop.handle().insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
+        state.watchdog();
+        TimeoutAction::ToDuration(Duration::from_secs(1))
+    })?;
+
     std::env::set_var("WAYLAND_DISPLAY", &state.socket);
     std::env::set_var("XDG_CURRENT_DESKTOP", "Kalpa");
     std::env::set_var("XDG_SESSION_TYPE", "wayland");
+    // X11 apps: Xwayland starts now and is ready in a moment; DISPLAY is set
+    // for everything started from here on.
+    state.start_xwayland();
     for cmd in state.config.autostart.clone() {
         state.spawn(&cmd);
     }
@@ -148,7 +204,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
 impl Kalpa {
     fn add_gpu(&mut self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let backend = self.backend.as_mut().ok_or("no backend")?;
-        let fd = backend.session.open(path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
+        let session = backend.session.as_mut().ok_or("no seat session")?;
+        let fd = session.open(path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let node = DrmNode::from_file(&fd)?;
         // Keep what the screen shows (the kernel's boot logo) until the
@@ -178,8 +235,8 @@ impl Kalpa {
             [Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb8888, Fourcc::Xbgr8888],
             render_formats,
         );
-        let token = self.lh.insert_source(notifier, move |event, _meta, state| match event {
-            DrmEvent::VBlank(crtc) => state.frame_done(crtc),
+        let token = self.lh.insert_source(notifier, move |event, meta, state| match event {
+            DrmEvent::VBlank(crtc) => state.frame_done(crtc, meta),
             DrmEvent::Error(e) => tracing::warn!("drm: {e}"),
         })?;
         let shaders = Shaders::compile(&mut renderer)?;
@@ -224,6 +281,8 @@ impl Kalpa {
             tracing::info!("output {} disconnected", s.output.name());
             self.space.unmap_output(&s.output);
             self.dh.remove_global::<Kalpa>(s.global);
+            self.lock_surfaces.retain(|(o, _)| o != &s.output);
+            self.timing.forget(&s.output.name());
         }
         // Still there, maybe with a new preferred mode (a VM window resized,
         // a monitor's settings changed): switch to it.
@@ -249,6 +308,7 @@ impl Kalpa {
             self.scale = scale;
             tracing::info!("output {}: now {}x{}@{} scale {scale}", s.output.name(), mode.size().0, mode.size().1, mode.vrefresh());
         }
+        let scale_before = self.scale;
         // New.
         for info in connected {
             if gpu.surfaces.iter().any(|s| s.connector == info.handle()) {
@@ -312,7 +372,31 @@ impl Kalpa {
                 }
             };
             tracing::info!("output {name}: {}x{}@{} scale {scale} ({pw}x{ph} mm)", mode.size().0, mode.size().1, mode.vrefresh());
-            gpu.surfaces.push(Surface { crtc, connector: info.handle(), output, drm_output, global, mode, pending: false, again: false });
+            gpu.surfaces.push(Surface {
+                crtc,
+                connector: info.handle(),
+                output,
+                drm_output,
+                global,
+                mode,
+                pending: false,
+                queued_at: None,
+                again: false,
+            });
+        }
+        // Lay the outputs out left to right again (one may have gone from the middle).
+        let mut x = 0;
+        for s in &gpu.surfaces {
+            let w = self.space.output_geometry(&s.output).map(|g| g.size.w).unwrap_or(0);
+            if self.space.output_geometry(&s.output).is_some_and(|g| g.loc.x != x) {
+                s.output.change_current_state(None, None, None, Some((x, 0).into()));
+                self.space.map_output(&s.output, (x, 0));
+            }
+            x += w;
+        }
+        self.rehome_windows();
+        if self.scale != scale_before {
+            self.xwayland_scale_changed();
         }
         // Pointer starts in the middle of the first output.
         let first = self.space.outputs().next().and_then(|o| self.space.output_geometry(o));
@@ -357,6 +441,10 @@ impl Kalpa {
     }
 
     fn render_all(&mut self) {
+        if self.backend.as_ref().is_some_and(|b| b.nested.is_some()) {
+            self.render_nested();
+            return;
+        }
         let crtcs: Vec<crtc::Handle> = self
             .backend
             .as_ref()
@@ -368,19 +456,35 @@ impl Kalpa {
         }
     }
 
-    fn render(&mut self, crtc: crtc::Handle) {
+    pub(crate) fn render(&mut self, crtc: crtc::Handle) {
+        let now = Instant::now();
+        self.ghosts.retain(|g| !g.done(now));
         let Some(mut backend) = self.backend.take() else { return };
-        if !backend.session.is_active() {
+        if backend.session.as_ref().is_some_and(|s| !s.is_active()) {
             self.backend = Some(backend);
             return;
         }
         let mut animating = false;
         let mut output = None;
+        let mut shown = false;
+        let mut damaged = false;
         if let Some(gpu) = backend.gpu.as_mut() {
             if let Some(surface) = gpu.surfaces.iter_mut().find(|s| s.crtc == crtc) {
                 if surface.pending {
                     surface.again = true;
                 } else {
+                    let started = Instant::now();
+                    // Variable refresh while a full-screen window (a game, a
+                    // video) is on top, where the screen can do it without a modeset.
+                    let vrr = crate::state::fullscreen_on(&self.space, &surface.output).is_some();
+                    let conn = surface.connector;
+                    surface.drm_output.with_compositor(|c| {
+                        if c.vrr_enabled() != vrr && matches!(c.vrr_supported(conn), Ok(VrrSupport::Supported)) {
+                            if let Err(e) = c.use_vrr(vrr) {
+                                tracing::warn!("vrr: {e}");
+                            }
+                        }
+                    });
                     let (elements, anim) = render::output_elements(&mut gpu.renderer, &gpu.shaders, &gpu.cursor, self, &surface.output);
                     animating = anim;
                     match surface.drm_output.render_frame(&mut gpu.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT) {
@@ -392,12 +496,20 @@ impl Kalpa {
                                     let _ = element.sync.wait();
                                 }
                             }
+                            self.update_primary_outputs(&surface.output, &res.states);
                             if !res.is_empty {
-                                match surface.drm_output.queue_frame(()) {
-                                    Ok(()) => surface.pending = true,
+                                damaged = true;
+                                let feedback = self.take_presentation_feedback(&surface.output, &res.states);
+                                match surface.drm_output.queue_frame(Some(feedback)) {
+                                    Ok(()) => {
+                                        surface.pending = true;
+                                        surface.queued_at = Some(Instant::now());
+                                        self.timing.queued(&surface.output.name(), started.elapsed(), animating);
+                                    }
                                     Err(e) => tracing::warn!("queue frame: {e}"),
                                 }
                             }
+                            shown = true;
                         }
                         Err(e) => tracing::warn!("render: {e}"),
                     }
@@ -410,15 +522,145 @@ impl Kalpa {
         }
         self.backend = Some(backend);
         if let Some(o) = output {
+            if shown && !matches!(self.lock, crate::lock::Lock::Unlocked) {
+                self.lock_shown_on(&o.name());
+            }
             self.send_frames(&o);
+            if damaged {
+                self.screencopy_frame_shown(&o);
+            }
         }
         if animating {
             self.queue_redraw_later();
         }
     }
 
+    /// Which output each surface is mostly on (frame callbacks come from it).
+    pub(crate) fn update_primary_outputs(&self, output: &Output, states: &RenderElementStates) {
+        let update = |s: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, d: &smithay::wayland::compositor::SurfaceData| {
+            update_surface_primary_scanout_output(s, output, d, states, default_primary_scanout_output_compare);
+        };
+        for w in self.space.elements() {
+            w.with_surfaces(update);
+        }
+        for l in smithay::desktop::layer_map_for_output(output).layers() {
+            l.with_surfaces(update);
+        }
+        for (_, l) in self.lock_surfaces.iter().filter(|(o, _)| o == output) {
+            smithay::wayland::compositor::with_surface_tree_downward(
+                l.wl_surface(),
+                (),
+                |_, _, _| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+                |s, d, _| update(s, d),
+                |_, _, _| true,
+            );
+        }
+    }
+
+    /// The presentation-time callbacks of everything drawn in this frame.
+    pub(crate) fn take_presentation_feedback(&self, output: &Output, states: &RenderElementStates) -> OutputPresentationFeedback {
+        let mut fb = OutputPresentationFeedback::new(output);
+        let flags = |s: &_, _: &_| surface_presentation_feedback_flags_from_states(s, states);
+        for w in self.space.elements() {
+            if self.space.outputs_for_element(w).contains(output) {
+                w.take_presentation_feedback(&mut fb, surface_primary_scanout_output, flags);
+            }
+        }
+        for l in smithay::desktop::layer_map_for_output(output).layers() {
+            l.take_presentation_feedback(&mut fb, surface_primary_scanout_output, flags);
+        }
+        fb
+    }
+
+    /// Windows left off every screen (theirs was unplugged) come back onto the first.
+    fn rehome_windows(&mut self) {
+        let Some(first) = self.output() else { return };
+        let area = self.usable_area_on(&first);
+        let lost: Vec<_> = self
+            .space
+            .elements()
+            .filter(|w| !crate::win::is_override_redirect(w))
+            .filter(|w| self.space.outputs_for_element(w).is_empty())
+            .cloned()
+            .collect();
+        for (i, w) in lost.iter().enumerate() {
+            let tb = crate::deco::titlebar_height(w);
+            let loc = area.loc + smithay::utils::Point::from((40 + 28 * i as i32, tb + 40 + 28 * i as i32));
+            tracing::info!("moving {:?} onto {}", crate::win::title(w), first.name());
+            if crate::state::win_data(w, |d| d.zone).is_some() {
+                let z = crate::state::win_data(w, |d| d.zone).unwrap();
+                self.place(w, loc, false);
+                self.snap_to(w, z);
+            } else {
+                self.place(w, loc, false);
+            }
+        }
+        // Hidden windows (other spaces) keep their place relative to nothing: clamp them too.
+        let bbox = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).reduce(|a, b| a.merge(b));
+        if let Some(b) = bbox {
+            for (_, loc) in &mut self.hidden {
+                if !b.contains(*loc) {
+                    *loc = area.loc + smithay::utils::Point::from((40, 80));
+                }
+            }
+        }
+    }
+
+    /// Once a second. After a suspend, or when a vblank never came (a GPU
+    /// reset, a screen that went away mid-frame), the frame loop would wait
+    /// forever: start it again and redraw everything.
+    fn watchdog(&mut self) {
+        // Tests ask for the window list by creating this file (see wm.rs).
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let ask = Path::new(&dir).join("kalpa-dump-windows");
+            if std::fs::remove_file(&ask).is_ok() {
+                self.dump_windows();
+            }
+        }
+        // The Shortcuts app saved: take its bindings now, no restart.
+        let m = crate::config::Shortcuts::modified();
+        if m != self.shortcuts_mtime {
+            self.shortcuts_mtime = m;
+            self.binds = self.config.binds();
+            tracing::info!("shortcuts: reloaded ({} bindings)", self.binds.len());
+        }
+        let Some(b) = self.backend.as_mut() else { return };
+        let now = slept();
+        let resumed = now.saturating_sub(b.slept) > Duration::from_millis(500);
+        b.slept = now;
+        if b.session.as_ref().is_some_and(|s| !s.is_active()) {
+            return;
+        }
+        let mut stuck = Vec::new();
+        if let Some(g) = b.gpu.as_mut() {
+            for s in &mut g.surfaces {
+                let late = s.pending && s.queued_at.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
+                if resumed || late {
+                    stuck.push(s.output.name());
+                    s.pending = false;
+                    s.queued_at = None;
+                    s.drm_output.with_compositor(|c| {
+                        if let Err(e) = c.reset_state() {
+                            tracing::warn!("resetting {}: {e}", s.output.name());
+                        }
+                    });
+                    s.drm_output.reset_buffers();
+                }
+            }
+        }
+        if resumed {
+            tracing::info!("resumed from sleep: redrawing");
+            self.scan_connectors();
+        } else if !stuck.is_empty() {
+            tracing::warn!("no vblank for a second on {}: redrawing", stuck.join(", "));
+        }
+        if resumed || !stuck.is_empty() {
+            self.queue_redraw();
+        }
+    }
+
     /// While animating with nothing queued (no damage), poll again next frame.
-    fn queue_redraw_later(&mut self) {
+    pub(crate) fn queue_redraw_later(&mut self) {
         let pending = self
             .backend
             .as_ref()
@@ -436,15 +678,48 @@ impl Kalpa {
         }
     }
 
-    fn frame_done(&mut self, crtc: crtc::Handle) {
+    fn frame_done(&mut self, crtc: crtc::Handle, meta: &mut Option<DrmEventMetadata>) {
         let mut again = false;
+        let mut presented = None;
         if let Some(gpu) = self.backend.as_mut().and_then(|b| b.gpu.as_mut()) {
             if let Some(s) = gpu.surfaces.iter_mut().find(|s| s.crtc == crtc) {
-                if let Err(e) = s.drm_output.frame_submitted() {
-                    tracing::warn!("frame submitted: {e}");
-                }
+                let feedback = match s.drm_output.frame_submitted() {
+                    Ok(data) => data.flatten(),
+                    Err(e) => {
+                        tracing::warn!("frame submitted: {e}");
+                        None
+                    }
+                };
                 s.pending = false;
+                s.queued_at = None;
                 again = std::mem::take(&mut s.again);
+                let refresh = s.output.current_mode().map(|m| Duration::from_secs_f64(1000.0 / m.refresh as f64)).unwrap_or_default();
+                presented = Some((s.output.clone(), feedback, refresh));
+            }
+        }
+        if let Some((output, feedback, refresh)) = presented {
+            // The kernel's flip time if it gave a monotonic one, else now.
+            let hw = meta.as_ref().and_then(|m| match m.time {
+                DrmEventTime::Monotonic(t) if !t.is_zero() => Some(t),
+                _ => None,
+            });
+            let seq = meta.as_ref().map(|m| m.sequence as u64).unwrap_or(0);
+            let (at, flags) = match hw {
+                Some(t) => (
+                    t,
+                    wp_presentation_feedback::Kind::Vsync
+                        | wp_presentation_feedback::Kind::HwClock
+                        | wp_presentation_feedback::Kind::HwCompletion,
+                ),
+                None => (Duration::from(self.clock.now()), wp_presentation_feedback::Kind::Vsync),
+            };
+            if let Some(mut fb) = feedback {
+                let r = if refresh.is_zero() { Refresh::Unknown } else { Refresh::Fixed(refresh) };
+                fb.presented::<_, smithay::utils::Monotonic>(at, r, seq, flags);
+            }
+            self.timing.presented(&output.name(), at, refresh);
+            if self.timing.overlay {
+                self.queue_redraw();
             }
         }
         if again {
@@ -452,17 +727,20 @@ impl Kalpa {
         }
     }
 
-    fn send_frames(&mut self, output: &Output) {
+    pub(crate) fn send_frames(&mut self, output: &Output) {
         let time = self.clock.now();
         let throttle = Some(Duration::from_secs(1));
         for w in self.space.elements() {
-            w.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+            w.send_frame(output, time, throttle, surface_primary_scanout_output);
         }
         let map = smithay::desktop::layer_map_for_output(output);
         for l in map.layers() {
-            l.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+            l.send_frame(output, time, throttle, surface_primary_scanout_output);
         }
         drop(map);
+        for (_, l) in self.lock_surfaces.iter().filter(|(o, _)| o == output) {
+            smithay::desktop::utils::send_frames_surface_tree(l.wl_surface(), output, time, throttle, |_, _| Some(output.clone()));
+        }
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor_status {
             smithay::desktop::utils::send_frames_surface_tree(s, output, time, throttle, |_, _| Some(output.clone()));
         }
@@ -471,18 +749,28 @@ impl Kalpa {
     pub fn import_dmabuf(&mut self, dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf) -> bool {
         self.backend
             .as_mut()
-            .and_then(|b| b.gpu.as_mut())
-            .map(|g| g.renderer.import_dmabuf(dmabuf, None).is_ok())
+            .and_then(|b| b.parts())
+            .map(|(r, _, _)| r.import_dmabuf(dmabuf, None).is_ok())
             .unwrap_or(false)
     }
 
     pub fn change_vt(&mut self, vt: i32) {
-        if let Some(b) = self.backend.as_mut() {
-            if let Err(e) = b.session.change_vt(vt) {
+        if let Some(s) = self.backend.as_mut().and_then(|b| b.session.as_mut()) {
+            if let Err(e) = s.change_vt(vt) {
                 tracing::warn!("change vt {vt}: {e}");
             }
         }
     }
+}
+
+/// How long the machine has slept since boot (CLOCK_BOOTTIME − CLOCK_MONOTONIC).
+fn slept() -> Duration {
+    use smithay::reexports::rustix::time::{clock_gettime, ClockId};
+    let ts = |c| {
+        let t = clock_gettime(c);
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
+    ts(ClockId::Boottime).saturating_sub(ts(ClockId::Monotonic))
 }
 
 /// The mode `want` names (fastest refresh first), else the connector's preferred one.

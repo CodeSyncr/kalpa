@@ -5,6 +5,10 @@ use crate::{
     backend::Udev,
     config::{Bind, Config},
     deco,
+    focus::KeyFocus,
+    lock::Lock,
+    timing::FrameTiming,
+    win,
 };
 use smithay::{
     backend::renderer::gles::element::PixelShaderElement,
@@ -17,11 +21,10 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{generic::Generic, Interest, LoopHandle, LoopSignal, Mode, PostAction},
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Display, DisplayHandle, Resource,
+            Display, DisplayHandle,
         },
     },
     utils::{Clock, Logical, Monotonic, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
@@ -35,14 +38,32 @@ use smithay::{
             wlr_data_control::DataControlState,
         },
         shell::{
-            wlr_layer::{KeyboardInteractivity, Layer as WlrLayer, WlrLayerShellState},
+            wlr_layer::{Layer as WlrLayer, WlrLayerShellState},
             xdg::{decoration::XdgDecorationState, XdgShellState},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
+        alpha_modifier::AlphaModifierState,
+        content_type::ContentTypeState,
+        cursor_shape::CursorShapeManagerState,
+        idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
+        input_method::InputMethodManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
+        pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
+        presentation::PresentationState,
+        relative_pointer::RelativePointerManagerState,
+        session_lock::{LockSurface, SessionLockManagerState},
+        single_pixel_buffer::SinglePixelBufferState,
+        text_input::TextInputManagerState,
+        xdg_foreign::XdgForeignState,
+        xdg_system_bell::XdgSystemBellState,
+        xwayland_shell::XWaylandShellState,
     },
+    xwayland::X11Wm,
 };
 use std::{cell::RefCell, os::unix::process::CommandExt, process::Command, sync::Arc, time::Instant};
 
@@ -57,8 +78,31 @@ pub struct WinData {
     pub titlebar: Option<PixelShaderElement>,
     pub titlebar_key: Vec<f32>,
     pub title: Option<deco::TitleTexture>,
-    /// Title-bar button under the pointer: 0 none, 1 minimize, 2 maximize, 3 close.
+    /// Title-bar button under the pointer: 0 none, 1 minimize, 2 full screen, 3 close.
     pub hover: u8,
+    /// The space (virtual desktop) the window lives on.
+    pub space_index: usize,
+    /// Where it is snapped, if it is.
+    pub zone: Option<crate::wm::Zone>,
+    /// Full screen: the rectangle and snap zone to go back to.
+    pub fullscreen: Option<(Rectangle<i32, Logical>, Option<crate::wm::Zone>)>,
+    /// Full screen with the pointer at the top edge: when our title bar
+    /// started coming down over the window.
+    pub peek: Option<Instant>,
+}
+
+/// Whether `w` is full screen. Safe inside `win_data` (reads false there).
+pub fn is_fullscreen(w: &Window) -> bool {
+    w.user_data()
+        .get::<RefCell<WinData>>()
+        .and_then(|c| c.try_borrow().ok().map(|d| d.fullscreen.is_some()))
+        .unwrap_or(false)
+}
+
+/// The window on top of `output`'s stack, if it is full screen: it covers
+/// the menu bar and the dock, and may be scanned out directly.
+pub fn fullscreen_on(space: &smithay::desktop::Space<Window>, output: &Output) -> Option<Window> {
+    space.elements_for_output(output).last().filter(|w| is_fullscreen(w)).cloned()
 }
 
 pub fn win_data<T>(w: &Window, f: impl FnOnce(&mut WinData) -> T) -> T {
@@ -88,6 +132,8 @@ pub struct Kalpa {
     /// The scale in use: configured, or chosen for the screen (see choose_scale).
     pub scale: f64,
     pub binds: Vec<Bind>,
+    /// shortcuts.toml's modification time when `binds` were made.
+    pub shortcuts_mtime: Option<std::time::SystemTime>,
     pub started: Instant,
 
     pub space: Space<Window>,
@@ -118,11 +164,49 @@ pub struct Kalpa {
     pub viewporter_state: ViewporterState,
     pub activation_state: XdgActivationState,
     pub foreign: crate::foreign::ForeignToplevels,
+    pub screencopy: crate::screencopy::Screencopy,
+    pub xwayland_shell_state: XWaylandShellState,
+    /// The X11 window manager, once Xwayland is up.
+    pub xwm: Option<X11Wm>,
+    pub xdisplay: Option<u32>,
+    pub presentation_state: PresentationState,
+    pub idle_notifier: IdleNotifierState<Kalpa>,
+    pub idle_inhibitors: Vec<WlSurface>,
+    pub lock_state: SessionLockManagerState,
+    pub lock: Lock,
+    pub lock_surfaces: Vec<(Output, LockSurface)>,
+    pub shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    pub xdg_foreign_state: XdgForeignState,
+    pub timing: FrameTiming,
+    /// Windows on the spaces not shown, with where they were.
+    pub hidden: Vec<(Window, Point<i32, Logical>)>,
+    pub current_space: usize,
+    /// Where a window being dragged would snap to, drawn as a preview.
+    pub snap_preview: Option<Rectangle<i32, Logical>>,
+    /// Windows closing or minimising, as snapshots (ghost.rs).
+    pub ghosts: Vec<crate::ghost::Ghost>,
+    _globals: Globals,
 
     pub backend: Option<Udev>,
     pub fonts: deco::Fonts,
     /// The logo on black that the boot left on screen, until the shell is up.
     pub boot: Option<crate::boot::BootScreen>,
+}
+
+/// Globals that need no state of their own beyond existing.
+#[allow(dead_code)]
+struct Globals {
+    text_input: TextInputManagerState,
+    input_method: InputMethodManagerState,
+    cursor_shape: CursorShapeManagerState,
+    constraints: PointerConstraintsState,
+    relative: RelativePointerManagerState,
+    gestures: PointerGesturesState,
+    single_pixel: SinglePixelBufferState,
+    content_type: ContentTypeState,
+    alpha: AlphaModifierState,
+    bell: XdgSystemBellState,
+    idle_inhibit: IdleInhibitManagerState,
 }
 
 impl Kalpa {
@@ -162,6 +246,27 @@ impl Kalpa {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let activation_state = XdgActivationState::new::<Self>(&dh);
         let foreign = crate::foreign::ForeignToplevels::new(&dh);
+        let screencopy = crate::screencopy::Screencopy::new(&dh);
+        crate::blur::init(&dh);
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
+        let presentation_state = PresentationState::new::<Self>(&dh, clock.id() as u32);
+        let idle_notifier = IdleNotifierState::<Self>::new(&dh, lh.clone());
+        let lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
+        let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
+        let globals = Globals {
+            text_input: TextInputManagerState::new::<Self>(&dh),
+            input_method: InputMethodManagerState::new::<Self, _>(&dh, |_| true),
+            cursor_shape: CursorShapeManagerState::new::<Self>(&dh),
+            constraints: PointerConstraintsState::new::<Self>(&dh),
+            relative: RelativePointerManagerState::new::<Self>(&dh),
+            gestures: PointerGesturesState::new::<Self>(&dh),
+            single_pixel: SinglePixelBufferState::new::<Self>(&dh),
+            content_type: ContentTypeState::new::<Self>(&dh),
+            alpha: AlphaModifierState::new::<Self>(&dh),
+            bell: XdgSystemBellState::new::<Self>(&dh),
+            idle_inhibit: IdleInhibitManagerState::new::<Self>(&dh),
+        };
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -178,6 +283,7 @@ impl Kalpa {
         }
         let pointer = seat.add_pointer();
 
+        let shortcuts_mtime = crate::config::Shortcuts::modified();
         let binds = config.binds();
         Kalpa {
             dh,
@@ -188,6 +294,7 @@ impl Kalpa {
             scale: if config.scale > 0.0 { config.scale } else { 1.0 },
             config,
             binds,
+            shortcuts_mtime,
             started: Instant::now(),
             space: Space::default(),
             unmapped: Vec::new(),
@@ -213,6 +320,24 @@ impl Kalpa {
             viewporter_state,
             activation_state,
             foreign,
+            screencopy,
+            xwayland_shell_state,
+            xwm: None,
+            xdisplay: None,
+            presentation_state,
+            idle_notifier,
+            idle_inhibitors: Vec::new(),
+            lock_state,
+            lock: Lock::Unlocked,
+            lock_surfaces: Vec::new(),
+            shortcuts_inhibit_state,
+            xdg_foreign_state,
+            timing: FrameTiming::new(),
+            hidden: Vec::new(),
+            current_space: 0,
+            snap_preview: None,
+            ghosts: Vec::new(),
+            _globals: globals,
             backend: None,
             fonts: deco::Fonts::load(),
             boot: crate::boot::BootScreen::new(),
@@ -228,8 +353,11 @@ impl Kalpa {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "Kalpa")
-            .env_remove("DISPLAY")
             .process_group(0);
+        match self.xdisplay {
+            Some(n) => c.env("DISPLAY", format!(":{n}")),
+            None => c.env_remove("DISPLAY"),
+        };
         match c.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
@@ -240,19 +368,51 @@ impl Kalpa {
         }
     }
 
+    /// The first output: the shell's menu bar and dock live there.
     pub fn output(&self) -> Option<Output> {
         self.space.outputs().next().cloned()
     }
 
-    /// The part of the output windows may use: minus the menu bar and dock.
-    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
-        let Some(o) = self.output() else {
-            return Rectangle::from_size((1280, 800).into());
-        };
-        let geo = self.space.output_geometry(&o).unwrap_or_default();
-        let mut zone = layer_map_for_output(&o).non_exclusive_zone();
+    /// The output at `pos`, else the first.
+    pub fn output_at(&self, pos: Point<f64, Logical>) -> Option<Output> {
+        self.space.output_under(pos).next().cloned().or_else(|| self.output())
+    }
+
+    /// The output showing most of `w` (its centre), else the first.
+    pub fn output_of(&self, w: &Window) -> Option<Output> {
+        let loc = self.space.element_location(w)?;
+        let size = w.geometry().size;
+        self.output_at((loc + Point::from((size.w / 2, size.h / 2))).to_f64())
+    }
+
+    /// The part of `o` windows may use: minus the menu bar and dock.
+    pub fn usable_area_on(&self, o: &Output) -> Rectangle<i32, Logical> {
+        let geo = self.space.output_geometry(o).unwrap_or_default();
+        let mut zone = layer_map_for_output(o).non_exclusive_zone();
         zone.loc += geo.loc;
         zone
+    }
+
+    /// The usable area of the output under the pointer.
+    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
+        match self.output_at(self.pointer.current_location()) {
+            Some(o) => self.usable_area_on(&o),
+            None => Rectangle::from_size((1280, 800).into()),
+        }
+    }
+
+    /// The usable area of the output `w` is on.
+    pub fn usable_area_for(&self, w: &Window) -> Rectangle<i32, Logical> {
+        match self.output_of(w) {
+            Some(o) => self.usable_area_on(&o),
+            None => self.usable_area(),
+        }
+    }
+
+    /// Move a window (and tell an X11 one where it is now).
+    pub fn place(&mut self, w: &Window, loc: Point<i32, Logical>, activate: bool) {
+        self.space.map_element(w.clone(), loc, activate);
+        win::moved(w, loc);
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
@@ -260,80 +420,107 @@ impl Kalpa {
             .elements()
             .chain(self.unmapped.iter())
             .chain(self.minimized.iter())
-            .find(|w| w.toplevel().map(|t| t.wl_surface() == surface).unwrap_or(false))
+            .find(|w| win::has(w, surface))
             .cloned()
     }
 
     pub fn focused_window(&self) -> Option<Window> {
         let kb = self.seat.get_keyboard()?;
-        let focus = kb.current_focus()?;
-        self.space.elements().find(|w| w.toplevel().map(|t| *t.wl_surface() == focus).unwrap_or(false)).cloned()
+        match kb.current_focus()? {
+            KeyFocus::X11(x) => self.space.elements().find(|w| w.x11_surface() == Some(&x)).cloned(),
+            KeyFocus::Surface(s) => self.space.elements().find(|w| win::has(w, &s)).cloned(),
+        }
     }
 
     /// Raise, activate and give keyboard focus to `window`.
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {
+        if self.lock.is_locked() || win::is_override_redirect(window) {
+            return;
+        }
         self.space.raise_element(window, true);
-        for w in self.space.elements() {
-            let active = w == window;
-            w.set_activated(active);
-            if let Some(t) = w.toplevel() {
-                t.send_pending_configure();
+        if let (Some(xwm), Some(x)) = (self.xwm.as_mut(), window.x11_surface()) {
+            let _ = xwm.raise_window(x);
+        }
+        let others: Vec<Window> = self.space.elements().filter(|w| !win::is_override_redirect(w)).cloned().collect();
+        for w in &others {
+            win::set_activated(w, w == window);
+        }
+        if let Some(kb) = self.seat.get_keyboard() {
+            let target = match window.x11_surface() {
+                Some(x) => Some(KeyFocus::X11(x.clone())),
+                None => win::surface(window).map(KeyFocus::Surface),
+            };
+            if target.is_some() {
+                kb.set_focus(self, target, serial);
             }
         }
-        if let (Some(kb), Some(t)) = (self.seat.get_keyboard(), window.toplevel()) {
-            kb.set_focus(self, Some(t.wl_surface().clone()), serial);
-        }
-        self.foreign.refresh(&self.space, &self.minimized, Some(window));
+        self.refresh_foreign();
         self.queue_redraw();
     }
 
     /// Focus the topmost window, or nothing.
     pub fn focus_top(&mut self) {
+        if self.lock.is_locked() {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
-        if let Some(w) = self.space.elements().last().cloned() {
+        let top = self.space.elements().filter(|w| !win::is_override_redirect(w)).last().cloned();
+        if let Some(w) = top {
             self.focus_window(&w, serial);
         } else if let Some(kb) = self.seat.get_keyboard() {
             kb.set_focus(self, None, serial);
-            self.foreign.refresh(&self.space, &self.minimized, None);
+            self.refresh_foreign();
         }
     }
 
-    /// A toplevel drew its first buffer: place it and show it.
+    /// A toplevel drew its first buffer (or an X11 window asked to map):
+    /// place it on the output under the pointer and show it.
     pub fn map_new_window(&mut self, window: Window) {
+        win_data(&window, |d| d.space_index = self.current_space);
         let area = self.usable_area();
         let tb = deco::titlebar_height(&window);
         let mut size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 {
+            size = Size::from((640, 480));
+        }
         let max: Size<i32, Logical> = Size::from((area.size.w - 40, area.size.h - tb - 40));
-        if size.w > max.w || size.h > max.h {
+        let shrink = size.w > max.w || size.h > max.h;
+        if shrink {
             size = Size::from((size.w.min(max.w).max(200), size.h.min(max.h).max(120)));
-            if let Some(t) = window.toplevel() {
-                t.with_pending_state(|s| s.size = Some(size));
-                t.send_pending_configure();
-            }
         }
         // Centre in the usable area; cascade from the windows already there.
         let n = self.space.elements().count() as i32;
         let cascade = (n % 6) * 28;
         let x = area.loc.x + (area.size.w - size.w) / 2 + cascade;
         let y = area.loc.y + tb + ((area.size.h - tb - size.h) / 2).max(16) + cascade;
+        // Asked for full screen before it showed: cover its screen, and
+        // remember where it would have gone.
+        let full = self.output().and_then(|o| self.space.output_geometry(&o));
+        if let (Some(geo), true) = (full, win_data(&window, |d| d.fullscreen.is_some())) {
+            win_data(&window, |d| d.fullscreen = Some((Rectangle::new((x, y).into(), size), None)));
+            win::set_fullscreen(&window, true, geo);
+            win_data(&window, |d| d.opened = Some(Instant::now()));
+            self.space.map_element(window.clone(), geo.loc, true);
+            self.focus_window(&window, SERIAL_COUNTER.next_serial());
+            return;
+        }
+        if shrink || window.is_x11() {
+            win::configure(&window, (x, y).into(), size, None);
+        }
         win_data(&window, |d| d.opened = Some(Instant::now()));
         self.space.map_element(window.clone(), (x, y), true);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }
 
     pub fn close(&mut self, window: &Window) {
-        if let Some(t) = window.toplevel() {
-            t.send_close();
-        }
+        win::close(window);
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        self.ghost(window, crate::ghost::GhostKind::Minimize);
         self.space.unmap_elem(window);
         self.minimized.push(window.clone());
-        window.set_activated(false);
-        if let Some(t) = window.toplevel() {
-            t.send_pending_configure();
-        }
+        win::set_activated(window, false);
         self.focus_top();
         self.queue_redraw();
     }
@@ -345,68 +532,38 @@ impl Kalpa {
             let area = self.usable_area();
             let loc = win_data(&w, |d| d.restore.map(|r| r.loc)).unwrap_or(area.loc + Point::from((80, 80)));
             win_data(&w, |d| d.opened = Some(Instant::now()));
-            self.space.map_element(w.clone(), loc, true);
+            self.place(&w, loc, true);
         }
         self.focus_window(window, SERIAL_COUNTER.next_serial());
     }
 
-    fn set_window_rect(&mut self, window: &Window, rect: Rectangle<i32, Logical>, maximized: bool) {
-        if let Some(t) = window.toplevel() {
-            t.with_pending_state(|s| {
-                s.size = Some(rect.size);
-                if maximized {
-                    s.states.set(xdg_toplevel::State::Maximized);
-                } else {
-                    s.states.unset(xdg_toplevel::State::Maximized);
-                }
-            });
-            t.send_pending_configure();
-        }
+    pub fn set_window_rect(&mut self, window: &Window, rect: Rectangle<i32, Logical>, maximized: bool) {
+        win::configure(window, rect.loc, rect.size, Some(maximized));
         self.space.map_element(window.clone(), rect.loc, true);
         self.queue_redraw();
     }
 
-    fn current_rect(&self, window: &Window) -> Rectangle<i32, Logical> {
+    pub fn current_rect(&self, window: &Window) -> Rectangle<i32, Logical> {
         let loc = self.space.element_location(window).unwrap_or_default();
         Rectangle::new(loc, window.geometry().size)
     }
 
     pub fn toggle_maximize(&mut self, window: &Window) {
-        if let Some(r) = win_data(window, |d| d.restore.take()) {
-            self.set_window_rect(window, r, false);
-            return;
+        if win_data(window, |d| d.zone) == Some(crate::wm::Zone::Maximized) {
+            self.unsnap(window);
+        } else {
+            self.snap_to(window, crate::wm::Zone::Maximized);
         }
-        let cur = self.current_rect(window);
-        win_data(window, |d| d.restore = Some(cur));
-        let area = self.usable_area();
-        let tb = deco::titlebar_height(window);
-        let gap = 8;
-        let rect = Rectangle::new(
-            (area.loc.x + gap, area.loc.y + tb + gap).into(),
-            (area.size.w - 2 * gap, area.size.h - tb - 2 * gap).into(),
-        );
-        self.set_window_rect(window, rect, true);
-    }
-
-    pub fn snap(&mut self, window: &Window, right: bool) {
-        let cur = self.current_rect(window);
-        win_data(window, |d| {
-            if d.restore.is_none() {
-                d.restore = Some(cur)
-            }
-        });
-        let area = self.usable_area();
-        let tb = deco::titlebar_height(window);
-        let gap = 8;
-        let w = (area.size.w - 3 * gap) / 2;
-        let x = if right { area.loc.x + 2 * gap + w } else { area.loc.x + gap };
-        let rect = Rectangle::new((x, area.loc.y + tb + gap).into(), (w, area.size.h - tb - 2 * gap).into());
-        self.set_window_rect(window, rect, false);
     }
 
     /// Dragging a maximized window: restore its size under the pointer.
     pub fn unmaximize_under_pointer(&mut self, window: &Window, pointer: Point<f64, Logical>) {
-        let Some(r) = win_data(window, |d| d.restore.take()) else { return };
+        let Some(r) = win_data(window, |d| {
+            d.zone = None;
+            d.restore.take()
+        }) else {
+            return;
+        };
         let cur = self.current_rect(window);
         let frac = ((pointer.x - cur.loc.x as f64) / cur.size.w.max(1) as f64).clamp(0.0, 1.0);
         let x = (pointer.x - frac * r.size.w as f64) as i32;
@@ -417,7 +574,13 @@ impl Kalpa {
     /// What is under a point: a layer surface, a window's client area, or its
     /// title bar / frame edge.
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let output = self.output()?;
+        let output = self.output_at(pos)?;
+        if self.lock.is_locked() {
+            // Only the lock screen takes input.
+            let ogeo = self.space.output_geometry(&output)?;
+            let ls = self.lock_surface(&output)?;
+            return Some((ls.wl_surface().clone(), ogeo.loc.to_f64()));
+        }
         let ogeo = self.space.output_geometry(&output)?;
         let map = layer_map_for_output(&output);
         let layer_hit = |layer: WlrLayer| {
@@ -427,10 +590,15 @@ impl Kalpa {
                     .map(|(s, p)| (s, (p + lgeo.loc + ogeo.loc).to_f64()))
             })
         };
-        if let Some(hit) = layer_hit(WlrLayer::Overlay).or_else(|| layer_hit(WlrLayer::Top)) {
+        let covered = fullscreen_on(&self.space, &output).is_some();
+        if let Some(hit) = layer_hit(WlrLayer::Overlay).or_else(|| if covered { None } else { layer_hit(WlrLayer::Top) }) {
             return Some(hit);
         }
         for w in self.space.elements().rev() {
+            // A full-screen window's title bar, brought down over it.
+            if deco::peeking(w) && deco::frame_hit(self, w, pos).is_some() {
+                return None;
+            }
             let loc = self.space.element_location(w)?;
             let render_loc = loc - w.geometry().loc;
             if let Some((s, p)) = w.surface_under(pos - render_loc.to_f64(), WindowSurfaceType::ALL) {
@@ -446,7 +614,10 @@ impl Kalpa {
 
     /// The topmost window whose title bar or frame edge is at `pos`.
     pub fn decoration_under(&self, pos: Point<f64, Logical>) -> Option<(Window, deco::Hit)> {
-        let output = self.output()?;
+        if self.lock.is_locked() {
+            return None;
+        }
+        let output = self.output_at(pos)?;
         let ogeo = self.space.output_geometry(&output)?;
         let map = layer_map_for_output(&output);
         // A layer surface above the windows takes the click, where its input region says so.
@@ -456,11 +627,17 @@ impl Kalpa {
                 map.layer_geometry(l).is_some_and(|g| l.surface_under(p - g.loc.to_f64(), WindowSurfaceType::ALL).is_some())
             })
         };
-        if takes(WlrLayer::Overlay) || takes(WlrLayer::Top) {
+        let covered = fullscreen_on(&self.space, &output).is_some();
+        if takes(WlrLayer::Overlay) || (!covered && takes(WlrLayer::Top)) {
             return None;
         }
         drop(map);
         for w in self.space.elements().rev() {
+            if deco::peeking(w) {
+                if let Some(hit) = deco::frame_hit(self, w, pos) {
+                    return Some((w.clone(), hit));
+                }
+            }
             let loc = self.space.element_location(w)?;
             let render_loc = loc - w.geometry().loc;
             if w.surface_under(pos - render_loc.to_f64(), WindowSurfaceType::ALL).is_some() {
@@ -471,23 +648,5 @@ impl Kalpa {
             }
         }
         None
-    }
-
-    /// A layer surface that wants the keyboard exclusively (the launcher).
-    pub fn exclusive_layer(&self) -> Option<WlSurface> {
-        let output = self.output()?;
-        let map = layer_map_for_output(&output);
-        for layer in [WlrLayer::Overlay, WlrLayer::Top] {
-            for l in map.layers_on(layer).rev() {
-                if l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive {
-                    return Some(l.wl_surface().clone());
-                }
-            }
-        }
-        None
-    }
-
-    pub fn is_alive(surface: &WlSurface) -> bool {
-        surface.is_alive()
     }
 }

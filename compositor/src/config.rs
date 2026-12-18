@@ -42,7 +42,8 @@ pub struct BindConfig {
     /// "Super+Shift+Return": modifiers, then one key name (xkb keysym name).
     pub keys: String,
     /// spawn | launcher | terminal | close | minimize | maximize |
-    /// snap-left | snap-right | cycle | quit
+    /// snap-left | snap-right | snap-up | snap-down | space-N | move-to-space-N |
+    /// space-prev | space-next | frame-timing | cycle | quit
     pub action: String,
     #[serde(default)]
     pub command: Option<String>,
@@ -76,8 +77,21 @@ pub enum Action {
     Close,
     Minimize,
     Maximize,
+    /// Full screen on or off, like the title bar's third button.
+    Fullscreen,
     SnapLeft,
     SnapRight,
+    /// Super+Up / Super+Down: through quarters, maximized, restored, minimized.
+    SnapUp,
+    SnapDown,
+    /// Show space N (0-based).
+    Space(usize),
+    /// Send the focused window to space N.
+    MoveToSpace(usize),
+    SpacePrev,
+    SpaceNext,
+    /// The frame-timing overlay (and log), on or off.
+    FrameTiming,
     Cycle,
     Quit,
     Vt(i32),
@@ -157,9 +171,15 @@ impl Config {
             ("Super+Return", Action::Terminal),
             ("Super+q", Action::Close),
             ("Super+m", Action::Minimize),
-            ("Super+Up", Action::Maximize),
+            // Ctrl+Cmd+F, as on a Mac.
+            ("Ctrl+Super+f", Action::Fullscreen),
+            ("Super+Up", Action::SnapUp),
+            ("Super+Down", Action::SnapDown),
             ("Super+Left", Action::SnapLeft),
             ("Super+Right", Action::SnapRight),
+            ("Ctrl+Super+Left", Action::SpacePrev),
+            ("Ctrl+Super+Right", Action::SpaceNext),
+            ("Super+Shift+t", Action::FrameTiming),
             ("Alt+Tab", Action::Cycle),
             ("Super+Tab", Action::Cycle),
             ("Ctrl+Alt+BackSpace", Action::Quit),
@@ -169,12 +189,22 @@ impl Config {
                 out.push(Bind { mods, key, action: action.clone() });
             }
         }
+        for n in 0..crate::wm::SPACES {
+            if let Some((mods, key)) = parse_keys(&format!("Super+{}", n + 1)) {
+                out.push(Bind { mods, key, action: Action::Space(n) });
+            }
+            if let Some((mods, key)) = parse_keys(&format!("Super+Shift+{}", n + 1)) {
+                out.push(Bind { mods, key, action: Action::MoveToSpace(n) });
+            }
+        }
         for vt in 1..=12 {
             if let Some((mods, key)) = parse_keys(&format!("Ctrl+Alt+XF86Switch_VT_{vt}")) {
                 out.push(Bind { mods, key, action: Action::Vt(vt) });
             }
         }
-        for b in &self.bind {
+        // shortcuts.toml (the Shortcuts app's file) last, so it wins.
+        let user = Shortcuts::load();
+        for b in self.bind.iter().chain(user.bind.iter()) {
             let action = match (b.action.as_str(), &b.command) {
                 ("spawn", Some(c)) => Action::Spawn(c.clone()),
                 ("launcher", _) => Action::Launcher,
@@ -182,8 +212,18 @@ impl Config {
                 ("close", _) => Action::Close,
                 ("minimize", _) => Action::Minimize,
                 ("maximize", _) => Action::Maximize,
+                ("fullscreen", _) => Action::Fullscreen,
                 ("snap-left", _) => Action::SnapLeft,
                 ("snap-right", _) => Action::SnapRight,
+                ("snap-up", _) => Action::SnapUp,
+                ("snap-down", _) => Action::SnapDown,
+                ("space-prev", _) => Action::SpacePrev,
+                ("space-next", _) => Action::SpaceNext,
+                ("frame-timing", _) => Action::FrameTiming,
+                (a, _) if space_number(a, "space-").is_some() => Action::Space(space_number(a, "space-").unwrap()),
+                (a, _) if space_number(a, "move-to-space-").is_some() => {
+                    Action::MoveToSpace(space_number(a, "move-to-space-").unwrap())
+                }
                 ("cycle", _) => Action::Cycle,
                 ("quit", _) => Action::Quit,
                 (a, _) => {
@@ -198,6 +238,48 @@ impl Config {
         }
         out
     }
+}
+
+/// `shortcuts.toml`, next to the user's `compositor.toml`: only `[[bind]]`
+/// entries, written by the Shortcuts app. Separate so that adding a shortcut
+/// never stops the system's `compositor.toml` from applying. Reloaded when it
+/// changes (see `Kalpa::reload_shortcuts`).
+#[derive(Debug, Default, Deserialize)]
+pub struct Shortcuts {
+    #[serde(default)]
+    pub bind: Vec<BindConfig>,
+}
+
+impl Shortcuts {
+    pub fn path() -> Option<PathBuf> {
+        if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(x).join("kalpa/shortcuts.toml"));
+        }
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/kalpa/shortcuts.toml"))
+    }
+
+    /// When the file last changed; None if there is none.
+    pub fn modified() -> Option<std::time::SystemTime> {
+        std::fs::metadata(Self::path()?).ok()?.modified().ok()
+    }
+
+    pub fn load() -> Shortcuts {
+        let Some(p) = Self::path() else { return Shortcuts::default() };
+        let Ok(text) = std::fs::read_to_string(&p) else { return Shortcuts::default() };
+        match toml::from_str::<Shortcuts>(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("shortcuts {}: {e}; ignoring it", p.display());
+                Shortcuts::default()
+            }
+        }
+    }
+}
+
+/// "space-2" → Some(1): spaces are 1-based in the config.
+fn space_number(action: &str, prefix: &str) -> Option<usize> {
+    let n: usize = action.strip_prefix(prefix)?.parse().ok()?;
+    (1..=crate::wm::SPACES).contains(&n).then(|| n - 1)
 }
 
 /// "Super+Shift+q" → modifiers and the key's keysym (lower case).
