@@ -1,0 +1,1037 @@
+// Kalpa Browser's window chrome, Chrome-style: tabs on top, then the
+// toolbar (navigation, the address field, bookmark star, downloads, menu),
+// then the bookmarks bar, find bar and message bar when they are open. The
+// page is a native view under all this (WPE on Kalpa, WKWebView on macOS):
+// `bar-height` tells the platform where it starts.
+
+import { Tokens, Icons, Glyph, IconButton } from "theme.slint";
+
+export struct ChromeTab {
+    title: string,
+    // The site's icon if the browser has it; else its letter on its colour.
+    icon: image,
+    letter: string,
+    tint: color,
+    loading: bool,
+    crashed: bool,
+}
+
+export struct BarBookmark {
+    title: string,
+    icon: image,
+    letter: string,
+    tint: color,
+}
+
+export struct Suggestion {
+    // 0 search, 1 history, 2 bookmark, 3 address
+    kind: int,
+    title: string,
+    detail: string,
+}
+
+// A site's letter in a coloured circle, standing in for its icon.
+export component Avatar inherits Rectangle {
+    in property <image> icon;
+    in property <string> letter;
+    in property <color> tint;
+    in property <bool> loading;
+    width: 16px;
+    height: 16px;
+    border-radius: self.width / 2;
+    property <bool> has-icon: root.icon.width > 0;
+    background: root.loading || root.has-icon ? transparent : root.tint;
+    if !root.loading && root.has-icon: Image {
+        width: 100%;
+        height: 100%;
+        source: root.icon;
+        image-fit: contain;
+    }
+    if !root.loading && !root.has-icon: Text {
+        text: root.letter;
+        font-size: root.width * 0.62;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+    // While loading: a turning arc.
+    if root.loading: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 8 1.5 A 6.5 6.5 0 0 1 14.5 8";
+        stroke: Tokens.accent;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        fill: transparent;
+        transform-rotation: animation-tick() / 2.4ms * 1deg;
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <ChromeTab> tab;
+    in property <bool> active;
+    in property <bool> dark;
+    callback clicked();
+    callback close();
+    height: 34px;
+    border-radius: 9px;
+    background: root.active ? (root.dark ? #3A3943 : Tokens.base) : ta.has-hover ? (root.dark ? #FFFFFF14 : #1C1B190D) : transparent;
+    drop-shadow-blur: root.active ? 4px : 0px;
+    drop-shadow-color: #00000018;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up {
+                root.close();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 6px;
+        spacing: 8px;
+        Avatar {
+            y: (parent.height - self.height) / 2;
+            icon: root.tab.crashed ? @image-url("") : root.tab.icon;
+            letter: root.tab.crashed ? "!" : root.tab.letter;
+            tint: root.tab.crashed ? Tokens.warning : root.tab.tint;
+            loading: root.tab.loading;
+        }
+        Text {
+            text: root.tab.title;
+            font-size: 12.5px;
+            font-weight: root.active ? 600 : 500;
+            color: root.dark ? (root.active ? #FFFFFF : #FFFFFFB0) : (root.active ? Tokens.text : Tokens.secondary);
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: cta.has-hover ? (root.dark ? #FFFFFF22 : Tokens.control-hover) : transparent;
+            opacity: root.active || ta.has-hover || cta.has-hover ? 1 : 0;
+            Glyph {
+                width: 9px;
+                height: 9px;
+                icon: Icons.close;
+                tint: root.dark ? #FFFFFFC0 : Tokens.secondary;
+            }
+            cta := TouchArea {
+                clicked => { root.close(); }
+            }
+        }
+    }
+}
+
+// A round toolbar button with an optional badge ring (downloads).
+component ToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> on;
+    in property <color> tint: Tokens.text;
+    in property <float> ring: -1;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.enabled && (ta.pressed || ta.has-hover) ? Tokens.selection : transparent;
+    Glyph {
+        width: 17px;
+        height: 17px;
+        icon: root.icon;
+        tint: !root.enabled ? Tokens.tertiary : root.on ? Tokens.accent : root.tint;
+        fill: root.on ? Tokens.accent.with-alpha(0.25) : transparent;
+    }
+    if root.ring >= 0: Path {
+        width: 28px;
+        height: 28px;
+        viewbox-width: 28;
+        viewbox-height: 28;
+        commands: root.ring >= 0.999 ? "M 14 2 A 12 12 0 1 1 13.99 2"
+            : "M 14 2 A 12 12 0 " + (root.ring > 0.5 ? "1" : "0") + " 1 " + (14 + 12 * sin(root.ring * 360deg)) + " " + (14 - 12 * cos(root.ring * 360deg));
+        stroke: Tokens.accent;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PlainButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked();
+    height: 28px;
+    min-width: t.preferred-width + 24px;
+    border-radius: 8px;
+    background: root.primary ? (ta.has-hover ? Tokens.accent-hover : Tokens.accent) : (ta.has-hover ? Tokens.control-hover : Tokens.control);
+    t := Text {
+        text: root.text;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: root.primary ? #FFFFFF : Tokens.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Minimize (0), full screen (1) or close (2), as Kalpa's own title bars
+// draw them: a 22 px circle, the close one rust-red under the pointer.
+component WindowButton inherits Rectangle {
+    in property <int> kind;
+    in property <bool> dark;
+    in property <bool> active: true;
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    property <bool> hot: ta.has-hover;
+    background: root.hot && root.kind == 2 ? #B9603D
+        : root.dark ? (root.hot ? #FFFFFF30 : #FFFFFF1A)
+        : root.hot ? #DEDAD1 : #ECE9E2;
+    property <color> ink: root.hot && root.kind == 2 ? #FFFFFF
+        : root.dark ? #FFFFFFD0
+        : root.active ? #1C1B19C7 : #1C1B1973;
+    if root.kind == 0: Rectangle {
+        width: 8px;
+        height: 1.4px;
+        background: root.ink;
+    }
+    // Two wedges in opposite corners, pointing out.
+    if root.kind == 1: Path {
+        width: 9px;
+        height: 9px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M1.5 1.5h4.2L1.5 5.7zM8.5 8.5H4.3L8.5 4.3z";
+        fill: root.ink;
+        stroke: root.ink;
+        stroke-width: 0.6px;
+    }
+    if root.kind == 2: Glyph {
+        width: 11px;
+        height: 11px;
+        icon: Icons.close;
+        tint: root.ink;
+        stroke-width: 1.5px;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ChromeBar inherits Window {
+    // Room for the window's own buttons: macOS's traffic lights on the left.
+    in property <length> left-inset;
+    in property <length> right-inset;
+    in property <string> font: Tokens.font-ui;
+    in property <bool> private;
+    in property <string> page-title: "Kalpa Browser";
+    // Kalpa: the window's own close / minimize / full-screen buttons, on
+    // the left and drawn like the compositor's (the browser draws its own
+    // title bar there).
+    in property <bool> window-buttons;
+    in property <bool> window-active: true;
+
+    in property <[ChromeTab]> tabs;
+    in property <int> active-tab;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> loading;
+    in property <float> progress;
+    // 0 the browser's own page or nothing, 1 https, 2 not secure
+    in property <int> security;
+    in-out property <string> address;
+    out property <bool> address-focused: field.has-focus;
+    in property <bool> bookmarked;
+    in property <bool> can-bookmark;
+    in property <string> zoom-label;
+    // -1 no downloads; 0..1 progress of those running; 1 all done
+    in property <float> downloads: -1;
+    in property <bool> show-bookmarks;
+    in property <[BarBookmark]> bookmarks;
+    in-out property <bool> finding;
+    in-out property <string> find-text;
+    in property <string> find-status;
+    in property <string> info-text;
+    in property <[string]> info-actions;
+    in property <[Suggestion]> suggestions;
+    in-out property <int> suggestion: -1;
+
+    // Where the page starts, and where the address field is (for the
+    // suggestions under it).
+    out property <length> bar-height: lay.preferred-height;
+    out property <length> omni-x: omni.absolute-position.x;
+    out property <length> omni-y: omni.absolute-position.y + omni.height;
+    out property <length> omni-width: omni.width;
+    out property <length> menu-x: menu.absolute-position.x;
+    out property <length> menu-y: menu.absolute-position.y + menu.height;
+
+    callback back();
+    callback forward();
+    callback reload();
+    callback stop();
+    callback home();
+    callback navigate(string);
+    callback typed(string);
+    callback pick-suggestion(int);
+    callback escape();
+    callback select-tab(int);
+    callback close-tab(int);
+    callback new-tab();
+    callback toggle-bookmark();
+    callback reset-zoom();
+    callback open-downloads();
+    callback open-menu();
+    callback open-bookmark(int);
+    callback find(string);
+    callback find-next(bool);
+    callback find-close();
+    callback info-action(int);
+    callback drag-window();
+    callback zoom-window();
+    callback fullscreen-window();
+    callback minimize-window();
+    callback close-window();
+    callback bar-changed();
+    callback address-focus-changed(bool);
+    callback suggestion-moved(int);
+
+    changed bar-height => { root.bar-changed(); }
+    changed address-focused => { root.address-focus-changed(self.address-focused); }
+    changed suggestion => { root.suggestion-moved(self.suggestion); }
+
+    public function focus-address() {
+        field.focus();
+        field.select-all();
+    }
+    public function blur-address() {
+        field.clear-focus();
+    }
+    public function focus-find() {
+        find-field.focus();
+        find-field.select-all();
+    }
+
+    title: root.page-title;
+    background: Tokens.base;
+    default-font-family: root.font;
+
+    lay := VerticalLayout {
+        alignment: start;
+        // ------------------------------------------------------- tab strip
+        Rectangle {
+            height: 42px;
+            background: root.private ? #26252C : Tokens.sidebar;
+            TouchArea {
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                        root.drag-window();
+                    }
+                }
+                double-clicked => { root.zoom-window(); }
+            }
+            HorizontalLayout {
+                padding-left: root.left-inset + 6px;
+                padding-right: root.right-inset + 8px;
+                padding-top: 5px;
+                padding-bottom: 3px;
+                spacing: 2px;
+                if root.window-buttons: Rectangle { width: 6px; }
+                if root.window-buttons: WindowButton {
+                    y: (parent.height - self.height) / 2;
+                    kind: 2;
+                    dark: root.private;
+                    active: root.window-active;
+                    clicked => { root.close-window(); }
+                }
+                if root.window-buttons: Rectangle { width: 8px; }
+                if root.window-buttons: WindowButton {
+                    y: (parent.height - self.height) / 2;
+                    kind: 0;
+                    dark: root.private;
+                    active: root.window-active;
+                    clicked => { root.minimize-window(); }
+                }
+                if root.window-buttons: Rectangle { width: 8px; }
+                if root.window-buttons: WindowButton {
+                    y: (parent.height - self.height) / 2;
+                    kind: 1;
+                    dark: root.private;
+                    active: root.window-active;
+                    clicked => { root.fullscreen-window(); }
+                }
+                if root.window-buttons: Rectangle { width: 12px; }
+                if root.private: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: pl.preferred-width + 18px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: #FFFFFF1C;
+                    pl := Text {
+                        text: "Private";
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: #FFFFFFD0;
+                    }
+                }
+                for t[i] in root.tabs: Tab {
+                    tab: t;
+                    dark: root.private;
+                    active: i == root.active-tab;
+                    min-width: 72px;
+                    max-width: 236px;
+                    horizontal-stretch: 1;
+                    clicked => { root.select-tab(i); }
+                    close => { root.close-tab(i); }
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: nta.has-hover ? (root.private ? #FFFFFF1C : Tokens.selection) : transparent;
+                    Glyph {
+                        width: 15px;
+                        height: 15px;
+                        icon: Icons.plus;
+                        tint: root.private ? #FFFFFFD0 : Tokens.text;
+                    }
+                    nta := TouchArea {
+                        clicked => { root.new-tab(); }
+                    }
+                }
+                // Empty strip: drag the window here.
+                Rectangle {
+                    horizontal-stretch: 0.0001;
+                    min-width: 40px;
+                }
+            }
+        }
+
+        // --------------------------------------------------------- toolbar
+        Rectangle {
+            height: 46px;
+            background: Tokens.base;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 10px;
+                spacing: 2px;
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.back;
+                    enabled: root.can-back;
+                    clicked => { root.back(); }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.forward;
+                    enabled: root.can-forward;
+                    clicked => { root.forward(); }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: root.loading ? Icons.close : Icons.reload;
+                    clicked => {
+                        if root.loading {
+                            root.stop();
+                        } else {
+                            root.reload();
+                        }
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.home;
+                    clicked => { root.home(); }
+                }
+                Rectangle { width: 6px; }
+                omni := Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    border-radius: 17px;
+                    background: field.has-focus ? #FFFFFF : Tokens.control;
+                    border-width: field.has-focus ? 2px : 0px;
+                    border-color: Tokens.accent;
+                    HorizontalLayout {
+                        padding-left: 13px;
+                        padding-right: 5px;
+                        spacing: 8px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            icon: field.has-focus || root.security == 0 ? Icons.search : root.security == 1 ? Icons.lock : Icons.warning;
+                            tint: root.security == 2 && !field.has-focus ? Tokens.warning : Tokens.secondary;
+                        }
+                        if root.security == 2 && !field.has-focus: Text {
+                            text: "Not secure";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: Tokens.warning;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            field := TextInput {
+                                width: 100%;
+                                height: 100%;
+                                text <=> root.address;
+                                font-size: 13.5px;
+                                color: Tokens.text;
+                                vertical-alignment: center;
+                                single-line: true;
+                                selection-background-color: Tokens.accent-soft;
+                                selection-foreground-color: Tokens.text;
+                                accepted => {
+                                    if root.suggestion >= 0 {
+                                        root.pick-suggestion(root.suggestion);
+                                    } else {
+                                        root.navigate(self.text);
+                                    }
+                                }
+                                edited => { root.typed(self.text); }
+                                key-pressed(e) => {
+                                    if e.text == Key.UpArrow {
+                                        root.suggestion = max(-1, root.suggestion - 1);
+                                        return accept;
+                                    }
+                                    if e.text == Key.DownArrow {
+                                        root.suggestion = min(root.suggestions.length - 1, root.suggestion + 1);
+                                        return accept;
+                                    }
+                                    if e.text == Key.Escape {
+                                        root.escape();
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                            if field.text == "": Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "Search or type an address";
+                                font-size: 13.5px;
+                                color: Tokens.tertiary;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.zoom-label != "": Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 24px;
+                            width: zl.preferred-width + 16px;
+                            border-radius: 12px;
+                            background: zta.has-hover ? Tokens.control-hover : #1C1B190A;
+                            zl := Text {
+                                text: root.zoom-label;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Tokens.secondary;
+                            }
+                            zta := TouchArea {
+                                clicked => { root.reset-zoom(); }
+                            }
+                        }
+                        if root.can-bookmark: ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            width: 28px;
+                            height: 28px;
+                            icon: Icons.star;
+                            on: root.bookmarked;
+                            clicked => { root.toggle-bookmark(); }
+                        }
+                    }
+                }
+                Rectangle { width: 6px; }
+                if root.downloads >= 0: ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.download;
+                    ring: root.downloads < 0.999 ? root.downloads : -1;
+                    on: root.downloads >= 0.999;
+                    clicked => { root.open-downloads(); }
+                }
+                menu := ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.more;
+                    clicked => { root.open-menu(); }
+                }
+            }
+            // Page loading: a thin line along the bottom.
+            Rectangle {
+                x: 0;
+                y: parent.height - 2px;
+                height: 2px;
+                width: root.loading ? parent.width * max(0.06, root.progress) : 0px;
+                background: Tokens.accent;
+                animate width { duration: 180ms; }
+            }
+        }
+
+        // -------------------------------------------------- bookmarks bar
+        if root.show-bookmarks: Rectangle {
+            height: 32px;
+            background: Tokens.base;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-bottom: 4px;
+                spacing: 2px;
+                alignment: start;
+                if root.bookmarks.length == 0: Text {
+                    text: "Bookmarks you add with the star show up here.";
+                    font-size: 12px;
+                    color: Tokens.tertiary;
+                    vertical-alignment: center;
+                }
+                for b[i] in root.bookmarks: Rectangle {
+                    height: 26px;
+                    width: min(bl.preferred-width, 200px);
+                    border-radius: 13px;
+                    background: bta.has-hover ? Tokens.selection : transparent;
+                    bl := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        Avatar {
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            icon: b.icon;
+                            letter: b.letter;
+                            tint: b.tint;
+                        }
+                        Text {
+                            text: b.title;
+                            font-size: 12.5px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 160px;
+                        }
+                    }
+                    bta := TouchArea {
+                        clicked => { root.open-bookmark(i); }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------- find bar
+        // Always there (the find field keeps its id), folded away when unused.
+        Rectangle {
+            height: root.finding ? 42px : 0px;
+            visible: root.finding;
+            clip: true;
+            background: Tokens.sidebar;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 6px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    width: 280px;
+                    border-radius: 8px;
+                    background: #FFFFFF;
+                    border-width: 1px;
+                    border-color: find-field.has-focus ? Tokens.accent : Tokens.hairline-strong;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            icon: Icons.search;
+                            tint: Tokens.tertiary;
+                        }
+                        find-field := TextInput {
+                            text <=> root.find-text;
+                            font-size: 13px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            single-line: true;
+                            edited => { root.find(self.text); }
+                            accepted => { root.find-next(true); }
+                            key-pressed(e) => {
+                                if e.text == Key.Escape {
+                                    root.find-close();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: root.find-status;
+                    font-size: 12.5px;
+                    color: Tokens.secondary;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.up;
+                    clicked => { root.find-next(false); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.down;
+                    clicked => { root.find-next(true); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.close;
+                    clicked => { root.find-close(); }
+                }
+            }
+        }
+
+        // ---------------------------------------------------- message bar
+        if root.info-text != "": Rectangle {
+            height: 44px;
+            background: #FFF6E5;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.info-text;
+                    font-size: 13px;
+                    color: Tokens.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                for a[i] in root.info-actions: PlainButton {
+                    y: (parent.height - self.height) / 2;
+                    text: a;
+                    primary: i == 0;
+                    clicked => { root.info-action(i); }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Tokens.hairline-strong;
+        }
+    }
+}
+
+// What the address field suggests as you type: shown in a window of its own
+// over the page, under the field.
+export component SuggestWindow inherits Window {
+    in property <[Suggestion]> items;
+    in property <int> current;
+    in property <string> font: Tokens.font-ui;
+    callback pick(int);
+    no-frame: true;
+    background: transparent;
+    default-font-family: root.font;
+    Rectangle {
+        background: #FFFFFF;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Tokens.hairline-strong;
+        clip: true;
+        VerticalLayout {
+            padding: 6px;
+            alignment: start;
+            for s[i] in root.items: Rectangle {
+                height: 38px;
+                border-radius: 8px;
+                background: i == root.current ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : transparent;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Glyph {
+                        y: (parent.height - self.height) / 2;
+                        width: 15px;
+                        height: 15px;
+                        icon: s.kind == 0 ? Icons.search : s.kind == 2 ? Icons.star : s.kind == 1 ? Icons.history : Icons.globe;
+                        tint: Tokens.secondary;
+                    }
+                    Text {
+                        text: s.title;
+                        font-size: 13.5px;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if s.detail != "": Text {
+                        text: s.detail;
+                        font-size: 12px;
+                        color: Tokens.tertiary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-width: 260px;
+                    }
+                }
+                ta := TouchArea {
+                    pointer-event(e) => {
+                        // On press: the field loses focus on release.
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            root.pick(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct MenuEntry {
+    label: string,
+    shortcut: string,
+    enabled: bool,
+    separator: bool,
+}
+
+// The browser's menu (the ⋯ button) and the page's right-click menu, on
+// Kalpa: drawn by the browser over the page.
+export component MenuWindow inherits Window {
+    in property <[MenuEntry]> items;
+    in property <string> font: Tokens.font-ui;
+    in-out property <int> current: -1;
+    callback pick(int);
+    no-frame: true;
+    background: transparent;
+    default-font-family: root.font;
+    Rectangle {
+        background: #FFFFFF;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Tokens.hairline-strong;
+        clip: true;
+        VerticalLayout {
+            padding: 5px;
+            alignment: start;
+            for e[i] in root.items: Rectangle {
+                height: e.separator ? 9px : 30px;
+                border-radius: 6px;
+                background: !e.separator && e.enabled && (ta.has-hover || i == root.current) ? Tokens.accent-soft : transparent;
+                if e.separator: Rectangle {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: 1px;
+                    background: Tokens.hairline-strong;
+                }
+                if !e.separator: HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 16px;
+                    Text {
+                        text: e.label;
+                        font-size: 13px;
+                        color: e.enabled ? Tokens.text : Tokens.tertiary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if e.shortcut != "": Text {
+                        text: e.shortcut;
+                        font-size: 12px;
+                        color: Tokens.tertiary;
+                        vertical-alignment: center;
+                    }
+                }
+                ta := TouchArea {
+                    enabled: !e.separator && e.enabled;
+                    clicked => { root.pick(i); }
+                }
+            }
+        }
+    }
+}
+
+// A page's question, as a sheet over the top of the page: an alert,
+// confirm or prompt, "leave this page?", a permission, or an HTTP sign-in.
+// On Kalpa only; the Mac shows AppKit's own sheets.
+export component AskWindow inherits Window {
+    in property <string> font: Tokens.font-ui;
+    in property <string> heading;
+    in property <string> message;
+    // A prompt's answer, or the user name when signing in.
+    in property <bool> has-text;
+    in property <string> text-label;
+    // Signing in.
+    in property <bool> has-password;
+    in-out property <string> text;
+    in-out property <string> password;
+    in property <string> ok-label: "OK";
+    // Empty: no cancel button (an alert).
+    in property <string> cancel-label;
+    out property <length> natural-height: lay.preferred-height;
+    callback answer(bool);
+    no-frame: true;
+    background: transparent;
+    default-font-family: root.font;
+
+    public function focus-first() {
+        if root.has-text {
+            text-field.focus();
+            text-field.select-all();
+        } else {
+            keys.focus();
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.answer(root.cancel-label == "" ? true : false);
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.answer(true);
+                return accept;
+            }
+            if e.text == Key.Tab && root.has-password {
+                if text-field.has-focus {
+                    pass-field.focus();
+                } else {
+                    text-field.focus();
+                }
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            background: #FFFFFF;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Tokens.hairline-strong;
+            clip: true;
+            lay := VerticalLayout {
+                padding: 20px;
+                padding-bottom: 16px;
+                spacing: 0px;
+                alignment: start;
+                Text {
+                    text: root.heading;
+                    font-size: 15px;
+                    font-weight: 650;
+                    color: Tokens.text;
+                    wrap: word-wrap;
+                }
+                if root.message != "": VerticalLayout {
+                    padding-top: 8px;
+                    Text {
+                        text: root.message;
+                        font-size: 13.5px;
+                        color: Tokens.secondary;
+                        wrap: word-wrap;
+                    }
+                }
+                // The fields are always there (so the keys can reach them by
+                // id) and fold away when the question has none.
+                Rectangle {
+                    height: root.has-text ? (root.text-label != "" ? 66px : 46px) : 0px;
+                    visible: root.has-text;
+                    clip: true;
+                    if root.text-label != "": Text {
+                        x: 0;
+                        y: 12px;
+                        width: parent.width;
+                        height: 16px;
+                        horizontal-alignment: left;
+                        text: root.text-label;
+                        font-size: 12px;
+                        color: Tokens.secondary;
+                    }
+                    Rectangle {
+                        y: parent.height - 34px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Tokens.control;
+                        border-width: text-field.has-focus ? 1.5px : 0px;
+                        border-color: Tokens.accent;
+                        text-field := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text <=> root.text;
+                            font-size: 13.5px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            single-line: true;
+                            selection-background-color: Tokens.accent-soft;
+                            selection-foreground-color: Tokens.text;
+                            accepted => {
+                                if root.has-password && root.password == "" {
+                                    pass-field.focus();
+                                } else {
+                                    root.answer(true);
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: root.has-password ? 64px : 0px;
+                    visible: root.has-password;
+                    clip: true;
+                    Text {
+                        x: 0;
+                        y: 10px;
+                        width: parent.width;
+                        height: 16px;
+                        horizontal-alignment: left;
+                        text: "Password";
+                        font-size: 12px;
+                        color: Tokens.secondary;
+                    }
+                    Rectangle {
+                        y: parent.height - 34px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Tokens.control;
+                        border-width: pass-field.has-focus ? 1.5px : 0px;
+                        border-color: Tokens.accent;
+                        pass-field := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text <=> root.password;
+                            input-type: InputType.password;
+                            font-size: 13.5px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            single-line: true;
+                            selection-background-color: Tokens.accent-soft;
+                            selection-foreground-color: Tokens.text;
+                            accepted => { root.answer(true); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-top: 18px;
+                    spacing: 8px;
+                    alignment: end;
+                    if root.cancel-label != "": PlainButton {
+                        text: root.cancel-label;
+                        clicked => { root.answer(false); }
+                    }
+                    PlainButton {
+                        text: root.ok-label;
+                        primary: true;
+                        clicked => { root.answer(true); }
+                    }
+                }
+            }
+        }
+    }
+}
