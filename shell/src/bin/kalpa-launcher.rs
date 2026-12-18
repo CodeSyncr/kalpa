@@ -1,11 +1,12 @@
-//! kalpa-launcher, the Kalpa Bar: find and open apps, or work out a sum.
+//! kalpa-launcher, the Kalpa Bar: find and open apps, run shortcuts, or work
+//! out a sum.
 //! The compositor starts it on Super+Space and closes it on a click outside;
 //! Esc closes it too. Only one runs at a time.
 
 use kalpa_shell::{
     apps::{self, DesktopApp},
-    platform::{spawn, App, LayerSpec},
-    popup,
+    platform::{quote, spawn, App, LayerSpec},
+    popup, shortcuts,
     Icons, LaunchResult, Launcher,
 };
 use slint::{Color, ComponentHandle, Model, SharedString, VecModel};
@@ -48,18 +49,7 @@ fn score(app: &DesktopApp, q: &str) -> Option<u32> {
 
 fn app_result(icons: &Icons, app: &DesktopApp) -> LaunchResult {
     let subtitle = if !app.generic.is_empty() { app.generic.clone() } else { app.comment.clone() };
-    let id = app.id.to_lowercase();
-    let own = if id.contains("foot") {
-        Some((0x1C1B19, 0x7CF0D4, icons.get_terminal()))
-    } else if id.contains("org.kalpa.files") {
-        Some((0x5B8EC4, 0xFFFFFF, icons.get_folder()))
-    } else if id.contains("org.kalpa.text") {
-        Some((0x2E5E8C, 0xFFFFFF, icons.get_doc_text()))
-    } else if id.contains("org.kalpa.settings") {
-        Some((0x8E897F, 0xFFFFFF, icons.get_gear()))
-    } else {
-        None
-    };
+    let own = apps::own_tile(icons, &app.id);
     if let Some((tile, glyph, icon)) = own {
         return LaunchResult {
             title: app.name.clone().into(),
@@ -221,10 +211,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::Exclusive,
         namespace: "kalpa-launcher",
         input: Some((MARGIN, 0, WIDTH as i32 - 2 * MARGIN, HEIGHT as i32 - MARGIN)),
+        // The panel: LauncherMetrics in ui/main.slint.
+        glass: Some(Box::new(|(w, h)| vec![(MARGIN, 8, w as i32 - 2 * MARGIN, h as i32 - 16 - MARGIN)])),
     });
     ui.show()?;
 
     let apps = Rc::new(apps::load());
+    // Shortcuts that asked to be here (the Shortcuts app's "In Kalpa Bar").
+    let shortcuts: Rc<Vec<shortcuts::Shortcut>> =
+        Rc::new(shortcuts::load().shortcuts.into_iter().filter(|s| s.in_bar && !s.steps.is_empty()).collect());
     let model = Rc::new(VecModel::<LaunchResult>::default());
     ui.set_results(model.clone().into());
     let choices: Rc<RefCell<Vec<Choice>>> = Rc::default();
@@ -249,15 +244,53 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 ch.push(Choice::Nothing);
             }
+            // Shortcuts by name; ones that start with the query come first.
+            let mut sc_hits: Vec<(u32, &shortcuts::Shortcut)> = if q.is_empty() {
+                Vec::new()
+            } else {
+                shortcuts
+                    .iter()
+                    .filter_map(|s| {
+                        let n = s.name.to_lowercase();
+                        if n.starts_with(&q) {
+                            Some((0, s))
+                        } else if n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q)) {
+                            Some((1, s))
+                        } else {
+                            n.contains(&q).then_some((2, s))
+                        }
+                    })
+                    .collect()
+            };
+            sc_hits.sort_by_key(|(s, x)| (*s, x.name.to_lowercase()));
+            sc_hits.truncate(3);
+            let shortcut_row = |s: &shortcuts::Shortcut| LaunchResult {
+                title: s.name.clone().into(),
+                subtitle: "Shortcut".into(),
+                tile: shortcuts::color(s.color),
+                glyph: hex(0xFFFFFF),
+                icon: shortcuts::icon_path(&icons, &s.icon),
+                letter: SharedString::new(),
+            };
+            let shortcut_choice = |s: &shortcuts::Shortcut| Choice::Run(format!("kalpa-shortcuts --run {}", quote(&s.id)));
+            for (_, s) in sc_hits.iter().filter(|(k, _)| *k == 0) {
+                rows.push(shortcut_row(s));
+                ch.push(shortcut_choice(s));
+            }
             let mut hits: Vec<(u32, &DesktopApp)> = if q.is_empty() {
                 apps.iter().map(|a| (0, a)).collect()
             } else {
                 apps.iter().filter_map(|a| score(a, &q).map(|s| (s, a))).collect()
             };
             hits.sort_by_key(|(s, a)| (*s, a.name.to_lowercase()));
-            for (_, a) in hits.into_iter().take(ROWS - rows.len()) {
+            let later = sc_hits.iter().filter(|(k, _)| *k > 0).count();
+            for (_, a) in hits.into_iter().take(ROWS.saturating_sub(rows.len() + later)) {
                 rows.push(app_result(&icons, a));
                 ch.push(Choice::Run(apps::command(a)));
+            }
+            for (_, s) in sc_hits.iter().filter(|(k, _)| *k > 0) {
+                rows.push(shortcut_row(s));
+                ch.push(shortcut_choice(s));
             }
             let section = if q.is_empty() {
                 "APPS"

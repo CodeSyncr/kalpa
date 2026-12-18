@@ -2,9 +2,17 @@
 //! wlr-layer-shell, the Dawn wallpaper, and the components in ui/main.slint.
 
 pub mod apps;
+pub mod calc;
+pub mod clockdata;
+pub mod diskinfo;
+pub mod hwinfo;
+pub mod kit;
+pub mod store;
 pub mod platform;
 pub mod chrome;
 pub mod popup;
+pub mod procs;
+pub mod shortcuts;
 pub mod sysinfo;
 pub mod toplevels;
 pub mod wallpaper;

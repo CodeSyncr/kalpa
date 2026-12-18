@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+GenericName=Calculator
+Comment=Sums, with a scientific keypad and a tape
+Exec=kalpa-calculator
+Icon=org.kalpa.calculator
+Terminal=false
+Categories=Utility;Calculator;
+Keywords=math;sum;scientific;
+StartupWMClass=org.kalpa.calculator

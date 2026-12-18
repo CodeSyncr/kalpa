@@ -217,20 +217,64 @@ fn ensure_home() {
     }
 }
 
+/// How Files was started: `kalpa-files [--pick [--title T] [--button B]] [FOLDER]`.
+///
+/// With --pick, Files chooses a file for another app (Kalpa Browser's
+/// uploads): it prints the chosen file's path on stdout and exits 0, or
+/// exits 1 if the user cancelled.
+#[derive(Default)]
+struct Args {
+    dir: Option<PathBuf>,
+    pick: bool,
+    title: Option<String>,
+    button: Option<String>,
+}
+
+fn args() -> Args {
+    let mut a = Args::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--pick" => a.pick = true,
+            "--title" => a.title = it.next(),
+            "--button" => a.button = it.next(),
+            _ if a.dir.is_none() && !x.starts_with("--") => a.dir = Some(PathBuf::from(x)),
+            _ => {}
+        }
+    }
+    a
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("kalpa-files {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Err(e) = run() {
-        eprintln!("kalpa-files: {e}");
-        std::process::exit(1);
+    let args = args();
+    let pick = args.pick;
+    match run(args) {
+        Ok(Some(chosen)) => println!("{}", chosen.display()),
+        Ok(None) if pick => std::process::exit(1),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("kalpa-files: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Runs the window; when picking, returns the chosen file.
+fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
     ensure_home();
     let ui = FilesWindow::new()?;
+    let chosen: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    ui.set_picking(args.pick);
+    if let Some(t) = &args.title {
+        ui.set_pick_title(t.into());
+    }
+    if let Some(b) = &args.button {
+        ui.set_pick_button(b.into());
+    }
     // Only works once Slint's platform exists, and before the window shows.
     slint::set_xdg_app_id("org.kalpa.files")?;
     let icons = ui.global::<Icons>();
@@ -250,9 +294,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_favourites(model(&favourites).into());
     ui.set_locations(model(&locations).into());
     let place_list: Vec<_> = favourites.into_iter().chain(locations).collect();
-    let start = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
+    let start = args
+        .dir
+        .clone()
         .filter(|p| p.is_dir())
         .and_then(|p| p.canonicalize().ok())
         .unwrap_or_else(|| h.clone());
@@ -448,6 +492,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let state = state.clone();
         let go = go.clone();
         let ui_weak = ui.as_weak();
+        let chosen = chosen.clone();
         ui.on_open(move |i| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let target = {
@@ -457,6 +502,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let Some((path, is_dir, k, kname)) = target else { return };
             if is_dir {
                 go(path, None);
+            } else if ui.get_picking() {
+                *chosen.borrow_mut() = Some(path);
+                let _ = slint::quit_event_loop();
             } else if matches!(k, Kind::Text(_)) {
                 spawn(&format!("kalpa-text {}", quote(&path.to_string_lossy())));
                 ui.set_message("".into());
@@ -582,6 +630,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_win_close(|| {
         let _ = slint::quit_event_loop();
     });
+    ui.on_pick_cancel(|| {
+        let _ = slint::quit_event_loop();
+    });
+    {
+        // The choose button: opens the selected item, which for a file chooses it.
+        let ui_weak = ui.as_weak();
+        ui.on_pick(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let i = ui.get_selected();
+                if i >= 0 {
+                    ui.invoke_open(i);
+                }
+            }
+        });
+    }
 
     reload(None);
 
@@ -603,7 +666,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     ui.run()?;
-    Ok(())
+    let picked = chosen.borrow_mut().take();
+    Ok(picked)
 }
 
 /// Moves a file or folder into the freedesktop.org Trash, with the

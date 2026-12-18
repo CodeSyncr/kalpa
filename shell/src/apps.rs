@@ -119,3 +119,38 @@ pub fn display_name(app_id: &str, apps: &[DesktopApp]) -> String {
         None => String::new(),
     }
 }
+
+/// The tile colour, glyph colour and icon of Kalpa's own apps (and the
+/// terminal), by app id or desktop file name; None for other apps, which get
+/// a letter tile. Shared by Kalpa Bar and the dock.
+pub fn own_tile(icons: &crate::Icons, id: &str) -> Option<(u32, u32, slint::SharedString)> {
+    let id = id.to_lowercase();
+    let has = |k: &str| id.contains(k);
+    Some(if has("foot") {
+        (0x1C1B19, 0x7CF0D4, icons.get_terminal())
+    } else if has("org.kalpa.files") {
+        (0x5B8EC4, 0xFFFFFF, icons.get_folder())
+    } else if has("org.kalpa.text") {
+        (0x2E5E8C, 0xFFFFFF, icons.get_doc_text())
+    } else if has("org.kalpa.settings") {
+        (0x8E897F, 0xFFFFFF, icons.get_gear())
+    } else if has("org.kalpa.browser") {
+        (0x2F6B4F, 0xFFFFFF, icons.get_globe())
+    } else if has("org.kalpa.activity") {
+        (0x1C1B19, 0x7CF0D4, icons.get_activity())
+    } else if has("org.kalpa.sysinfo") {
+        (0x6B675F, 0xFFFFFF, icons.get_info())
+    } else if has("org.kalpa.disks") {
+        (0x8E897F, 0xFFFFFF, icons.get_drive())
+    } else if has("org.kalpa.shortcuts") {
+        (0x7B57B5, 0xFFFFFF, icons.get_sparkle())
+    } else if has("org.kalpa.calendar") {
+        (0xFFFFFF, 0xB9603D, icons.get_calendar())
+    } else if has("org.kalpa.calculator") {
+        (0xECE6DA, 0x2F6B4F, icons.get_calculator())
+    } else if has("org.kalpa.clock") {
+        (0x1C1B19, 0xFFFFFF, icons.get_clock())
+    } else {
+        return None;
+    })
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+GenericName=Calendar
+Comment=Your days, weeks and events
+Exec=kalpa-calendar
+Icon=org.kalpa.calendar
+Terminal=false
+Categories=Office;Calendar;
+Keywords=events;schedule;date;month;
+StartupWMClass=org.kalpa.calendar

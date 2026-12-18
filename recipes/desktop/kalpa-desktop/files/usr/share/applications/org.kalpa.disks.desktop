@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Disks
+GenericName=Disk Utility
+Comment=Drives and their partitions
+Exec=kalpa-disks
+Icon=org.kalpa.disks
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disk utility;drives;partitions;storage;usb;
+StartupWMClass=org.kalpa.disks

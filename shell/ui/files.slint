@@ -5,7 +5,7 @@
 
 import { Tokens } from "tokens.slint";
 import { Icons } from "icons.slint";
-import { Glyph, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea } from "common.slint";
+import { Glyph, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea, KButton } from "common.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
@@ -175,6 +175,13 @@ export component FilesWindow inherits Window {
     in-out property <int> renaming: -1;
     in-out property <bool> grid: true;
     in property <bool> show-hidden;
+    // Choosing a file for another app (kalpa-files --pick): the window
+    // gets a Cancel and a choose button, and opening a file chooses it.
+    in property <bool> picking;
+    in property <string> pick-title: "Choose a File";
+    in property <string> pick-button: "Choose";
+    callback pick();
+    callback pick-cancel();
     callback go-place(int);
     callback back();
     callback forward();
@@ -188,10 +195,11 @@ export component FilesWindow inherits Window {
     callback open-terminal();
     callback win-move();
     callback win-maximize();
+    callback win-fullscreen();
     callback win-minimize();
     callback win-close();
 
-    title: root.folder-name;
+    title: root.picking ? root.pick-title : root.folder-name;
     no-frame: true;
     preferred-width: 1000px;
     preferred-height: 640px;
@@ -318,6 +326,18 @@ export component FilesWindow inherits Window {
                     y: 0;
                     start-move => { root.win-move(); }
                     toggle-maximize => { root.win-maximize(); }
+                }
+                // Close, minimise and full screen, at the top left.
+                HorizontalLayout {
+                    y: 0;
+                    height: 52px;
+                    padding-left: 16px;
+                    alignment: start;
+                    WindowControls {
+                        close => { root.win-close(); }
+                        minimize => { root.win-minimize(); }
+                        fullscreen => { root.win-fullscreen(); }
+                    }
                 }
                 Rectangle {
                     x: parent.width - 1px;
@@ -458,11 +478,6 @@ export component FilesWindow inherits Window {
                             icon: Icons.search;
                             placeholder: "Search";
                             edited(t) => { root.filter(t); }
-                        }
-                        WindowControls {
-                            minimize => { root.win-minimize(); }
-                            maximize => { root.win-maximize(); }
-                            close => { root.win-close(); }
                         }
                     }
                     actions := PopupWindow {
@@ -773,6 +788,34 @@ export component FilesWindow inherits Window {
                             color: Tokens.warning;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+                    }
+                }
+
+                // Choosing a file for another app.
+                if root.picking: Rectangle {
+                    height: 56px;
+                    Rectangle {
+                        y: 0;
+                        height: 1px;
+                        background: Tokens.hairline;
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        alignment: end;
+                        KButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Cancel";
+                            clicked => { root.pick-cancel(); }
+                        }
+                        KButton {
+                            y: (parent.height - self.height) / 2;
+                            text: root.pick-button;
+                            primary: true;
+                            enabled: root.selected >= 0 && root.selected < root.rows.length && !root.rows[root.selected].folder;
+                            clicked => { root.pick(); }
                         }
                     }
                 }

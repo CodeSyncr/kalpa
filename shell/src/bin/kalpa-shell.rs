@@ -40,8 +40,8 @@ const PINS: &[Pin] = &[
     Pin { name: "Ask Kalpa", ids: &[], cmds: &["kalpa-launcher"], tile: 0x2F6B4F, glyph: 0xFFFFFF, icon: |i| i.get_sparkle(), filled: false },
     Pin {
         name: "Browser",
-        ids: &["firefox", "org.mozilla.firefox", "chromium", "org.chromium.chromium", "epiphany", "org.gnome.epiphany"],
-        cmds: &["firefox", "chromium", "epiphany"],
+        ids: &["org.kalpa.browser", "firefox", "org.mozilla.firefox", "chromium", "org.chromium.chromium", "epiphany", "org.gnome.epiphany"],
+        cmds: &["kalpa-browser", "firefox", "chromium", "epiphany"],
         tile: 0xECE6DA,
         glyph: 0x2E5E8C,
         icon: |i| i.get_globe(),
@@ -110,18 +110,31 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
             continue;
         }
         let name = apps::display_name(&t.app_id, apps);
-        let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        items.push(DockItem {
-            name: name.clone().into(),
-            hint: SharedString::new(),
-            tile: letter_tile(&name),
-            glyph: hex(0xFFFFFF),
-            icon: SharedString::new(),
-            filled: false,
-            letter: letter.into(),
-            running: true,
-            installed: true,
-        });
+        let item = match apps::own_tile(icons, &t.app_id) {
+            Some((tile, glyph, icon)) => DockItem {
+                name: name.clone().into(),
+                hint: SharedString::new(),
+                tile: hex(tile),
+                glyph: hex(glyph),
+                icon,
+                filled: false,
+                letter: SharedString::new(),
+                running: true,
+                installed: true,
+            },
+            None => DockItem {
+                name: name.clone().into(),
+                hint: SharedString::new(),
+                tile: letter_tile(&name),
+                glyph: hex(0xFFFFFF),
+                icon: SharedString::new(),
+                filled: false,
+                letter: name.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default().into(),
+                running: true,
+                installed: true,
+            },
+        };
+        items.push(item);
         targets.push(Target::Window(t.app_id.to_lowercase()));
     }
     (items, targets)
@@ -248,6 +261,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             keyboard: KeyboardInteractivity::None,
             namespace: "kalpa-wallpaper",
             input: None,
+            glass: None,
         },
         Box::new(wallpaper::paint),
     );
@@ -263,6 +277,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::None,
         namespace: "kalpa-menubar",
         input: None,
+        glass: Some(Box::new(|(w, h)| vec![(0, 0, w as i32, h as i32)])),
     });
     bar.show()?;
     bar.on_search(|| spawn("kalpa-launcher"));
@@ -280,6 +295,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::None,
         namespace: "kalpa-widgets",
         input: None,
+        glass: None,
     });
     widgets.show()?;
     widgets.on_ask(|| spawn("kalpa-launcher"));
@@ -299,6 +315,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::None,
         namespace: "kalpa-dock",
         input: dock_input(size),
+        glass: Some(Box::new(|size| dock_input(size).into_iter().collect())),
     });
     dock.show()?;
     let targets = Rc::new(RefCell::new(targets));
@@ -344,6 +361,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if n % 5 == 0 {
                     bar.set_network(network().into());
                     bar.set_battery(battery().into());
+                }
+            }
+            // Alarms ring whether or not Clock is open.
+            if n % 5 == 0 {
+                for a in kalpa_shell::clockdata::take_due() {
+                    kalpa_shell::platform::spawn(&format!("kalpa-clock --ring {}", a.id));
                 }
             }
             if let Some(w) = widgets.upgrade() {

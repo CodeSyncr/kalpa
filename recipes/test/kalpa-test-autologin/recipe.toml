@@ -1,6 +1,6 @@
 name        = "kalpa-test-autologin"
 version     = "1"
-release     = 1
+release     = 2
 license     = ["MIT"]
 description = "Test images only: a 'kalpa' user logged straight into the desktop on tty1"
 arch        = ["x86_64", "aarch64"]

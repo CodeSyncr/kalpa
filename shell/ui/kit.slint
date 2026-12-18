@@ -1,0 +1,337 @@
+// Pieces for Kalpa's utility apps (ADR-0024): an app toolbar with the window
+// buttons, segmented tabs, a line graph, stat cards, a switch, a stepper and
+// a small dialog. Built on common.slint, in the Dawn style.
+
+import { Tokens } from "tokens.slint";
+import { Glyph, KButton, WindowControls, MoveArea } from "common.slint";
+
+// The top strip of an app: its glyph and name, whatever the app puts in
+// (`@children`), then minimise, maximise and close. Dragging it moves the
+// window; a double-click maximises.
+export component AppBar inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Tokens.accent;
+    in property <string> title;
+    in property <string> subtitle;
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+    height: 52px;
+    MoveArea {
+        start-move => { root.win-move(); }
+        toggle-maximize => { root.win-maximize(); }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Tokens.hairline;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 10px;
+        WindowControls {
+            close => { root.win-close(); }
+            minimize => { root.win-minimize(); }
+            fullscreen => { root.win-fullscreen(); }
+        }
+        Rectangle { width: 6px; }
+        Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            icon: root.icon;
+            tint: root.tint;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            // The name gives way first when the window is narrow.
+            min-width: 0px;
+            Text {
+                text: root.title;
+                font-size: 14.5px;
+                font-weight: 700;
+                color: Tokens.text;
+                overflow: elide;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                font-size: 11.5px;
+                color: Tokens.tertiary;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+}
+
+// Tabs as one rounded control: the current one is white and raised.
+export component Segmented inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> current;
+    callback picked(int);
+    height: 30px;
+    border-radius: 9px;
+    background: Tokens.control;
+    min-width: lay.preferred-width;
+    lay := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for it[i] in root.items: Rectangle {
+            border-radius: 7px;
+            background: i == root.current ? #FFFFFF : ta.has-hover ? Tokens.control-hover : transparent;
+            drop-shadow-blur: i == root.current ? 3px : 0px;
+            drop-shadow-color: #0000001a;
+            min-width: t.preferred-width + 24px;
+            t := Text {
+                text: it;
+                font-size: 12.5px;
+                font-weight: i == root.current ? 650 : 500;
+                color: i == root.current ? Tokens.text : Tokens.secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                    root.picked(i);
+                }
+            }
+        }
+    }
+}
+
+// A line graph: `commands` is an SVG path in a 100×40 box, made by the app
+// (kalpa_shell::kit::graph_path), with the area under it filled softly.
+export component Graph inherits Rectangle {
+    in property <string> line;
+    in property <string> area;
+    in property <color> tint: Tokens.accent;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 40;
+        commands: root.area;
+        fill: root.tint.with-alpha(0.14);
+        stroke: transparent;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 40;
+        commands: root.line;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        stroke-line-join: round;
+    }
+}
+
+// A card with a label, a big value, a detail line and a graph.
+export component StatCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> detail;
+    in property <string> line;
+    in property <string> area;
+    in property <color> tint: Tokens.accent;
+    background: #FFFFFF;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Tokens.hairline-strong;
+    min-height: 118px;
+    VerticalLayout {
+        padding: 14px;
+        padding-bottom: 10px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: Tokens.tertiary;
+        }
+        Text {
+            text: root.value;
+            font-size: 22px;
+            font-weight: 650;
+            color: Tokens.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.detail;
+            font-size: 11.5px;
+            color: Tokens.secondary;
+            overflow: elide;
+        }
+        Graph {
+            vertical-stretch: 1;
+            min-height: 34px;
+            line: root.line;
+            area: root.area;
+            tint: root.tint;
+        }
+    }
+}
+
+// An on/off switch.
+export component Switch inherits Rectangle {
+    in-out property <bool> on;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.on ? Tokens.accent : Tokens.control-hover;
+    animate background { duration: 120ms; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #FFFFFF;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000030;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
+}
+
+// − value +, for hours, minutes and the like.
+export component Stepper inherits Rectangle {
+    in property <string> text;
+    callback up();
+    callback down();
+    height: 34px;
+    width: 112px;
+    border-radius: 9px;
+    background: Tokens.control;
+    HorizontalLayout {
+        Rectangle {
+            width: 32px;
+            Text { text: "−"; font-size: 16px; color: Tokens.text; }
+            TouchArea { clicked => { root.down(); } }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            font-family: Tokens.font-mono;
+            font-size: 15px;
+            color: Tokens.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: 32px;
+            Text { text: "+"; font-size: 16px; color: Tokens.text; }
+            TouchArea { clicked => { root.up(); } }
+        }
+    }
+}
+
+// A round colour swatch; ringed when chosen.
+export component Swatch inherits Rectangle {
+    in property <color> paint;
+    in property <bool> chosen;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    border-width: root.chosen ? 2px : 0px;
+    border-color: Tokens.text;
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.paint;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A small window with a message, an optional text field and two buttons,
+// for Shortcuts' Ask and Show actions and the alarm.
+export component KDialog inherits Window {
+    in property <string> heading;
+    in property <string> body;
+    in property <bool> ask;
+    in property <string> ok-label: "OK";
+    in property <string> cancel-label: "Cancel";
+    in property <bool> show-cancel: true;
+    in-out property <string> answer;
+    callback ok(string);
+    callback cancel();
+    callback win-move();
+    title: root.heading;
+    // No title bar: the heading says it all. Drag the background to move it.
+    no-frame: true;
+    preferred-width: 420px;
+    min-height: lay.preferred-height;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+    MoveArea {
+        start-move => { root.win-move(); }
+    }
+    lay := VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+        Text {
+            text: root.heading;
+            font-family: Tokens.font-display;
+            font-size: 21px;
+            color: Tokens.text;
+            wrap: word-wrap;
+        }
+        if root.body != "": Text {
+            text: root.body;
+            font-size: 13.5px;
+            color: Tokens.secondary;
+            wrap: word-wrap;
+        }
+        if root.ask: Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: #FFFFFF;
+            border-width: 1.5px;
+            border-color: Tokens.accent;
+            input := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                text <=> root.answer;
+                font-size: 14px;
+                color: Tokens.text;
+                single-line: true;
+                vertical-alignment: center;
+                accepted => { root.ok(root.answer); }
+                init => { self.focus(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if root.show-cancel: KButton {
+                text: root.cancel-label;
+                clicked => { root.cancel(); }
+            }
+            KButton {
+                text: root.ok-label;
+                primary: true;
+                clicked => { root.ok(root.answer); }
+            }
+        }
+    }
+}

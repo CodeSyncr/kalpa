@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Shortcuts
+GenericName=Automation
+Comment=Make shortcuts that do several things at once
+Exec=kalpa-shortcuts
+Icon=org.kalpa.shortcuts
+Terminal=false
+Categories=Utility;
+Keywords=automation;automate;workflow;script;macro;
+StartupWMClass=org.kalpa.shortcuts
