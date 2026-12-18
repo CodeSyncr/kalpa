@@ -1,0 +1,18 @@
+name        = "libfontenc"
+version     = "1.1.10"
+release     = 1
+license     = ["MIT"]
+description = "X11 font encoding library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libfontenc-${version}.tar.xz"
+sha256 = "daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "zlib"]
+runtime = ["glibc", "zlib"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

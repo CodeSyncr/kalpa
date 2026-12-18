@@ -1,0 +1,18 @@
+name        = "font-noto-cjk"
+version     = "2.004"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Noto Sans CJK, regular and bold: Chinese, Japanese and Korean"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/notofonts/noto-cjk/releases/download/Sans${version}/03_NotoSansCJK-OTC.zip"
+sha256 = "528f4e1b25ff3badb0321b38d015d954c4c0de926c7830ef50e4a1948f6a3eed"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

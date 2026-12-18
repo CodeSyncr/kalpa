@@ -1,0 +1,18 @@
+name        = "bubblewrap"
+version     = "0.13.1"
+release     = 1
+license     = ["LGPL-2.0-or-later"]
+description = "Unprivileged sandboxes (web content, Flatpak)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/containers/bubblewrap/releases/download/v${version}/bubblewrap-${version}.tar.xz"
+sha256 = "0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "libcap"]
+runtime = ["glibc", "libcap"]
+
+[build]
+system = "meson"
+configure_args = ["-Dman=disabled", "-Dtests=false", "-Dselinux=disabled", "-Dbash_completion=disabled", "-Dzsh_completion=disabled"]

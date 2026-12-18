@@ -1,0 +1,17 @@
+name        = "libxcvt"
+version     = "0.1.3"
+release     = 1
+license     = ["MIT"]
+description = "VESA CVT display timings"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libxcvt-${version}.tar.xz"
+sha256 = "a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf"]
+runtime = ["glibc"]
+
+[build]
+system = "meson"

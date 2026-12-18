@@ -1,0 +1,18 @@
+name        = "libxrender"
+version     = "0.9.13"
+release     = 1
+license     = ["MIT"]
+description = "X11 RENDER extension library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXrender-${version}.tar.xz"
+sha256 = "3fe88c609df6782e1e7af2e4de36b2563d70cd70ff7dcb1cda561ad64912bb64"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "libx11"]
+runtime = ["glibc", "libx11"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

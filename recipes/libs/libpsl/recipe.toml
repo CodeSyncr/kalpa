@@ -1,0 +1,18 @@
+name        = "libpsl"
+version     = "0.23.3"
+release     = 1
+license     = ["MIT"]
+description = "Public Suffix List (cookie and site boundaries)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/rockdaboot/libpsl/releases/download/${version}/libpsl-${version}.tar.gz"
+sha256 = "93941f85a1e7bd593fa94f299233cb5dfc91cd144fd9a78a6ceb75001c5b03be"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "icu"]
+runtime = ["glibc", "icu"]
+
+[build]
+system = "meson"
+configure_args = ["-Druntime=libicu", "-Dbuiltin=true", "-Dtests=false", "-Ddocs=false"]

@@ -1,0 +1,18 @@
+name        = "libxrandr"
+version     = "1.5.5"
+release     = 1
+license     = ["MIT"]
+description = "X11 RandR extension library"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXrandr-${version}.tar.xz"
+sha256 = "72b922c2e765434e9e9f0960148070bd4504b288263e2868a4ccce1b7cf2767a"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "libx11", "libxext", "libxrender"]
+runtime = ["glibc", "libx11", "libxext", "libxrender"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static"]

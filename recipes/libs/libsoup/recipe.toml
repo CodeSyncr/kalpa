@@ -1,0 +1,18 @@
+name        = "libsoup"
+version     = "3.8.2"
+release     = 1
+license     = ["LGPL-2.0-or-later"]
+description = "HTTP client library (WebKit's network stack)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/libsoup/3.8/libsoup-${version}.tar.xz"
+sha256 = "9e15633566bf262f052a7cd5b873538df83477b966ac5c7ca9705b2d0bad9570"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "glib", "libpsl", "nghttp2", "sqlite", "brotli", "zlib"]
+runtime = ["glibc", "glib", "glib-networking", "libpsl", "nghttp2", "sqlite", "brotli", "zlib"]
+
+[build]
+system = "meson"
+configure_args = ["-Dgssapi=disabled", "-Dntlm=disabled", "-Dbrotli=enabled", "-Dzstd=disabled", "-Dtls_check=false", "-Dintrospection=disabled", "-Dvapi=disabled", "-Ddocs=disabled", "-Dtests=false", "-Dautobahn=disabled", "-Dsysprof=disabled", "-Dpkcs11_tests=disabled"]

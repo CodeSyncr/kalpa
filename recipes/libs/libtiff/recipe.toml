@@ -1,0 +1,18 @@
+name        = "libtiff"
+version     = "4.7.2"
+release     = 1
+license     = ["libtiff"]
+description = "TIFF images (GTK4 textures)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.osgeo.org/libtiff/tiff-${version}.tar.xz"
+sha256 = "4996f0c4f93094719b1ca5c6279b20e588773ba8a247533e486416fb662ddb88"
+
+[deps]
+build   = ["cmake", "ninja", "zlib", "libjpeg-turbo", "zstd", "xz"]
+runtime = ["glibc", "zlib", "libjpeg-turbo", "zstd", "xz"]
+
+[build]
+system = "cmake"
+configure_args = ["-Dtiff-docs=OFF", "-Dtiff-tests=OFF", "-Dtiff-tools=OFF", "-Dtiff-contrib=OFF", "-Djbig=OFF", "-Dlerc=OFF", "-Dwebp=OFF", "-Dlibdeflate=OFF"]

@@ -1,0 +1,18 @@
+name        = "xterm"
+version     = "414"
+release     = 1
+license     = ["MIT"]
+description = "X11 terminal (Gate 4's X11 app, through Xwayland)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://invisible-island.net/archives/xterm/xterm-${version}.tgz"
+sha256 = "1c51b31fa05e07cc4d9f18d72b1ceb5cb7bebb6575118f99e6fe2539467ad2b4"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "ncurses", "libx11", "libxt", "libxmu", "libxaw", "libxext", "libxpm", "libxft", "libxrender", "freetype", "fontconfig"]
+runtime = ["glibc", "ncurses", "libx11", "libxt", "libxmu", "libxaw", "libxext", "libxpm", "libxft", "libxrender", "freetype", "fontconfig"]
+
+[build]
+system = "autotools"
+configure_args = ["--enable-freetype", "--enable-wide-chars", "--enable-256-color", "--disable-luit", "--disable-setuid", "--disable-setgid", "--with-utempter=no", "--disable-desktop", "--disable-imake"]

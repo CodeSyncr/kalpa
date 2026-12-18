@@ -1,0 +1,18 @@
+name        = "gtk4"
+version     = "4.24.2"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "GTK 4 toolkit, Wayland only (Gate 4's GTK4 app is gtk4-demo)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/gtk/4.24/gtk-${version}.tar.xz"
+sha256 = "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "cairo", "pango", "harfbuzz", "fribidi", "gdk-pixbuf", "libepoxy", "graphene", "libxkbcommon", "wayland", "wayland-protocols", "libpng", "libtiff", "libjpeg-turbo", "libdrm", "mesa", "fontconfig", "freetype"]
+runtime = ["glibc", "glib", "cairo", "pango", "harfbuzz", "fribidi", "gdk-pixbuf", "libepoxy", "graphene", "libxkbcommon", "wayland", "libpng", "libtiff", "libjpeg-turbo", "libdrm", "mesa", "fontconfig", "freetype"]
+
+[build]
+system = "meson"
+configure_args = ["-Dx11-backend=false", "-Dwayland-backend=true", "-Dbroadway-backend=false", "-Dwin32-backend=false", "-Dmacos-backend=false", "-Dandroid-backend=false", "-Dmedia-gstreamer=disabled", "-Dprint-cpdb=disabled", "-Dprint-cups=disabled", "-Dvulkan=disabled", "-Dcloudproviders=disabled", "-Dsysprof=disabled", "-Dtracker=disabled", "-Dcolord=disabled", "-Daccesskit=disabled", "-Dintrospection=disabled", "-Ddocumentation=false", "-Dman-pages=false", "-Dbuild-demos=true", "-Dbuild-testsuite=false", "-Dbuild-examples=false", "-Dbuild-tests=false"]

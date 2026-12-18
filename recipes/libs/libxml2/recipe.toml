@@ -1,0 +1,19 @@
+name        = "libxml2"
+version     = "2.15.4"
+release     = 1
+license     = ["MIT"]
+description = "XML parser"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/libxml2/2.15/libxml2-${version}.tar.xz"
+sha256 = "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821"
+patches = ["no-git-describe.patch"]
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "zlib"]
+runtime = ["glibc", "zlib"]
+
+[build]
+system = "meson"
+configure_args = ["-Dpython=disabled", "-Dreadline=disabled", "-Dhistory=disabled", "-Ddocs=disabled", "-Dhttp=disabled", "-Dzlib=enabled", "-Dicu=disabled"]

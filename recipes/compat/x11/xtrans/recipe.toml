@@ -1,0 +1,18 @@
+name        = "xtrans"
+version     = "1.6.0"
+release     = 1
+license     = ["MIT"]
+description = "X11 transport code (headers)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/xtrans-${version}.tar.xz"
+sha256 = "faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92"
+
+[deps]
+build   = ["pkgconf"]
+runtime = []
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-specs", "--disable-docs", "--without-xmlto", "--without-fop"]

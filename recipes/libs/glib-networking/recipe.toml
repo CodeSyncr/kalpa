@@ -1,0 +1,18 @@
+name        = "glib-networking"
+version     = "2.90.1"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "TLS for GLib's network code, through OpenSSL"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/glib-networking/2.90/glib-networking-${version}.tar.xz"
+sha256 = "ea95636590098355a05e3027579dba1a9a950b05e456b2488ea03d82e4b6c18a"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "glib", "openssl"]
+runtime = ["glibc", "glib", "openssl", "ca-certificates"]
+
+[build]
+system = "meson"
+configure_args = ["-Dgnutls=disabled", "-Dopenssl=enabled", "-Dlibproxy=disabled", "-Dgnome_proxy=disabled", "-Denvironment_proxy=enabled", "-Dtests=false"]

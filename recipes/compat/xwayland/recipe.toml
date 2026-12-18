@@ -1,0 +1,18 @@
+name        = "xwayland"
+version     = "24.1.15"
+release     = 1
+license     = ["MIT"]
+description = "X server for running X11 apps on the Wayland compositor"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/xserver/xwayland-${version}.tar.xz"
+sha256 = "7311b4bcda22cfc19cb99680eb1c35cfc1ea885981310639f0429fe2948c122e"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "xorgproto", "xtrans", "libxau", "libxkbfile", "libxfont2", "libfontenc", "libxcvt", "libxshmfence", "pixman", "libdrm", "libepoxy", "mesa", "wayland", "wayland-protocols", "openssl"]
+runtime = ["glibc", "libxau", "libxkbfile", "libxfont2", "libfontenc", "libxcvt", "libxshmfence", "pixman", "libdrm", "libepoxy", "mesa", "wayland", "openssl", "xkbcomp", "xkeyboard-config"]
+
+[build]
+system = "meson"
+configure_args = ["-Dglamor=true", "-Dxwayland_ei=false", "-Dxvfb=false", "-Dglx=false", "-Dxdmcp=false", "-Dxdm-auth-1=false", "-Dsecure-rpc=false", "-Dsha1=libcrypto", "-Ddri3=true", "-Dlibdecor=false", "-Dxselinux=false", "-Ddocs=false", "-Ddevel-docs=false", "-Ddocs-pdf=false", "-Dxkb_dir=/usr/share/X11/xkb", "-Dxkb_output_dir=/var/lib/xkb", "-Dxkb_bin_dir=/usr/bin"]

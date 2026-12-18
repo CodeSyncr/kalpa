@@ -1,6 +1,6 @@
 name        = "freetype"
 version     = "2.15.0"
-release     = 1
+release     = 2
 license     = ["FTL", "GPL-2.0-or-later"]
 description = "Font rasterizer"
 arch        = ["x86_64", "aarch64"]
@@ -10,9 +10,9 @@ url    = "https://download.savannah.gnu.org/releases/freetype/freetype-${version
 sha256 = "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5"
 
 [deps]
-build   = ["zlib", "bzip2", "libpng"]
-runtime = ["glibc", "zlib", "bzip2", "libpng"]
+build   = ["pkgconf", "zlib", "bzip2", "libpng", "brotli"]
+runtime = ["glibc", "zlib", "bzip2", "libpng", "brotli"]
 
 [build]
 system = "autotools"
-configure_args = ["--disable-static", "--with-harfbuzz=no", "--with-brotli=no", "--with-png=yes", "--with-zlib=yes", "--with-bzip2=yes"]
+configure_args = ["--disable-static", "--with-harfbuzz=no", "--with-brotli=yes", "--with-png=yes", "--with-zlib=yes", "--with-bzip2=yes"]

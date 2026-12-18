@@ -1,0 +1,19 @@
+name        = "ruby"
+version     = "4.0.10"
+release     = 2
+license     = ["Ruby", "BSD-2-Clause"]
+description = "Ruby interpreter (WebKit's code generators)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://cache.ruby-lang.org/pub/ruby/4.0/ruby-${version}.tar.xz"
+sha256 = "1537f7a6003c436546ecab6b48b6e7725a9af2328f45a8af7f42f41c5df90ab8"
+
+[deps]
+# libyaml: psych, Ruby's YAML, which WebKit's generators need.
+build   = ["pkgconf", "openssl", "zlib", "libffi", "libxcrypt", "libyaml"]
+runtime = ["glibc", "openssl", "zlib", "libffi", "libxcrypt", "libyaml"]
+
+[build]
+system = "autotools"
+configure_args = ["--enable-shared", "--disable-rpath", "--disable-install-doc", "--disable-install-rdoc", "--disable-install-capi", "--without-gmp", "--without-valgrind"]

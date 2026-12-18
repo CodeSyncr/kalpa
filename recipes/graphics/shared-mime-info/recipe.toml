@@ -1,0 +1,18 @@
+name        = "shared-mime-info"
+version     = "2.5.1"
+release     = 1
+license     = ["GPL-2.0-or-later"]
+description = "The freedesktop.org file type database, with its cache built in"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/${version}/shared-mime-info-${version}.tar.bz2"
+sha256 = "b75b420da9b0be9a3d99b1bee6ed87957b56ab54583ac1a97fbd0dc98ddddb25"
+
+[deps]
+build   = ["pkgconf", "glib", "libxml2"]
+runtime = ["glibc", "gcc-libs", "glib", "libxml2"]
+
+[build]
+system = "custom"
+script = "build.sh"

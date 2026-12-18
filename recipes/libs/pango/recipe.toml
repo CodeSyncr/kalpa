@@ -1,0 +1,18 @@
+name        = "pango"
+version     = "1.58.3"
+release     = 1
+license     = ["LGPL-2.0-or-later"]
+description = "Text layout (GTK4)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/pango/1.58/pango-${version}.tar.xz"
+sha256 = "bab2411e28bfa926997be9846761ca67f6eb333f57d3bd6ef27fc576f9a38aac"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "glib", "harfbuzz", "fribidi", "cairo", "freetype", "fontconfig"]
+runtime = ["glibc", "glib", "harfbuzz", "fribidi", "cairo", "freetype", "fontconfig"]
+
+[build]
+system = "meson"
+configure_args = ["-Dintrospection=disabled", "-Dbuild-testsuite=false", "-Dbuild-examples=false", "-Dfontconfig=enabled", "-Dfreetype=enabled", "-Dcairo=enabled", "-Dxft=disabled", "-Dlibthai=disabled", "-Dsysprof=disabled"]

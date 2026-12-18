@@ -1,0 +1,18 @@
+name        = "libxfont2"
+version     = "2.0.10"
+release     = 1
+license     = ["MIT"]
+description = "X11 font rasteriser (Xwayland)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.x.org/archive/individual/lib/libXfont2-${version}.tar.xz"
+sha256 = "cef1f4ad9cd69f439bb1ac484bdc8f9d7f8e70215b92d8ca86b96e31513e5f9c"
+
+[deps]
+build   = ["pkgconf", "xorgproto", "xtrans", "libfontenc", "freetype", "zlib", "bzip2"]
+runtime = ["glibc", "libfontenc", "freetype", "zlib", "bzip2"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-devel-docs", "--without-xmlto", "--without-fop"]

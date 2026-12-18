@@ -1,0 +1,18 @@
+name        = "libepoxy"
+version     = "1.5.10"
+release     = 1
+license     = ["MIT"]
+description = "OpenGL and EGL function loader"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/libepoxy/1.5/libepoxy-${version}.tar.xz"
+sha256 = "072cda4b59dd098bba8c2363a6247299db1fa89411dc221c8b81b8ee8192e623"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "mesa"]
+runtime = ["glibc", "mesa"]
+
+[build]
+system = "meson"
+configure_args = ["-Dglx=no", "-Dx11=false", "-Degl=yes", "-Dtests=false", "-Ddocs=false"]

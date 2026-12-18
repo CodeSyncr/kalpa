@@ -1,0 +1,18 @@
+name        = "graphene"
+version     = "1.10.8"
+release     = 1
+license     = ["MIT"]
+description = "Vector and matrix maths (GTK4)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/graphene/1.10/graphene-${version}.tar.xz"
+sha256 = "a37bb0e78a419dcbeaa9c7027bcff52f5ec2367c25ec859da31dfde2928f279a"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "glib"]
+runtime = ["glibc", "glib"]
+
+[build]
+system = "meson"
+configure_args = ["-Dtests=false", "-Dinstalled_tests=false", "-Dintrospection=disabled", "-Dgtk_doc=false"]
