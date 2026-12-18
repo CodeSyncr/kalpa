@@ -47,6 +47,8 @@ Usage:
   kalpa publish IMAGE [--channel C] make a composed image the channel's latest update
   kalpa gate2 IMAGE [--secure-boot] run the Phase 2 gate (updates, rollback, power cut, tampering) in QEMU
   kalpa gate3 IMAGE [--venus]       run the Phase 3 gate (kmscube, vkcube, audio, Bluetooth, Devanagari) in QEMU
+  kalpa gate4 IMAGE [--no-compose]  run the Phase 4 gate (session, apps at 150%, window management, hotplug, suspend);
+                                    on a Mac, QEMU runs on the Mac's own CPU
   kalpa flash IMAGE DEVICE          write a composed image to a USB stick or SD card
   kalpa export IMAGE FILE           copy a composed image out (for Raspberry Pi Imager, Etcher, UTM)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
@@ -61,6 +63,7 @@ Environment:
   KALPA_ROOT   repo root (default: found by walking up from the current directory)
   KALPA_KEY    signing key (default: keys/kalpa-dev.key)
   KALPA_CACHE  source cache (default: .cache/sources)
+  KALPA_CARGO_HOME  crates shared by cargo builds (default: cargo-home next to the source cache)
   KALPA_OUT    packages and work trees (default: out)
 `
 
@@ -123,6 +126,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdGate2(rest, stdout, stderr)
 	case "gate3":
 		return cmdGate3(rest, stdout, stderr)
+	case "gate4":
+		return cmdGate4(rest, stdout, stderr)
 	case "flash":
 		return cmdFlash(rest, stdout)
 	case "export":
@@ -319,6 +324,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	jobs := fs.Int("jobs", runtime.NumCPU(), "parallel jobs per build")
 	hostTools := fs.Bool("host-tools", false, "build every target with the host's tools, overriding kalpa.toml build.host")
 	keep := fs.Bool("keep-work", false, "keep the work directory after a build")
+	resume := fs.Bool("resume", false, "carry on an interrupted build in its work directory (long builds)")
 	noDeps := fs.Bool("no-deps", false, "build only the named recipes, not their in-repo build dependencies")
 	force := fs.Bool("force", false, "rebuild even when an up-to-date package exists")
 	targets, err := parse(fs, args)
@@ -359,17 +365,23 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if cacheDir == "" {
 		cacheDir = filepath.Join(root, ".cache", "sources")
 	}
+	cargoHome := os.Getenv("KALPA_CARGO_HOME")
+	if cargoHome == "" {
+		cargoHome = filepath.Join(filepath.Dir(cacheDir), "cargo-home")
+	}
 	opts := build.Options{
-		Arch:     *arch,
-		PkgDir:   filepath.Join(outDir(root), "packages", *arch),
-		WorkDir:  filepath.Join(outDir(root), "work", *arch),
-		Cache:    &source.Cache{Dir: cacheDir, Log: stderr},
-		Signer:   signer,
-		Sandbox:  sb,
-		Jobs:     *jobs,
-		Base:     cfg.Build.Base,
-		KeepWork: *keep,
-		Log:      stderr,
+		Arch:      *arch,
+		PkgDir:    filepath.Join(outDir(root), "packages", *arch),
+		WorkDir:   filepath.Join(outDir(root), "work", *arch),
+		Cache:     &source.Cache{Dir: cacheDir, Log: stderr},
+		Signer:    signer,
+		Sandbox:   sb,
+		Jobs:      *jobs,
+		Base:      cfg.Build.Base,
+		KeepWork:  *keep,
+		Resume:    *resume,
+		CargoHome: cargoHome,
+		Log:       stderr,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

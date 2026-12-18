@@ -44,6 +44,17 @@ type Options struct {
 	RepoSrc   string                 // absolute folder of a repo: source
 	SkipSrc   func(name string) bool // files of RepoSrc left out of the build
 	KeepWork  bool
+	// Resume picks up an interrupted build: the work folder's source,
+	// sysroot and objects are kept (unpacking them again would give them new
+	// times and rebuild everything), and the build system carries on where it
+	// stopped. For long builds; a work folder from another recipe hash is
+	// started clean.
+	Resume bool
+	// CargoHome, if set, is a CARGO_HOME shared by cargo builds, so crates
+	// are downloaded once rather than by every build. Cargo checks each
+	// crate against the lock file's checksum when it downloads it, and its
+	// own lock in this folder keeps builds that run at once apart.
+	CargoHome string
 	Log       io.Writer
 }
 
@@ -116,7 +127,28 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	}
 
 	work := filepath.Join(o.WorkDir, r.Name)
-	if err := os.RemoveAll(work); err != nil {
+	hashFile := filepath.Join(work, ".recipe-hash")
+	resume := false
+	if o.Resume {
+		if _, err := os.Stat(filepath.Join(work, "obj")); err == nil {
+			prev, err := os.ReadFile(hashFile)
+			switch {
+			case err == nil && strings.TrimSpace(string(prev)) != recipeHash:
+				o.logf("    resume: the work folder is from another recipe hash; starting clean")
+			case err != nil:
+				o.logf("    resume: no recipe hash recorded in the work folder; resuming anyway")
+				resume = true
+			default:
+				resume = true
+			}
+		}
+	}
+	if resume {
+		o.logf("    resuming in %s", work)
+		if err := os.RemoveAll(filepath.Join(work, "dest")); err != nil {
+			return nil, err
+		}
+	} else if err := os.RemoveAll(work); err != nil {
 		return nil, err
 	}
 	dirs := map[string]string{}
@@ -126,10 +158,15 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 			return nil, err
 		}
 	}
+	if err := os.WriteFile(hashFile, []byte(recipeHash+"\n"), 0o644); err != nil {
+		return nil, err
+	}
 	if !o.KeepWork {
 		defer os.RemoveAll(work)
 	}
-	if o.RepoSrc != "" {
+	if resume {
+		// The source is already in place.
+	} else if o.RepoSrc != "" {
 		if err := copyTreeSkip(o.RepoSrc, dirs["src"], o.SkipSrc); err != nil {
 			return nil, err
 		}
@@ -155,8 +192,10 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	// bound at /sysroot, with its tools/ folder also at /tools.
 	// Sysroot mode: the deps tree is the whole root.
 	root, deps := "", filepath.Join(work, "deps")
-	if err := o.assembleSysroot(set, r, deps, o.HostTools); err != nil {
-		return nil, err
+	if !resume {
+		if err := o.assembleSysroot(set, r, deps, o.HostTools); err != nil {
+			return nil, err
+		}
 	}
 	if !o.HostTools {
 		root = deps
@@ -176,6 +215,14 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		{Src: dirs["dest"], Dst: builder.DestDir, RW: true},
 		{Src: dirs["home"], Dst: builder.HomeDir, RW: true},
 		{Src: recipeDir, Dst: builder.RecipeDir},
+	}
+	if o.CargoHome != "" && r.Build.System == "cargo" {
+		for _, d := range []string{o.CargoHome, filepath.Join(dirs["home"], "cargo")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return nil, err
+			}
+		}
+		binds = append(binds, sandbox.Bind{Src: o.CargoHome, Dst: builder.HomeDir + "/cargo", RW: true})
 	}
 	for _, in := range o.Inputs {
 		binds = append(binds, sandbox.Bind{Src: in, Dst: builder.InputsDir + "/" + filepath.Base(in)})
@@ -417,7 +464,7 @@ func (o *Options) assembleSysroot(set *recipe.Set, r *recipe.Recipe, root string
 }
 
 // packagesIn opens every .kpk in dir, keyed by package name. If a name has
-// several builds, the highest release wins.
+// several builds, the newest (version, then release) wins.
 func packagesIn(dir string) (map[string]*repo.Package, error) {
 	files, _ := filepath.Glob(filepath.Join(dir, "*.kpk"))
 	sort.Strings(files)
@@ -427,7 +474,7 @@ func packagesIn(dir string) (map[string]*repo.Package, error) {
 		if err != nil {
 			return nil, err
 		}
-		if cur, ok := out[p.Meta.Name]; !ok || p.Meta.Release >= cur.Meta.Release {
+		if cur, ok := out[p.Meta.Name]; !ok || p.Meta.Newer(&cur.Meta) {
 			out[p.Meta.Name] = p
 		}
 	}
