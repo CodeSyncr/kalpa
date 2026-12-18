@@ -330,7 +330,7 @@ func (o *Options) resolve() ([]*repo.Package, error) {
 		if err != nil {
 			return nil, err
 		}
-		if cur, ok := have[p.Meta.Name]; !ok || p.Meta.Release >= cur.Meta.Release {
+		if cur, ok := have[p.Meta.Name]; !ok || p.Meta.Newer(&cur.Meta) {
 			have[p.Meta.Name] = p
 		}
 	}

@@ -85,6 +85,9 @@ type gate struct {
 	env                                    []string // added to QEMU's environment
 	im                                     *image.Image
 	secure                                 bool
+	native                                 bool   // QEMU on the Mac's own CPU (Apple hypervisor), not in the build container
+	mem                                    string // MiB; default 2048
+	cmdline                                string // kernel arguments for every boot, in place of the serial console default
 	out                                    io.Writer
 	v                                      []string // test versions N..N+4
 	results                                []string
@@ -100,7 +103,11 @@ func (g *gate) pass(format string, a ...any) {
 }
 
 func (g *gate) kalpa(args ...string) error {
-	cmd := exec.Command("kalpa", args...)
+	self, err := os.Executable()
+	if err != nil {
+		self = "kalpa"
+	}
+	cmd := exec.Command(self, args...)
 	cmd.Stdout, cmd.Stderr = g.out, g.out
 	return cmd.Run()
 }
@@ -153,18 +160,26 @@ type vm struct {
 
 func (g *gate) boot() (*vm, error) {
 	g.boots++
-	qargs, err := firmwareArgs(g.root, g.im, filepath.Join(g.work, "fw"), "2048", g.secure, false)
+	mem := g.mem
+	if mem == "" {
+		mem = "2048"
+	}
+	qargs, err := firmwareArgs(g.root, g.im, filepath.Join(g.work, "fw"), mem, g.secure, g.native)
 	if err != nil {
 		return nil, err
 	}
 	serial := map[string]string{"x86_64": "ttyS0", "aarch64": "ttyAMA0"}[g.im.Arch]
+	cmdline := "console=tty0 console=" + serial + ",,115200"
+	if g.cmdline != "" {
+		cmdline = g.cmdline
+	}
 	qargs = append(qargs,
 		"-drive", "file="+g.disk+",format=raw,if=virtio",
 		"-nic", "user,model=virtio-net-pci",
 		"-device", "virtio-rng-pci",
 		// Without Secure Boot, systemd-stub takes this extra; with it, the
 		// image's own command line already has a serial console.
-		"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 console="+serial+",,115200",
+		"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra="+cmdline,
 		"-serial", "mon:stdio", "-no-reboot")
 	if g.gl {
 		qargs = append(qargs, "-display", "sdl,gl=on")
