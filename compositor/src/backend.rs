@@ -196,6 +196,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_pointer_focus();
         let _ = state.dh.flush_clients();
     })?;
     Ok(())

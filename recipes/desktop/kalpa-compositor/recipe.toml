@@ -1,6 +1,6 @@
 name        = "kalpa-compositor"
 version     = "0.2.0"
-release     = 4
+release     = 5
 license     = ["MIT", "Apache-2.0"]
 description = "Kalpa's Wayland compositor, on Smithay"
 arch        = ["x86_64", "aarch64"]

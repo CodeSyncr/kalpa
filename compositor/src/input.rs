@@ -261,6 +261,24 @@ impl Kalpa {
         ptr.frame(self);
     }
 
+    /// What is under a pointer that stays still can change too: a window
+    /// opens, closes or moves there. Tell the clients, or a click without
+    /// moving first goes to the wrong one, or to none.
+    pub fn refresh_pointer_focus(&mut self) {
+        let ptr = self.pointer.clone();
+        if ptr.is_grabbed() {
+            return;
+        }
+        let pos = ptr.current_location();
+        let under = self.surface_under(pos);
+        if ptr.current_focus().as_ref() == under.as_ref().map(|(s, _)| s) {
+            return;
+        }
+        self.reset_cursor_on_focus_change(&under);
+        ptr.motion(self, under, &MotionEvent { location: pos, serial: SERIAL_COUNTER.next_serial(), time: 0 });
+        ptr.frame(self);
+    }
+
     /// Back to the arrow when the pointer moves onto another surface (or a
     /// title bar): a client that never sets a cursor, like the shell, would
     /// otherwise show the last client's. One that does set it on enter.
