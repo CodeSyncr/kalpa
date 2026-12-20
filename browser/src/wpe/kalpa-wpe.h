@@ -131,6 +131,16 @@ void kalpa_web_fullscreen_done(WebKitWebView *web, int on);
 /* The tab's area in logical pixels and the output scale (1.5 at 150%). */
 void kalpa_web_resize(WebKitWebView *web, int width, int height, double scale);
 void kalpa_web_set_visible(WebKitWebView *web, int visible);
+
+/* A monitor, new or changed: place and size in logical pixels, size in
+ * millimetres, refresh rate in mHz (-1 if not known). `output` is never 0. */
+void kalpa_screen_set(uint32_t output, int x, int y, int width, int height, int width_mm, int height_mm, double scale, int refresh);
+void kalpa_screen_removed(uint32_t output);
+/* Which of these the machine has now. */
+void kalpa_input_devices(int mouse, int keyboard);
+/* The monitor the page's window is on. */
+void kalpa_web_set_output(WebKitWebView *web, uint32_t output);
+
 /* Keyboard focus (and the window being the active one). */
 void kalpa_web_focus(WebKitWebView *web, int focused);
 

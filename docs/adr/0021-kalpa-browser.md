@@ -128,6 +128,29 @@ through the C glue's `ask` callback:
 A question belongs to its tab. It waits while another tab is showing, blocks only its own page
 (the toolbar and other tabs still work), and is cancelled when its tab closes.
 
-Not yet: notifications and location (see above). Video, audio and the camera also need WebKit
-built with GStreamer, which it isn't yet (`-DUSE_GSTREAMER=OFF` in the wpewebkit recipe), so
-`<video>` and `<audio>` don't play.
+Not yet: notifications and location (see above). Video, audio and the camera came later, with
+WebKit built with GStreamer and FFmpeg's decoders (ADR-0027).
+
+## Update, 2026-12-19: what pages are told about the computer
+
+A browser that brings its own WPEPlatform must also describe the machine to WebKit, which passes it
+on to pages. Ours left out several things, and WebKit's fallbacks were wrong for a desktop:
+
+- **Screens.** With no `WPEScreen`, WebKit gives the page's own size as the screen's. The glue now
+  has one for each Wayland output (place, size, scale, refresh rate), and each window knows which
+  one it is on. WebKit reads a screen only when it is added, so a changed screen replaces the old
+  one.
+- **Mouse and keyboard.** WPEPlatform starts with no input devices, so pages were told there was no
+  mouse (`hover` and `pointer: fine` were false). The glue now passes on what the Wayland seat has.
+  Touch is not claimed, because the browser doesn't handle it yet.
+- **The processor's name.** WebKit's user agent says `Linux aarch64`, which smart TVs also send:
+  YouTube took Kalpa for a Hisense TV. Kalpa says `Linux arm64`, the same processor's other name.
+  Nothing else in the user agent is changed, and it still names KalpaBrowser.
+- **Late site icons.** WPE announces them on the view (`notify::page-icons`); the
+  `favicon-changed` signal the glue waited for exists only in WebKitGTK.
+
+`window.outerWidth` and `outerHeight` are still the page's size: WebKit's WPE port fills them in
+itself.
+
+`KALPA_BROWSER_CONSOLE=1` prints pages' console messages and every request, with its status, on
+standard output.

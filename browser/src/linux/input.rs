@@ -99,7 +99,12 @@ impl CompositorHandler for WpeEngine {
         }
         wake();
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+        let Some((i, Part::Bar)) = self.surface_part(surface) else { return };
+        let Some(info) = self.output_state.info(output) else { return };
+        self.wins[i].output = info.id;
+        self.tell_output(i);
+    }
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
 
@@ -107,9 +112,17 @@ impl OutputHandler for WpeEngine {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.screen_changed(&output);
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.screen_changed(&output);
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if let Some(info) = self.output_state.info(&output) {
+            unsafe { ffi::kalpa_screen_removed(info.id) };
+        }
+    }
 }
 
 impl WindowHandler for WpeEngine {
@@ -186,6 +199,7 @@ impl SeatHandler for WpeEngine {
                 self.pointer = Some(p);
             }
         }
+        self.tell_devices();
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Keyboard {
@@ -202,6 +216,7 @@ impl SeatHandler for WpeEngine {
                 p.release();
             }
         }
+        self.tell_devices();
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
@@ -209,6 +224,11 @@ impl SeatHandler for WpeEngine {
 // ------------------------------------------------------------------ keyboard
 
 impl WpeEngine {
+    /// Pages may ask whether there is a mouse and a keyboard.
+    fn tell_devices(&self) {
+        unsafe { ffi::kalpa_input_devices(self.pointer.is_some() as i32, self.keyboard.is_some() as i32) };
+    }
+
     fn kb_index(&self) -> Option<usize> {
         self.kb_win.and_then(|w| self.win_index(w))
     }

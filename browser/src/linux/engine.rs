@@ -36,7 +36,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use wayland_client::{
     globals::GlobalList,
-    protocol::{wl_buffer, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
+    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface, wl_surface},
     Connection, QueueHandle,
 };
 use wayland_protocols::wp::{
@@ -110,6 +110,8 @@ pub(crate) struct Win {
     pub popup: Option<Popup>,
     pub size: (u32, u32),
     pub scale: f64,
+    /// The monitor it is on (the output's global name); 0 before it shows.
+    pub output: u32,
     pub bar_h: u32,
     pub configured: bool,
     pub activated: bool,
@@ -361,7 +363,10 @@ impl WpeEngine {
         if let Some(i) = self.win_index(win) {
             let w = &self.wins[i];
             let (cw, ch) = w.content_size();
-            unsafe { ffi::kalpa_web_resize(web, cw as i32, ch as i32, w.scale) };
+            unsafe {
+                ffi::kalpa_web_set_output(web, w.output);
+                ffi::kalpa_web_resize(web, cw as i32, ch as i32, w.scale);
+            }
         }
         unsafe { ffi::kalpa_web_set_visible(web, 0) };
         View { tab: id, web }
@@ -416,6 +421,7 @@ impl WpeEngine {
             popup: None,
             size: DEFAULT_SIZE,
             scale: 1.0,
+            output: 0,
             bar_h: 88,
             configured: false,
             activated: false,
@@ -516,6 +522,33 @@ impl WpeEngine {
         }
         // The main surface commits with the toolbar's next frame.
         w.main_frame_pending = false;
+    }
+
+    /// Tell WebKit of a monitor: pages see its size, not the page's own.
+    pub fn screen_changed(&self, output: &wl_output::WlOutput) {
+        let Some(info) = self.output_state.info(output) else { return };
+        let Some(mode) = info.modes.iter().find(|m| m.current) else { return };
+        let factor = info.scale_factor.max(1);
+        let (w, h) = info.logical_size.unwrap_or((mode.dimensions.0 / factor, mode.dimensions.1 / factor));
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let (x, y) = info.logical_position.unwrap_or(info.location);
+        let (mm_w, mm_h) = info.physical_size;
+        let refresh = if mode.refresh_rate > 0 { mode.refresh_rate } else { -1 };
+        // A turned monitor's mode is still the panel's: its longer side gives the scale.
+        let scale = mode.dimensions.0.max(mode.dimensions.1) as f64 / w.max(h) as f64;
+        unsafe { ffi::kalpa_screen_set(info.id, x, y, w, h, mm_w, mm_h, scale, refresh) };
+    }
+
+    /// Tell the window's pages which monitor it is on.
+    pub fn tell_output(&self, i: usize) {
+        let w = &self.wins[i];
+        for (win, web) in self.views.values() {
+            if *win == w.id {
+                unsafe { ffi::kalpa_web_set_output(*web, w.output) };
+            }
+        }
     }
 
     pub fn set_scale(&mut self, win: WinId, scale: f64) {
@@ -1190,6 +1223,7 @@ impl Engine for WpeEngine {
             Some(i) => {
                 let w = &self.wins[i];
                 let (cw, ch) = w.content_size();
+                unsafe { ffi::kalpa_web_set_output(web, w.output) };
                 (cw, ch, w.scale)
             }
             None => (DEFAULT_SIZE.0, DEFAULT_SIZE.1 - 88, 1.0),
@@ -1247,7 +1281,10 @@ impl Engine for WpeEngine {
         }
         w.active = Some(*v);
         w.page_cursor = "default".into();
-        unsafe { ffi::kalpa_web_set_visible(v.web, 1) };
+        unsafe {
+            ffi::kalpa_web_set_output(v.web, w.output);
+            ffi::kalpa_web_set_visible(v.web, 1);
+        }
         self.layout_win(i);
         // The other tab's question waits; this tab's comes back.
         if self.ask_open(i) {
