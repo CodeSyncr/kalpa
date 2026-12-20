@@ -161,8 +161,17 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	if err := os.WriteFile(hashFile, []byte(recipeHash+"\n"), 0o644); err != nil {
 		return nil, err
 	}
+	// Keep the work folder when the build fails, so a long build (WebKit) can
+	// carry on with --resume instead of starting again.
+	done := false
 	if !o.KeepWork {
-		defer os.RemoveAll(work)
+		defer func() {
+			if done {
+				os.RemoveAll(work)
+			} else {
+				o.logf("    kept %s; fix the failure and rerun with --resume to carry on", work)
+			}
+		}()
 	}
 	if resume {
 		// The source is already in place.
@@ -326,6 +335,7 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		written = append(written, p)
 	}
 	o.logf("    done in %s", time.Since(start).Round(time.Second))
+	done = true
 	return written, nil
 }
 
