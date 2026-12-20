@@ -1,0 +1,18 @@
+name        = "dav1d"
+version     = "1.5.5"
+release     = 1
+license     = ["BSD-2-Clause"]
+description = "AV1 decoder (FFmpeg decodes AV1 through it)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://downloads.videolan.org/pub/videolan/dav1d/${version}/dav1d-${version}.tar.xz"
+sha256 = "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "nasm"]
+runtime = ["glibc"]
+
+[build]
+system = "meson"
+configure_args = ["-Denable_tools=false", "-Denable_examples=false", "-Denable_tests=false", "-Denable_docs=false"]

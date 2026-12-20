@@ -1,0 +1,19 @@
+name        = "ffmpeg"
+version     = "8.1.4"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Audio and video decoders: H.264, H.265, VP8, VP9, AV1 (dav1d), AAC, MP3, Opus, Vorbis, FLAC and more (ADR-0027)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz"
+sha256 = "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
+
+[deps]
+build   = ["pkgconf", "nasm", "dav1d", "zlib", "bzip2"]
+runtime = ["glibc", "dav1d", "zlib", "bzip2"]
+
+[build]
+# FFmpeg's configure is its own, not autotools: it rejects --sysconfdir.
+system = "custom"
+script = "build.sh"

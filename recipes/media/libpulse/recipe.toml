@@ -1,0 +1,23 @@
+name        = "libpulse"
+version     = "17.0"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "PulseAudio's client library only (no daemon): apps reach PipeWire through pipewire-pulse"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-${version}.tar.xz"
+sha256 = "053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "libsndfile", "glib"]
+runtime = ["glibc", "libsndfile", "glib"]
+
+[build]
+system = "meson"
+# WebKit's sandbox lets the web process reach $XDG_RUNTIME_DIR/pulse/native,
+# not PipeWire's own socket, so web audio goes out as PulseAudio (ADR-0027).
+configure_args = [
+  "-Dauto_features=disabled", "-Ddaemon=false", "-Dclient=true", "-Dglib=enabled",
+  "-Ddoxygen=false", "-Dman=false", "-Dtests=false", "-Dgcov=false",
+]

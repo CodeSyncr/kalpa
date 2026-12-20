@@ -31,3 +31,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0024](0024-boot-animation-and-utility-apps.md) | The boot animation and Kalpa's utility apps | Accepted |
 | [0025](0025-kalpa-browser-on-the-mac.md) | Kalpa Browser on the Mac, and one browser core for both | Accepted |
 | [0026](0026-window-buttons-on-the-left.md) | Window buttons on the left, and the third one is full screen | Accepted |
+| [0027](0027-media-gstreamer-and-ffmpeg.md) | Media in Kalpa Browser: GStreamer with FFmpeg's decoders, every common format | Accepted |

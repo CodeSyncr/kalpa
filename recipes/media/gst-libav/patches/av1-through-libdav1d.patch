@@ -1,0 +1,54 @@
+gst-libav: decode AV1 in software through FFmpeg's libdav1d decoder
+
+gst-libav skips FFmpeg decoders that wrap external libraries, and FFmpeg's
+own AV1 decoder needs hardware. GStreamer's native dav1d plugin lives in
+gst-plugins-rs, which Kalpa does not build, so let libdav1d through and rank
+it primary.
+
+libdav1d allocates its own pictures and never calls get_buffer2, which is
+where gst-libav clears a frame's decode-only mark, so every decoded AV1
+frame was dropped ("No valid frames decoded before end of stream"). Clear
+the mark when a picture comes out for the frame instead.
+
+Kalpa-only; see ADR-0027.
+
+--- a/ext/libav/gstavviddec.c
++++ b/ext/libav/gstavviddec.c
+@@ -2065,6 +2065,15 @@
+   GST_LOG_OBJECT (ffmpegdec, "Got frame from ffmpeg, sfn # %"
+       G_GUINT32_FORMAT, output_frame->system_frame_number);
+ 
++  /* Kalpa: frames stay decode-only until get_buffer2 asks for them, but
++   * libdav1d allocates its own pictures and never calls get_buffer2, so
++   * every AV1 frame would be dropped. A picture came out for this frame,
++   * so it is real unless upstream marked it decode-only. */
++  if (!GST_BUFFER_FLAG_IS_SET (output_frame->input_buffer,
++          GST_BUFFER_FLAG_DECODE_ONLY))
++    GST_VIDEO_CODEC_FRAME_FLAG_UNSET (output_frame,
++        GST_VIDEO_CODEC_FRAME_FLAG_DECODE_ONLY);
++
+   /* also give back a buffer allocated by the frame, if any */
+   if (out_dframe) {
+     gst_buffer_replace (&output_frame->output_buffer, out_dframe->buffer);
+@@ -3028,8 +3037,11 @@
+ 
+     /* No decoders depending on external libraries (we don't build them, but
+      * people who build against an external ffmpeg might have them.
+-     * We have native gstreamer plugins for all of those libraries anyway. */
+-    if (!strncmp (in_plugin->name, "lib", 3)) {
++     * We have native gstreamer plugins for all of those libraries anyway.
++     * Kalpa: except libdav1d, for AV1 in software. GStreamer's own dav1d
++     * plugin is in gst-plugins-rs, which Kalpa doesn't build. */
++    if (!strncmp (in_plugin->name, "lib", 3)
++        && strcmp (in_plugin->name, "libdav1d")) {
+       GST_DEBUG
+           ("Not using external library decoder %s. Use the gstreamer-native ones instead.",
+           in_plugin->name);
+@@ -3145,6 +3157,7 @@
+       case AV_CODEC_ID_RV20:
+       case AV_CODEC_ID_RV30:
+       case AV_CODEC_ID_RV40:
++      case AV_CODEC_ID_AV1:     /* Kalpa: libdav1d, the only AV1 decoder here */
+         rank = GST_RANK_PRIMARY;
+         break;
+         /* DVVIDEO: we have a good dv decoder, fast on both ppc as well as x86.
