@@ -64,6 +64,35 @@ static uint64_t view_id(WPEView *view)
     return (uint64_t)(uintptr_t)g_object_get_data(G_OBJECT(view), ID_KEY);
 }
 
+/* ------------------------------------------------------------------- screens */
+
+/* The monitors, as the compositor describes them. Without them WebKit takes
+ * the page's own size for the screen's, which sites notice: they lay out
+ * pop-ups and pick video sizes by it, and some take it for a robot. */
+
+#define KALPA_TYPE_SCREEN (kalpa_screen_get_type())
+G_DECLARE_FINAL_TYPE(KalpaScreen, kalpa_screen, KALPA, SCREEN, WPEScreen)
+
+struct _KalpaScreen {
+    WPEScreen parent;
+    uint32_t output;
+};
+
+G_DEFINE_FINAL_TYPE(KalpaScreen, kalpa_screen, WPE_TYPE_SCREEN)
+
+static void kalpa_screen_init(KalpaScreen *self) { (void)self; }
+static void kalpa_screen_class_init(KalpaScreenClass *klass) { (void)klass; }
+
+static GPtrArray *screens; /* KalpaScreen, the first being the main one */
+
+static int screen_index(uint32_t output)
+{
+    for (guint i = 0; screens && i < screens->len; i++)
+        if (KALPA_SCREEN(g_ptr_array_index(screens, i))->output == output)
+            return (int)i;
+    return -1;
+}
+
 /* ------------------------------------------------------------------ toplevel */
 
 #define KALPA_TYPE_TOPLEVEL (kalpa_toplevel_get_type())
@@ -71,6 +100,7 @@ G_DECLARE_FINAL_TYPE(KalpaToplevel, kalpa_toplevel, KALPA, TOPLEVEL, WPEToplevel
 
 struct _KalpaToplevel {
     WPEToplevel parent;
+    uint32_t output; /* the monitor the window is on; 0 if not known */
 };
 
 G_DEFINE_FINAL_TYPE(KalpaToplevel, kalpa_toplevel, WPE_TYPE_TOPLEVEL)
@@ -95,10 +125,19 @@ static gboolean kalpa_toplevel_set_fullscreen(WPEToplevel *toplevel, gboolean fu
     return TRUE;
 }
 
+static WPEScreen *kalpa_toplevel_get_screen(WPEToplevel *toplevel)
+{
+    if (!screens || !screens->len)
+        return NULL;
+    int i = screen_index(KALPA_TOPLEVEL(toplevel)->output);
+    return g_ptr_array_index(screens, i < 0 ? 0 : i);
+}
+
 static void kalpa_toplevel_init(KalpaToplevel *self) { (void)self; }
 
 static void kalpa_toplevel_class_init(KalpaToplevelClass *klass)
 {
+    WPE_TOPLEVEL_CLASS(klass)->get_screen = kalpa_toplevel_get_screen;
     WPE_TOPLEVEL_CLASS(klass)->resize = kalpa_toplevel_resize;
     WPE_TOPLEVEL_CLASS(klass)->set_fullscreen = kalpa_toplevel_set_fullscreen;
 }
@@ -212,6 +251,18 @@ static WPEView *kalpa_display_create_view(WPEDisplay *d)
 static WPEToplevel *kalpa_display_create_toplevel(WPEDisplay *d, guint max_views)
 {
     return WPE_TOPLEVEL(g_object_new(KALPA_TYPE_TOPLEVEL, "display", d, "max-views", max_views, NULL));
+}
+
+static guint kalpa_display_get_n_screens(WPEDisplay *d)
+{
+    (void)d;
+    return screens ? screens->len : 0;
+}
+
+static WPEScreen *kalpa_display_get_screen(WPEDisplay *d, guint index)
+{
+    (void)d;
+    return screens && index < screens->len ? g_ptr_array_index(screens, index) : NULL;
 }
 
 static WPEKeymap *kalpa_display_get_keymap(WPEDisplay *d)
@@ -341,6 +392,8 @@ static void kalpa_display_class_init(KalpaDisplayClass *klass)
     display_class->connect = kalpa_display_connect;
     display_class->create_view = kalpa_display_create_view;
     display_class->create_toplevel = kalpa_display_create_toplevel;
+    display_class->get_n_screens = kalpa_display_get_n_screens;
+    display_class->get_screen = kalpa_display_get_screen;
     display_class->get_keymap = kalpa_display_get_keymap;
     display_class->get_clipboard = kalpa_display_get_clipboard;
     display_class->get_drm_device = kalpa_display_get_drm_device;
@@ -405,6 +458,40 @@ static gboolean on_load_failed(WebKitWebView *web, WebKitLoadEvent event, const 
     if (callbacks.failed)
         callbacks.failed((uint64_t)(uintptr_t)data, uri ? uri : "", error && error->message ? error->message : "The page could not be loaded.");
     return TRUE;
+}
+
+/* For developers (KALPA_BROWSER_CONSOLE=1): each request a page made, with
+ * its status and size, next to the page's console messages. */
+static gboolean developer_log(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = g_strcmp0(g_getenv("KALPA_BROWSER_CONSOLE"), "1") == 0;
+    return on;
+}
+
+static void on_resource_finished(WebKitWebResource *resource, gpointer data)
+{
+    (void)data;
+    WebKitURIResponse *r = webkit_web_resource_get_response(resource);
+    g_print("REQUEST %.1f %u %" G_GUINT64_FORMAT " %.200s\n", g_get_monotonic_time() / 1e6,
+        r ? webkit_uri_response_get_status_code(r) : 0,
+        r ? webkit_uri_response_get_content_length(r) : 0, webkit_web_resource_get_uri(resource));
+}
+
+static void on_resource_failed(WebKitWebResource *resource, GError *error, gpointer data)
+{
+    (void)data;
+    g_print("REQUEST %.1f failed (%s) %.200s\n", g_get_monotonic_time() / 1e6, error->message, webkit_web_resource_get_uri(resource));
+}
+
+static void on_resource(WebKitWebView *web, WebKitWebResource *resource, WebKitURIRequest *request, gpointer data)
+{
+    (void)web;
+    (void)request;
+    (void)data;
+    g_signal_connect(resource, "finished", G_CALLBACK(on_resource_finished), NULL);
+    g_signal_connect(resource, "failed", G_CALLBACK(on_resource_failed), NULL);
 }
 
 static void on_back_forward_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added, gpointer removed, gpointer web)
@@ -763,6 +850,7 @@ static WebKitUserContentManager *new_content_manager(void)
 }
 
 static WebKitWebView *on_create(WebKitWebView *web, WebKitNavigationAction *action, gpointer data);
+static void on_page_icons(WebKitWebView *web, GParamSpec *p, gpointer data);
 
 static void setup_view(WebKitWebView *web, uint64_t id)
 {
@@ -781,6 +869,7 @@ static void setup_view(WebKitWebView *web, uint64_t id)
     g_signal_connect(web, "notify::uri", G_CALLBACK(on_uri), data);
     g_signal_connect(web, "notify::estimated-load-progress", G_CALLBACK(on_progress), data);
     g_signal_connect(web, "notify::is-loading", G_CALLBACK(on_progress), data);
+    g_signal_connect(web, "notify::page-icons", G_CALLBACK(on_page_icons), data);
     g_signal_connect(web, "load-changed", G_CALLBACK(on_load_changed), data);
     g_signal_connect(web, "load-failed", G_CALLBACK(on_load_failed), data);
     g_signal_connect(web, "decide-policy", G_CALLBACK(on_decide_policy), data);
@@ -793,6 +882,8 @@ static void setup_view(WebKitWebView *web, uint64_t id)
     g_signal_connect(web, "permission-request", G_CALLBACK(on_permission), data);
     g_signal_connect(web, "authenticate", G_CALLBACK(on_authenticate), data);
     g_signal_connect(webkit_web_view_get_back_forward_list(web), "changed", G_CALLBACK(on_back_forward_changed), web);
+    if (developer_log())
+        g_signal_connect(web, "resource-load-started", G_CALLBACK(on_resource), NULL);
     WebKitFindController *fc = webkit_web_view_get_find_controller(web);
     g_signal_connect(fc, "found-text", G_CALLBACK(on_found), data);
     g_signal_connect(fc, "failed-to-find-text", G_CALLBACK(on_not_found), data);
@@ -1015,19 +1106,16 @@ void kalpa_web_fetch_icon(WebKitWebView *web)
     webkit_favicon_database_get_page_icons(db, uri, NULL, got_icons, (gpointer)(uintptr_t)web_id(web));
 }
 
-/* An icon arrived after the page loaded: send it to tabs still waiting. */
-static void on_favicon_changed(WebKitFaviconDatabase *db, const char *page_uri, const char *favicon_uri, gpointer data)
+/* An icon arrived after the page loaded: send it if the tab still waits. */
+static void on_page_icons(WebKitWebView *web, GParamSpec *p, gpointer data)
 {
-    (void)favicon_uri;
-    (void)data;
-    for (guint i = 0; i < views->len; i++) {
-        WebKitWebView *web = g_ptr_array_index(views, i);
-        const char *uri = webkit_web_view_get_uri(web);
-        if (g_object_get_data(G_OBJECT(web), ICON_KEY) && uri && page_uri && strcmp(uri, page_uri) == 0) {
-            g_object_set_data(G_OBJECT(web), ICON_KEY, NULL);
-            webkit_favicon_database_get_page_icons(db, uri, NULL, got_icons, (gpointer)(uintptr_t)web_id(web));
-        }
-    }
+    (void)p;
+    const char *uri = webkit_web_view_get_uri(web);
+    WebKitFaviconDatabase *db = favicons(web);
+    if (!uri || !db || !g_object_get_data(G_OBJECT(web), ICON_KEY) || !webkit_web_view_get_page_icons(web))
+        return;
+    g_object_set_data(G_OBJECT(web), ICON_KEY, NULL);
+    webkit_favicon_database_get_page_icons(db, uri, NULL, got_icons, data);
 }
 
 /* ------------------------------------------------------------------ kalpa:// */
@@ -1186,9 +1274,6 @@ int kalpa_wpe_init(const KalpaCallbacks *cb, const char *data_dir, const char *c
     setup_session(session);
     WebKitWebsiteDataManager *data = webkit_network_session_get_website_data_manager(session);
     webkit_website_data_manager_set_favicons_enabled(data, TRUE);
-    WebKitFaviconDatabase *db = webkit_website_data_manager_get_favicon_database(data);
-    if (db)
-        g_signal_connect(db, "favicon-changed", G_CALLBACK(on_favicon_changed), NULL);
 
     /* The browser's own pages: kalpa://newtab, history, settings, ... Only
      * the browser's pages may show them (not a site in a frame or link). */
@@ -1206,12 +1291,31 @@ int kalpa_wpe_init(const KalpaCallbacks *cb, const char *data_dir, const char *c
     webkit_settings_set_enable_developer_extras(settings, FALSE);
     webkit_settings_set_enable_smooth_scrolling(settings, TRUE);
     webkit_settings_set_enable_fullscreen(settings, TRUE);
+    // Media through GStreamer (ADR-0027): video and audio, Media Source
+    // (YouTube and most streaming sites), Web Audio, and camera and
+    // microphone, which each site still has to ask for (on_permission).
+    webkit_settings_set_enable_media(settings, TRUE);
+    webkit_settings_set_enable_mediasource(settings, TRUE);
+    webkit_settings_set_enable_webaudio(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
+    webkit_settings_set_enable_media_stream(settings, TRUE);
+    webkit_settings_set_media_playback_requires_user_gesture(settings, FALSE);
     webkit_settings_set_javascript_can_open_windows_automatically(settings, FALSE);
     webkit_settings_set_default_font_family(settings, "Inter Variable");
     webkit_settings_set_sans_serif_font_family(settings, "Inter Variable");
     webkit_settings_set_monospace_font_family(settings, "JetBrains Mono");
     webkit_settings_set_serif_font_family(settings, "Fraunces");
     webkit_settings_set_user_agent_with_application_details(settings, "KalpaBrowser", "0.2");
+    /* "Linux aarch64" is what smart TVs send: YouTube took Kalpa for a Hisense
+     * TV. arm64 is the same processor's other name, and reads as a computer. */
+    char **ua = g_strsplit(webkit_settings_get_user_agent(settings), "Linux aarch64", 2);
+    char *desktop = g_strjoinv("Linux arm64", ua);
+    webkit_settings_set_user_agent(settings, desktop);
+    g_free(desktop);
+    g_strfreev(ua);
+    // For developers: pages' console messages on standard output.
+    if (developer_log())
+        webkit_settings_set_enable_write_console_messages_to_stdout(settings, TRUE);
     return 0;
 }
 
@@ -1332,6 +1436,74 @@ void kalpa_web_resize(WebKitWebView *web, int width, int height, double scale)
         wpe_view_resized(view, width, height);
     if (!wpe_view_get_mapped(view))
         wpe_view_map(view);
+}
+
+static void screens_changed(void)
+{
+    for (guint i = 0; views && i < views->len; i++) {
+        WPEToplevel *toplevel = wpe_view_get_toplevel(webkit_web_view_get_wpe_view(g_ptr_array_index(views, i)));
+        if (toplevel)
+            wpe_toplevel_screen_changed(toplevel);
+    }
+}
+
+void kalpa_screen_set(uint32_t output, int x, int y, int width, int height, int width_mm, int height_mm, double scale, int refresh)
+{
+    static guint last_id;
+    int i = screen_index(output);
+    WPEScreen *old = i < 0 ? NULL : g_ptr_array_index(screens, i);
+    if (old && wpe_screen_get_x(old) == x && wpe_screen_get_y(old) == y && wpe_screen_get_width(old) == width
+        && wpe_screen_get_height(old) == height && wpe_screen_get_scale(old) == scale && wpe_screen_get_refresh_rate(old) == refresh)
+        return;
+    /* WebKit reads a screen once, when it is added: a changed one is a new
+     * one in the old one's place. */
+    WPEScreen *screen = WPE_SCREEN(g_object_new(KALPA_TYPE_SCREEN, "id", ++last_id, NULL));
+    KALPA_SCREEN(screen)->output = output;
+    wpe_screen_set_position(screen, x, y);
+    wpe_screen_set_size(screen, width, height);
+    wpe_screen_set_physical_size(screen, width_mm, height_mm);
+    wpe_screen_set_scale(screen, scale);
+    wpe_screen_set_refresh_rate(screen, refresh);
+    if (!screens)
+        screens = g_ptr_array_new();
+    if (old)
+        screens->pdata[i] = screen;
+    else
+        g_ptr_array_add(screens, screen);
+    wpe_display_screen_added(display, screen);
+    screens_changed();
+    if (old) {
+        wpe_display_screen_removed(display, old);
+        g_object_unref(old);
+    }
+}
+
+void kalpa_screen_removed(uint32_t output)
+{
+    int i = screen_index(output);
+    if (i < 0)
+        return;
+    WPEScreen *screen = g_ptr_array_remove_index(screens, (guint)i);
+    screens_changed();
+    wpe_display_screen_removed(display, screen);
+    g_object_unref(screen);
+}
+
+void kalpa_input_devices(int mouse, int keyboard)
+{
+    /* Pages ask: without this they are told there is no mouse, and hover
+     * menus and the like may not work. */
+    wpe_display_set_available_input_devices(display,
+        (mouse ? WPE_AVAILABLE_INPUT_DEVICE_MOUSE : 0) | (keyboard ? WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD : 0));
+}
+
+void kalpa_web_set_output(WebKitWebView *web, uint32_t output)
+{
+    WPEToplevel *toplevel = wpe_view_get_toplevel(webkit_web_view_get_wpe_view(web));
+    if (!toplevel || KALPA_TOPLEVEL(toplevel)->output == output)
+        return;
+    KALPA_TOPLEVEL(toplevel)->output = output;
+    wpe_toplevel_screen_changed(toplevel);
 }
 
 void kalpa_web_set_visible(WebKitWebView *web, int visible)

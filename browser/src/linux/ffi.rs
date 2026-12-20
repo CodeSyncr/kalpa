@@ -147,6 +147,10 @@ extern "C" {
     pub fn kalpa_web_fullscreen_done(web: *mut WebKitWebView, on: c_int);
     pub fn kalpa_web_resize(web: *mut WebKitWebView, width: c_int, height: c_int, scale: f64);
     pub fn kalpa_web_set_visible(web: *mut WebKitWebView, visible: c_int);
+    pub fn kalpa_screen_set(output: u32, x: c_int, y: c_int, width: c_int, height: c_int, width_mm: c_int, height_mm: c_int, scale: f64, refresh: c_int);
+    pub fn kalpa_screen_removed(output: u32);
+    pub fn kalpa_input_devices(mouse: c_int, keyboard: c_int);
+    pub fn kalpa_web_set_output(web: *mut WebKitWebView, output: u32);
     pub fn kalpa_web_focus(web: *mut WebKitWebView, focused: c_int);
     pub fn kalpa_web_pointer(web: *mut WebKitWebView, kind: c_int, time: u32, x: f64, y: f64, button: c_uint, modifiers: c_uint);
     pub fn kalpa_web_scroll(web: *mut WebKitWebView, time: u32, dx: f64, dy: f64, precise: c_int, stop: c_int, x: f64, y: f64, modifiers: c_uint);
