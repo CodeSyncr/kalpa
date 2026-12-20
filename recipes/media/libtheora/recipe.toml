@@ -1,0 +1,18 @@
+name        = "libtheora"
+version     = "1.2.0"
+release     = 1
+license     = ["BSD-3-Clause"]
+description = "Theora video codec (Ogg video); GStreamer decodes Theora with it, not FFmpeg"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://downloads.xiph.org/releases/theora/libtheora-${version}.tar.xz"
+sha256 = "ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec"
+
+[deps]
+build   = ["pkgconf", "libogg"]
+runtime = ["glibc", "libogg"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--disable-examples", "--disable-spec", "--disable-doc"]

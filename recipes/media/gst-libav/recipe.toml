@@ -1,0 +1,21 @@
+name        = "gst-libav"
+version     = "1.28.10"
+release     = 2
+license     = ["LGPL-2.1-or-later"]
+description = "GStreamer's FFmpeg decoders: H.264, H.265, VP8, VP9, AV1, AAC, MP3, Opus, Vorbis, FLAC and more"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-${version}.tar.xz"
+sha256 = "0a1988dff6fee52a238544187c58a843091d054b2c93bcb559cb505153930153"
+# GStreamer's own dav1d plugin is Rust (gst-plugins-rs); let gst-libav use
+# FFmpeg's dav1d decoder instead, so AV1 plays (ADR-0027).
+patches = ["av1-through-libdav1d.patch"]
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "gstreamer", "gst-plugins-base", "ffmpeg"]
+runtime = ["glibc", "glib", "gstreamer", "gst-plugins-base", "ffmpeg"]
+
+[build]
+system = "meson"
+configure_args = ["-Dtests=disabled", "-Ddoc=disabled", "-Dpackage-origin=https://github.com/CodeSyncr/kalpa"]

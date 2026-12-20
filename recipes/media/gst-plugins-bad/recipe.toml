@@ -1,0 +1,27 @@
+name        = "gst-plugins-bad"
+version     = "1.28.10"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "GStreamer's bad plugins WebKit needs: video parsers, MPEG-TS, captions, Opus parsing"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-${version}.tar.xz"
+sha256 = "d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "gstreamer", "gst-plugins-base", "orc", "opus"]
+runtime = ["glibc", "glib", "gstreamer", "gst-plugins-base", "orc", "opus"]
+
+[build]
+system = "meson"
+# The libraries (codecparsers, mpegts, play, transcoder) always build; of the
+# plugins only those WebKit asks for by name, and the demuxers around them.
+configure_args = [
+  "-Dauto_features=disabled",
+  "-Dvideoparsers=enabled", "-Dmpegtsdemux=enabled", "-Dmpegdemux=enabled", "-Divfparse=enabled", "-Dcodecalpha=enabled",
+  "-Ddebugutils=enabled", "-Dsubenc=enabled", "-Dclosedcaption=enabled", "-Dinter=enabled", "-Dopus=enabled",
+  "-Dorc=enabled", "-Dgpl=disabled",
+  "-Dexamples=disabled", "-Dtools=disabled", "-Dtests=disabled", "-Dintrospection=disabled", "-Dnls=disabled", "-Ddoc=disabled",
+  "-Dpackage-origin=https://github.com/CodeSyncr/kalpa",
+]

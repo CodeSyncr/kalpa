@@ -1,0 +1,17 @@
+name        = "nasm"
+version     = "3.02"
+release     = 1
+license     = ["BSD-2-Clause"]
+description = "x86 assembler (FFmpeg's and dav1d's x86 code)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.nasm.us/pub/nasm/releasebuilds/${version}/nasm-${version}.tar.xz"
+sha256 = "87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "autotools"

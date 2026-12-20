@@ -1,0 +1,30 @@
+name        = "gst-plugins-base"
+version     = "1.28.10"
+release     = 2
+license     = ["LGPL-2.1-or-later"]
+description = "GStreamer's base plugins and libraries: playback, conversion, GL, ALSA output, Ogg, Opus, Vorbis, Theora"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-${version}.tar.xz"
+sha256 = "b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "gstreamer", "orc", "alsa-lib", "libogg", "libvorbis", "libtheora", "opus", "mesa", "libdrm", "wayland", "wayland-protocols", "graphene", "zlib"]
+runtime = ["glibc", "glib", "gstreamer", "orc", "alsa-lib", "libogg", "libvorbis", "libtheora", "opus", "mesa", "libdrm", "wayland", "graphene", "zlib"]
+
+[build]
+system = "meson"
+# Only what's named here (auto_features=disabled), so the build doesn't depend
+# on what else is in the sysroot. GL is GLES 2 over EGL, as WebKit uses it.
+configure_args = [
+  "-Dauto_features=disabled",
+  "-Dapp=enabled", "-Daudioconvert=enabled", "-Daudiomixer=enabled", "-Daudiorate=enabled", "-Daudioresample=enabled",
+  "-Daudiotestsrc=enabled", "-Dcompositor=enabled", "-Dencoding=enabled", "-Dgio=enabled", "-Dgio-typefinder=enabled",
+  "-Doverlaycomposition=enabled", "-Dpbtypes=enabled", "-Dplayback=enabled", "-Drawparse=enabled", "-Dsubparse=enabled",
+  "-Dtypefind=enabled", "-Dvideoconvertscale=enabled", "-Dvideorate=enabled", "-Dvideotestsrc=enabled", "-Dvolume=enabled",
+  "-Dalsa=enabled", "-Dogg=enabled", "-Dopus=enabled", "-Dvorbis=enabled", "-Dtheora=enabled", "-Ddrm=enabled", "-Dorc=enabled",
+  "-Dgl=enabled", "-Dgl_api=gles2", "-Dgl_platform=egl", "-Dgl_winsys=wayland,egl,surfaceless", "-Dgl-graphene=enabled",
+  "-Dtools=enabled", "-Dexamples=disabled", "-Dtests=disabled", "-Dintrospection=disabled", "-Dnls=disabled", "-Ddoc=disabled",
+  "-Dpackage-origin=https://github.com/CodeSyncr/kalpa",
+]

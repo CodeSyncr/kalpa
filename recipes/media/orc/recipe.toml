@@ -1,0 +1,18 @@
+name        = "orc"
+version     = "0.4.44"
+release     = 1
+license     = ["BSD-2-Clause", "BSD-3-Clause"]
+description = "Optimised inner loops for GStreamer's video and audio conversion"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gstreamer.freedesktop.org/src/orc/orc-${version}.tar.xz"
+sha256 = "4aeb97aea2b58224029dc2b23d7d064cfa990cb4fb8c4da440bcbe9c95bc5d2d"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python"]
+runtime = ["glibc"]
+
+[build]
+system = "meson"
+configure_args = ["-Dorc-test=disabled", "-Dbenchmarks=disabled", "-Dexamples=disabled", "-Dhotdoc=disabled", "-Dtests=disabled", "-Dtools=enabled"]

@@ -1,6 +1,6 @@
 name        = "wpewebkit"
 version     = "2.54.5"
-release     = 1
+release     = 2
 license     = ["LGPL-2.1-or-later", "BSD-2-Clause"]
 description = "WPE WebKit, the web engine of Kalpa Browser (ADR-0021)"
 arch        = ["x86_64", "aarch64"]
@@ -10,18 +10,21 @@ url    = "https://wpewebkit.org/releases/wpewebkit-${version}.tar.xz"
 sha256 = "f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c"
 
 [deps]
-build   = ["cmake", "ninja", "pkgconf", "perl", "python", "ruby", "gperf", "glib", "harfbuzz", "icu", "freetype", "fontconfig", "libjpeg-turbo", "libpng", "libwebp", "libepoxy", "libgcrypt", "libgpg-error", "libtasn1", "libsoup", "libxml2", "libxslt", "sqlite", "lcms2", "libxkbcommon", "libdrm", "mesa", "wayland", "wayland-protocols", "systemd", "zlib", "libseccomp", "bubblewrap", "xdg-dbus-proxy"]
-runtime = ["glibc", "gcc-libs", "glib", "glib-networking", "harfbuzz", "icu", "freetype", "fontconfig", "font-noto-sans", "font-noto-devanagari", "font-noto-emoji", "libjpeg-turbo", "libpng", "libwebp", "libepoxy", "libgcrypt", "libgpg-error", "libtasn1", "libsoup", "libxml2", "libxslt", "sqlite", "lcms2", "libxkbcommon", "libdrm", "mesa", "wayland", "systemd", "zlib", "libseccomp", "bubblewrap", "xdg-dbus-proxy"]
+build   = ["cmake", "ninja", "pkgconf", "perl", "python", "ruby", "gperf", "glib", "harfbuzz", "icu", "freetype", "fontconfig", "libjpeg-turbo", "libpng", "libwebp", "libepoxy", "libgcrypt", "libgpg-error", "libtasn1", "libsoup", "libxml2", "libxslt", "sqlite", "lcms2", "libxkbcommon", "libdrm", "mesa", "wayland", "wayland-protocols", "systemd", "zlib", "libseccomp", "bubblewrap", "xdg-dbus-proxy", "gstreamer", "gst-plugins-base", "gst-plugins-bad"]
+runtime = ["glibc", "gcc-libs", "glib", "glib-networking", "harfbuzz", "icu", "freetype", "fontconfig", "font-noto-sans", "font-noto-devanagari", "font-noto-emoji", "libjpeg-turbo", "libpng", "libwebp", "libepoxy", "libgcrypt", "libgpg-error", "libtasn1", "libsoup", "libxml2", "libxslt", "sqlite", "lcms2", "libxkbcommon", "libdrm", "mesa", "wayland", "systemd", "zlib", "libseccomp", "bubblewrap", "xdg-dbus-proxy", "gstreamer", "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad", "gst-libav"]
 
 [build]
 system = "cmake"
-# WPE 2.0 API with WPEPlatform; the retiring libwpe API is off. Media (GStreamer),
-# accessibility, spell checking and speech are off until their recipes land (ADR-0021).
+# WPE 2.0 API with WPEPlatform; the retiring libwpe API is off. Media plays
+# through GStreamer, with FFmpeg's decoders through gst-libav (ADR-0027); the
+# plugins are loaded at run time, so they are runtime deps. WebRTC is off (it
+# would need libnice and more). Accessibility, spell checking and speech are
+# off until their recipes land (ADR-0021).
 configure_args = [
   "-DPORT=WPE",
   "-DENABLE_WPE_LEGACY_API=OFF", "-DENABLE_WPE_PLATFORM=ON",
   "-DENABLE_WPE_PLATFORM_WAYLAND=ON", "-DENABLE_WPE_PLATFORM_HEADLESS=ON", "-DENABLE_WPE_PLATFORM_DRM=OFF",
-  "-DUSE_GSTREAMER=OFF", "-DUSE_ATK=OFF", "-DENABLE_SPELLCHECK=OFF", "-DENABLE_SPEECH_SYNTHESIS=OFF",
+  "-DUSE_GSTREAMER=ON", "-DUSE_GSTREAMER_GL=ON", "-DUSE_GSTREAMER_WEBRTC=OFF", "-DENABLE_WEB_RTC=OFF", "-DUSE_ATK=OFF", "-DENABLE_SPELLCHECK=OFF", "-DENABLE_SPEECH_SYNTHESIS=OFF",
   "-DENABLE_GAMEPAD=OFF", "-DUSE_LIBHYPHEN=OFF", "-DUSE_AVIF=OFF", "-DUSE_JPEGXL=OFF", "-DUSE_LCMS=ON",
   "-DUSE_LIBBACKTRACE=OFF", "-DUSE_SYSPROF_CAPTURE=OFF", "-DUSE_SYSTEM_UNIFDEF=OFF",
   "-DENABLE_JOURNALD_LOG=ON", "-DENABLE_WEBDRIVER=ON", "-DENABLE_XSLT=ON",
