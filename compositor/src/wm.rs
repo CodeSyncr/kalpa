@@ -302,7 +302,7 @@ impl Kalpa {
             let ratio = if sw > 0 { bw as f64 / sw as f64 } else { 0.0 };
             let loc = self.space.element_location(w).unwrap_or_default();
             tracing::info!(
-                "window app_id={:?} title={:?} x11={} at={},{} size={}x{} surface={}x{} buffer={}x{} ratio={:.2} zone={:?}",
+                "window app_id={:?} title={:?} x11={} at={},{} size={}x{} surface={}x{} buffer={}x{} ratio={:.2} zone={:?} ssd={}",
                 win::app_id(w),
                 win::title(w),
                 w.is_x11(),
@@ -315,7 +315,8 @@ impl Kalpa {
                 bw,
                 bh,
                 ratio,
-                win_data(w, |d| d.zone)
+                win_data(w, |d| d.zone),
+                crate::deco::wants_ssd(w)
             );
         }
         for o in self.space.outputs() {

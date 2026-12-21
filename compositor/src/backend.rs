@@ -102,6 +102,9 @@ pub struct Udev {
     pub idle_queued: bool,
     /// CLOCK_BOOTTIME − CLOCK_MONOTONIC: it grows only while the machine sleeps.
     pub slept: Duration,
+    /// The kernel's count of suspends: it also counts one that stops no
+    /// clock (s2idle with pm_test, as Gate 4 does in QEMU).
+    pub suspends: u32,
 }
 
 impl Udev {
@@ -167,7 +170,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| all_gpus(&seat).ok().and_then(|v| v.into_iter().next()))
         .ok_or("no GPU found")?;
     tracing::info!("GPU: {}", gpu_path.display());
-    state.backend = Some(Udev { session: Some(session), libinput: Some(libinput), gpu: None, nested: None, idle_queued: false, slept: slept() });
+    state.backend = Some(Udev { session: Some(session), libinput: Some(libinput), gpu: None, nested: None, idle_queued: false, slept: slept(), suspends: suspends() });
     state.add_gpu(&gpu_path)?;
 
     let udev = UdevBackend::new(&seat)?;
@@ -626,9 +629,10 @@ impl Kalpa {
             tracing::info!("shortcuts: reloaded ({} bindings)", self.binds.len());
         }
         let Some(b) = self.backend.as_mut() else { return };
-        let now = slept();
-        let resumed = now.saturating_sub(b.slept) > Duration::from_millis(500);
+        let (now, count) = (slept(), suspends());
+        let resumed = now.saturating_sub(b.slept) > Duration::from_millis(500) || count != b.suspends;
         b.slept = now;
+        b.suspends = count;
         if b.session.as_ref().is_some_and(|s| !s.is_active()) {
             return;
         }
@@ -772,6 +776,13 @@ fn slept() -> Duration {
         Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
     };
     ts(ClockId::Boottime).saturating_sub(ts(ClockId::Monotonic))
+}
+
+/// How many times the machine has suspended and resumed since boot. A GPU
+/// may lose its buffers on the way (QEMU's virtio-gpu does: the screen stays
+/// black until they are made again), so the watchdog redraws on a change.
+pub(crate) fn suspends() -> u32 {
+    std::fs::read_to_string("/sys/power/suspend_stats/success").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
 }
 
 /// The mode `want` names (fastest refresh first), else the connector's preferred one.

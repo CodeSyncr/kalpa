@@ -80,6 +80,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         nested: Some(Nested { backend, output: output.clone(), shaders, cursor: Cursor::new(scale), damage }),
         idle_queued: false,
         slept: Duration::ZERO,
+        suspends: crate::backend::suspends(),
     });
     let g = state.space.output_geometry(&output).unwrap_or_default();
     state.pointer_warp(g.loc.to_f64() + g.size.to_f64().downscale(2.0).to_point());

@@ -184,8 +184,9 @@ impl XdgShellHandler for Kalpa {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        // Server-side decorations unless the client asks otherwise.
-        surface.with_pending_state(|s| s.decoration_mode = Some(DecorationMode::ServerSide));
+        // No title bar from us until the client binds xdg-decoration (then
+        // server-side, see new_decoration): a client that doesn't, such as
+        // GTK, draws its own, and ours would be a second one.
         self.unmapped.push(Window::new_wayland_window(surface));
     }
 
