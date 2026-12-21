@@ -21,3 +21,20 @@ On a Mac the gate runs QEMU natively (`hvf`), not in the build container: a desk
 web engine needs the guest's CPU at full speed, which the container's emulated CPU is far from. The
 guest's virtio-gpu has no 3D there, so the compositor and the pages render on the CPU. On a Linux
 host the gate runs the same way under KVM. Either way frame counts are recorded, not judged.
+
+## Update, 2026-12-21: what two of the stand-ins do
+
+Two rows of the table don't work as written. The gate does this instead:
+
+- **Monitor hotplug.** Writing to a connector's `status` reprobes it, but the kernel leaves the
+  hotplug event to output polling, and virtio-gpu has none, so no event reaches the session. After
+  each write the gate sends the event a cable's interrupt would: a `change` uevent on the card.
+- **Suspend and resume.** QEMU's Arm machine has no RTC alarm (its only clock is `rtc-efi`), so
+  `rtcwake` can't wake it. The gate suspends to idle with `pm_test=devices`: every device suspends,
+  and the kernel resumes them after 5 seconds. No clock stops and logind isn't involved, so the
+  compositor counts the kernel's suspends (`/sys/power/suspend_stats/success`) as well as watching
+  the clocks.
+
+  QEMU's virtio-gpu loses its buffers in the suspend; the kernel restores them only after
+  hibernation. So "draws again" isn't enough: the screen stays black until the compositor makes new
+  buffers. The gate compares grim's copy of the screen with QEMU's screendump after the resume.

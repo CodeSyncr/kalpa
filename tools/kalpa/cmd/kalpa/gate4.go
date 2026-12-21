@@ -269,43 +269,47 @@ func (t *gate4) capture(v *vm) {
 	if t.env == "" {
 		return
 	}
-	// 320x200 logical is 480x300 pixels at 150%: the menu bar's left end and
-	// the desktop under it (no clock, no pointer).
-	out, _ := v.sh(fmt.Sprintf("runuser -u kalpa -- env %s grim -g '0,0 320x200' /tmp/grim.png 2>&1 && base64 /tmp/grim.png", t.env), 2*time.Minute)
-	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(out), ""))
+	diff, flipped, err := t.onScreen(v, "02-capture-grim.png", "02-capture-qemu.png")
 	if err != nil {
-		t.fail("capture: grim: %s", firstLines(out, 5))
+		t.fail("capture: %v", err)
 		return
 	}
-	grim, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		t.fail("capture: grim's PNG: %v", err)
-		return
-	}
-	os.WriteFile(filepath.Join(t.work, "02-capture-grim.png"), raw, 0o644)
-	path := t.screendump("02-capture-qemu.png")
-	f, err := os.Open(path)
-	if err != nil {
-		t.fail("capture: QEMU screendump: %v", err)
-		return
-	}
-	ref, err := png.Decode(f)
-	f.Close()
-	if err != nil {
-		t.fail("capture: QEMU screendump: %v", err)
-		return
-	}
-	b := grim.Bounds()
-	if b.Dx() != 480 || b.Dy() != 300 {
-		t.fail("capture: grim's picture is %dx%d, not 480x300", b.Dx(), b.Dy())
-		return
-	}
-	diff, flipped := imageDiff(grim, ref, false), imageDiff(grim, ref, true)
 	if diff > 3 || flipped <= diff {
 		t.fail("capture: grim's picture differs from the screen by %.1f per channel (%.1f upside down)", diff, flipped)
 		return
 	}
 	t.pass("capture: grim (wlr-screencopy) copied 480x300 pixels of the screen; they match QEMU's screendump to %.2f per channel (02-capture-grim.png)", diff)
+}
+
+// onScreen compares what the compositor drew with what the screen shows:
+// grim's copy (wlr-screencopy) of the top-left 320x200 logical pixels,
+// 480x300 at 150% (the menu bar's left end and the desktop under it: no
+// clock, no pointer), against QEMU's screendump. It returns the mean
+// difference per channel, upright and upside down.
+func (t *gate4) onScreen(v *vm, grimName, qemuName string) (diff, flipped float64, err error) {
+	out, _ := v.sh(fmt.Sprintf("runuser -u kalpa -- env %s grim -g '0,0 320x200' /tmp/grim.png 2>&1 && base64 /tmp/grim.png", t.env), 2*time.Minute)
+	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(out), ""))
+	if err != nil {
+		return 0, 0, fmt.Errorf("grim: %s", firstLines(out, 5))
+	}
+	grim, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return 0, 0, fmt.Errorf("grim's PNG: %v", err)
+	}
+	os.WriteFile(filepath.Join(t.work, grimName), raw, 0o644)
+	f, err := os.Open(t.screendump(qemuName))
+	if err != nil {
+		return 0, 0, fmt.Errorf("QEMU screendump: %v", err)
+	}
+	ref, err := png.Decode(f)
+	f.Close()
+	if err != nil {
+		return 0, 0, fmt.Errorf("QEMU screendump: %v", err)
+	}
+	if b := grim.Bounds(); b.Dx() != 480 || b.Dy() != 300 {
+		return 0, 0, fmt.Errorf("grim's picture is %dx%d, not 480x300", b.Dx(), b.Dy())
+	}
+	return imageDiff(grim, ref, false), imageDiff(grim, ref, true), nil
 }
 
 // launch starts cmd in the session as kalpa.
@@ -323,6 +327,8 @@ type window struct {
 	sw, sh, bw, bh int
 	ratio          float64
 	zone           string
+	// Kalpa draws its title bar.
+	ssd bool
 }
 
 type dumpResult struct {
@@ -333,7 +339,7 @@ type dumpResult struct {
 }
 
 var (
-	windowRe = regexp.MustCompile(`window app_id="((?:[^"\\]|\\.)*)" title="((?:[^"\\]|\\.)*)" x11=(\w+) at=(-?\d+),(-?\d+) size=(\d+)x(\d+) surface=(\d+)x(\d+) buffer=(\d+)x(\d+) ratio=([\d.]+) zone=(\S+)`)
+	windowRe = regexp.MustCompile(`window app_id="((?:[^"\\]|\\.)*)" title="((?:[^"\\]|\\.)*)" x11=(\w+) at=(-?\d+),(-?\d+) size=(\d+)x(\d+) surface=(\d+)x(\d+) buffer=(\d+)x(\d+) ratio=([\d.]+) zone=(\S+) ssd=(\w+)`)
 	outputRe = regexp.MustCompile(`output (\S+) at (-?\d+),(-?\d+) size (\d+)x(\d+) \(logical\)`)
 )
 
@@ -362,7 +368,7 @@ func (t *gate4) dump(v *vm) dumpResult {
 			n := func(i int) int { x, _ := strconv.Atoi(m[i]); return x }
 			r, _ := strconv.ParseFloat(m[12], 64)
 			d.windows = append(d.windows, window{appID: m[1], title: m[2], x11: m[3] == "true", x: n(4), y: n(5), w: n(6), h: n(7),
-				sw: n(8), sh: n(9), bw: n(10), bh: n(11), ratio: r, zone: m[13]})
+				sw: n(8), sh: n(9), bw: n(10), bh: n(11), ratio: r, zone: m[13], ssd: m[14] == "true"})
 		} else if m := outputRe.FindStringSubmatch(l); m != nil {
 			d.outputs = append(d.outputs, fmt.Sprintf("%s %sx%s at %s,%s", m[1], m[4], m[5], m[2], m[3]))
 		} else if i := strings.Index(l, "frames: "); i >= 0 {
@@ -411,15 +417,19 @@ func (t *gate4) apps(v *vm) {
 	type app struct {
 		name, cmd, appID, title string
 		wait                    time.Duration
+		// Kalpa draws its title bar (xdg-decoration server-side, or an
+		// X11 window); otherwise the app draws its own.
+		ssd bool
 	}
 	apps := []app{
 		// example.com proves the page loaded (its title) over the network,
 		// TLS included.
-		{"Kalpa Browser", "kalpa-browser https://example.com/", "org.kalpa.browser", "Example Domain", 3 * time.Minute},
+		{"Kalpa Browser", "kalpa-browser https://example.com/", "org.kalpa.browser", "Example Domain", 3 * time.Minute, false},
 		// Without a session bus GTK names the window after the program.
-		{"GTK 4 (gtk4-demo)", "gtk4-demo", "org.gtk.Demo4|gtk4-demo", "", 2 * time.Minute},
-		{"Qt 6 (qt6-hello)", "qt6-hello", "org.kalpa.QtHello", "", 2 * time.Minute},
-		{"X11 (xterm, Xwayland)", "xterm -geometry 90x28 -fa Monospace -fs 11", "XTerm", "", time.Minute},
+		// GTK has no xdg-decoration: it always draws its own.
+		{"GTK 4 (gtk4-demo)", "gtk4-demo", "org.gtk.Demo4|gtk4-demo", "", 2 * time.Minute, false},
+		{"Qt 6 (qt6-hello)", "qt6-hello", "org.kalpa.QtHello", "", 2 * time.Minute, true},
+		{"X11 (xterm, Xwayland)", "xterm -geometry 90x28 -fa Monospace -fs 11", "XTerm", "", time.Minute, true},
 	}
 	for i, a := range apps {
 		t.launch(v, strings.Fields(a.cmd)[0], a.cmd)
@@ -442,9 +452,14 @@ func (t *gate4) apps(v *vm) {
 			kind = "X11"
 		}
 		desc := fmt.Sprintf("%s: %s window %dx%d, buffer %dx%d for a %dx%d surface (%.2fx) (%s)", a.name, kind, w.w, w.h, w.bw, w.bh, w.sw, w.sh, w.ratio, filepath.Base(shot))
-		if w.ratio < 1.49 {
+		bars := map[bool]string{true: "Kalpa's title bar", false: "its own title bar"}
+		switch {
+		case w.ratio < 1.49:
 			t.fail("%s: not crisp at 150%%", desc)
-		} else {
+		case w.ssd != a.ssd:
+			t.fail("%s: has %s, want %s", desc, bars[w.ssd], bars[a.ssd])
+		default:
+			desc += ", " + bars[w.ssd]
 			t.pass("%s", desc)
 		}
 	}
@@ -562,12 +577,19 @@ func (t *gate4) hotplug(v *vm) {
 		t.fail("hotplug: no second virtio-gpu connector")
 		return
 	}
-	v.sh("echo on > "+conn+"/status; sleep 4", time.Minute)
+	// Forcing the connector reprobes it, but the kernel then leaves the
+	// hotplug event to output polling, which virtio-gpu doesn't use. A real
+	// cable's interrupt sends the event, so send the same "change" on the
+	// card (the connector's parent).
+	plug := func(status string) {
+		v.sh("echo "+status+" > "+conn+"/status; echo change > "+conn+"/../uevent; sleep 4", time.Minute)
+	}
+	plug("on")
 	two := t.dump(v)
 	t.screendump("08-two-screens.png")
-	v.sh("echo off > "+conn+"/status; sleep 4", time.Minute)
+	plug("off")
 	one := t.dump(v)
-	v.sh("echo detect > "+conn+"/status", time.Minute)
+	plug("detect")
 	pid, _ := v.sh(compositorPID, time.Minute)
 	if pid != t.pid {
 		t.fail("hotplug: the compositor restarted (pid %s, was %s)", pid, t.pid)
@@ -613,6 +635,11 @@ func (t *gate4) suspend(v *vm) {
 	time.Sleep(2 * time.Second)
 	shot := t.screendump("09-after-resume.png")
 	t.key("esc")
+	time.Sleep(2 * time.Second)
+	// Frames drawn are not frames shown: QEMU's virtio-gpu loses its buffers
+	// in a suspend, and the screen stays black until the compositor makes
+	// new ones.
+	diff, flipped, shownErr := t.onScreen(v, "09-after-resume-grim.png", "09-after-resume-qemu.png")
 	n1, _ := v.sh("wc -l < "+frameLog, time.Minute)
 	pid, _ := v.sh(compositorPID, time.Minute)
 	slept, _ := v.sh("journalctl -b -k --no-pager -o cat | grep -E 'PM: suspend (entry|exit)' | tail -n2 | tr '\\n' ' '", time.Minute)
@@ -623,9 +650,14 @@ func (t *gate4) suspend(v *vm) {
 		t.fail("suspend: the compositor restarted (pid %s, was %s)", pid, t.pid)
 	case b <= a:
 		t.fail("suspend: no frames after resume (%d before, %d after)", a, b)
+	case shownErr != nil:
+		t.fail("suspend: after resume: %v", shownErr)
+	case diff > 3 || flipped <= diff:
+		t.fail("suspend: the compositor drew %d frames after resume, but the screen doesn't show them: grim and QEMU's screendump differ by %.1f per channel (%s)",
+			b-a, diff, filepath.Base(shot))
 	default:
-		t.pass("suspend: every device suspended and resumed (pm_test=devices, s2idle: %s); compositor kept running (pid %s) and drew %d frames after resume (%s)",
-			strings.TrimSpace(slept), pid, b-a, filepath.Base(shot))
+		t.pass("suspend: every device suspended and resumed (pm_test=devices, s2idle: %s); compositor kept running (pid %s), drew %d frames after resume, and the screen shows them (grim matches QEMU's screendump to %.2f per channel) (%s)",
+			strings.TrimSpace(slept), pid, b-a, diff, filepath.Base(shot))
 	}
 }
 
