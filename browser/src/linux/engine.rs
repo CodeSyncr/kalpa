@@ -122,6 +122,8 @@ pub(crate) struct Win {
     pub user_fullscreen: bool,
     /// A page asked for full screen (a video): its tab.
     pub page_fullscreen: Option<TabId>,
+    /// The title the compositor was given (the active page's).
+    title: String,
     main_frame_pending: bool,
     web_frame_pending: bool,
     pop_frame_pending: bool,
@@ -391,7 +393,8 @@ impl WpeEngine {
         let qh = self.qh.clone();
         let surface = self.compositor.create_surface(&qh);
         let window = self.xdg.create_window(surface, WindowDecorations::RequestClient, &qh);
-        window.set_title(if private { "Kalpa Browser (Private)" } else { "Kalpa Browser" });
+        let title = if private { "Kalpa Browser (Private)" } else { "Kalpa Browser" };
+        window.set_title(title);
         window.set_app_id(APP_ID);
         window.set_min_size(Some((480, 320)));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(window.wl_surface(), &qh, Ignore));
@@ -429,6 +432,7 @@ impl WpeEngine {
             fullscreen: false,
             user_fullscreen: false,
             page_fullscreen: None,
+            title: title.to_string(),
             main_frame_pending: false,
             web_frame_pending: false,
             pop_frame_pending: false,
@@ -1453,6 +1457,16 @@ impl Engine for WpeEngine {
         let x = (ui.get_menu_x() + 32.0).round() as i32 - MENU_W as i32;
         let y = ui.get_menu_y().round() as i32 + 4;
         self.show_menu_items(i, items, x, y);
+    }
+
+    fn set_title(&mut self, win: WinId, title: &str) {
+        // The dock and the window switcher show it.
+        if let Some(w) = self.win_index(win).map(|i| &mut self.wins[i]) {
+            if w.title != title {
+                w.title = title.to_string();
+                w.window.set_title(title);
+            }
+        }
     }
 
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool) {
