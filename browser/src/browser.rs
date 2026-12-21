@@ -61,6 +61,9 @@ pub trait Engine {
     fn show_suggestions(&mut self, win: WinId, ui: &ChromeBar, items: &[UiSuggestion], current: i32);
     fn hide_suggestions(&mut self, win: WinId);
     fn show_menu(&mut self, win: WinId, ui: &ChromeBar);
+    /// The window's title: the active page's, as the toolbar shows it. On
+    /// the Mac the toolbar's window is the native window and titles itself.
+    fn set_title(&mut self, _win: WinId, _title: &str) {}
     /// A new native window holding `ui`.
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool);
     fn close_window(&mut self, win: WinId);
@@ -628,7 +631,9 @@ impl<E: Engine> Browser<E> {
             }
         }
         let title = t.display_title();
-        ui.set_page_title(if w.private { format!("{title} — Private") } else { title }.into());
+        let title = if w.private { format!("{title} — Private") } else { title };
+        ui.set_page_title(title.as_str().into());
+        self.engine.set_title(w.id, &title);
     }
 
     fn sync_all(&mut self) {
@@ -1333,6 +1338,9 @@ mod tests {
         }
         fn hide_suggestions(&mut self, _w: WinId) {}
         fn show_menu(&mut self, _w: WinId, _ui: &ChromeBar) {}
+        fn set_title(&mut self, w: WinId, title: &str) {
+            self.log.borrow_mut().push(format!("title {w} {title}"));
+        }
         fn create_window(&mut self, _w: WinId, _ui: &ChromeBar, _p: bool) {}
         fn close_window(&mut self, _w: WinId) {}
         fn quit(&mut self) {
@@ -1385,6 +1393,7 @@ mod tests {
         b.web_event(t, WebEvent::Finished);
         assert_eq!(b.profile.history.recent(5)[0].url, "https://example.com/");
         assert_eq!(b.win(win).unwrap().ui.get_page_title(), "Example Domain");
+        assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("title ")).map(String::as_str), Some(format!("title {win} Example Domain").as_str()));
         assert_eq!(b.win(win).unwrap().ui.get_security(), 1);
     }
 
