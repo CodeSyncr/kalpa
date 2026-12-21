@@ -45,3 +45,7 @@ video) still hides the browser's bars.
   sees it. The button works there.
 - GTK and Qt apps that draw their own title bars keep their own button layout. Kalpa does not yet
   tell them which side to use; that needs a settings portal (Phase 6).
+- The compositor draws its title bar only for Wayland apps that ask for one through xdg-decoration,
+  and for X11 windows that don't draw their own. An app without xdg-decoration, such as GTK, draws
+  its own. Until 2026-12-21 every Wayland window got the compositor's bar by default, so GTK apps
+  had two. Gate 4 now checks which bar each app has.
