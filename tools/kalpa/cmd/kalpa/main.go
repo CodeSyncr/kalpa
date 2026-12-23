@@ -49,6 +49,9 @@ Usage:
   kalpa gate3 IMAGE [--venus]       run the Phase 3 gate (kmscube, vkcube, audio, Bluetooth, Devanagari) in QEMU
   kalpa gate4 IMAGE [--no-compose]  run the Phase 4 gate (session, apps at 150%, window management, hotplug, suspend);
                                     on a Mac, QEMU runs on the Mac's own CPU
+  kalpa passkeytest IMAGE           Kalpa Browser's passkeys end to end in QEMU (a test site, the sheets typed into)
+  kalpa anuvadtest IMAGE DMG...     Mac disk images on Kalpa in QEMU: opened from Files, mounted, read, ejected (Anuvad A0)
+  kalpa anuvadrun IMAGE DIR         Mac programs on Kalpa in QEMU: each run as ./NAME, its output matched to the Mac's (Anuvad A1)
   kalpa flash IMAGE DEVICE          write a composed image to a USB stick or SD card
   kalpa export IMAGE FILE           copy a composed image out (for Raspberry Pi Imager, Etcher, UTM)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
@@ -128,6 +131,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdGate3(rest, stdout, stderr)
 	case "gate4":
 		return cmdGate4(rest, stdout, stderr)
+	case "passkeytest":
+		return cmdPasskeyTest(rest, stdout, stderr)
+	case "anuvadtest":
+		return cmdAnuvadTest(rest, stdout, stderr)
+	case "anuvadrun":
+		return cmdAnuvadRun(rest, stdout, stderr)
 	case "flash":
 		return cmdFlash(rest, stdout)
 	case "export":

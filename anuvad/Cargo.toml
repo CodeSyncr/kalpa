@@ -1,0 +1,31 @@
+[package]
+name = "anuvad"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Anuvad, Kalpa's macOS compatibility layer: disk images, installer packages and Mach-O import reports (phase A0)"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "anuvad"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+bzip2 = "0.6"
+lzfse_rust = "0.2"
+lzma-rs = "0.3"
+plist = "1"
+roxmltree = "0.21"
+libc = "0.2"
+unicode-normalization = "0.1.26"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = { version = "0.23", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

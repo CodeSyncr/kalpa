@@ -10,6 +10,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+	"github.com/ulikunitz/xz/lzma"
 )
 
 // Cache is a directory of sources named by their sha256.
@@ -140,9 +142,36 @@ func decompress(r *bufio.Reader) (io.Reader, func(), error) {
 			return nil, nil, err
 		}
 		return z, z.Close, nil
+	case bytes.HasPrefix(magic, []byte("LZIP\x01")):
+		z, err := lzipReader(r)
+		return z, func() {}, err
 	default:
 		return r, func() {}, nil // assume a plain tar
 	}
+}
+
+// lzipReader decodes an lzip file's first member (GNU projects such as ed
+// ship only .tar.lz). A member is a 6-byte header, an LZMA stream with
+// fixed properties (lc=3, lp=0, pb=2) that ends in an end marker, and a
+// trailer. The stream is handed to the LZMA decoder behind the classic
+// .lzma header it expects: those properties, the dictionary size, and
+// "size unknown". The archive's sha256 was checked before this runs.
+func lzipReader(r *bufio.Reader) (io.Reader, error) {
+	var h [6]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return nil, err
+	}
+	exp := uint(h[5] & 0x1f)
+	if exp < 12 || exp > 29 {
+		return nil, fmt.Errorf("lzip: bad dictionary size")
+	}
+	dict := uint32(1) << exp
+	dict -= dict / 16 * uint32(h[5]>>5)
+	hdr := make([]byte, 13)
+	hdr[0] = 0x5d // (pb*5+lp)*9+lc
+	binary.LittleEndian.PutUint32(hdr[1:5], dict)
+	binary.LittleEndian.PutUint64(hdr[5:], ^uint64(0))
+	return lzma.NewReader(io.MultiReader(bytes.NewReader(hdr), r))
 }
 
 // ErrNotArchive means the source is a plain file (a .pem bundle, a single

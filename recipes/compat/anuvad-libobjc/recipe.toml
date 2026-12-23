@@ -1,0 +1,21 @@
+name        = "anuvad-libobjc"
+version     = "951.7"
+release     = 2
+license     = ["APSL-2.0", "MIT"]
+description = "Apple's Objective-C runtime (objc4) as a Mac's /usr/lib/libobjc.A.dylib, for Anuvad (ADR-A004)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:anuvad/objc"
+
+[[source.extra]]
+url    = "https://github.com/apple-oss-distributions/objc4/archive/refs/tags/objc4-951.7.tar.gz"
+sha256 = "8631c473994e2d53b3baf590b46063ae06feb3532c23c004aad545b533a9cc23"
+
+[deps]
+build   = ["llvm", "lld", "anuvad-sdk", "anuvad-libsystem", "anuvad-cxx"]
+runtime = ["anuvad-libsystem", "anuvad-cxx"]
+
+[build]
+system = "custom"
+script = "build.sh"

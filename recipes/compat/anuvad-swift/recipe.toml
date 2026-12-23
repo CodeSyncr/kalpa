@@ -1,0 +1,24 @@
+name        = "anuvad-swift"
+version     = "6.3.3"
+release     = 1
+license     = ["Apache-2.0 WITH Swift-exception"]
+description = "A Mac's Swift runtime, /usr/lib/swift/libswiftCore.dylib, built from Swift's sources for Anuvad (ADR-A005)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:anuvad/swift"
+
+# The same Swift release Kalpa's compiler is built from: the runtime can
+# only be compiled by a compiler of its own release.
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "a96425b6626ede8518423810450763da541fb28501e27009badb6a6f6534c411"
+name   = "swift.tar.gz"
+
+[deps]
+build   = ["swift", "llvm", "lld", "cmake", "ninja", "python", "anuvad-sdk", "anuvad-libsystem", "anuvad-cxx", "anuvad-libobjc"]
+runtime = ["anuvad-libsystem", "anuvad-cxx", "anuvad-libobjc"]
+
+[build]
+system = "custom"
+script = "build.sh"

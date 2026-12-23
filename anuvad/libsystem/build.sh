@@ -1,0 +1,148 @@
+#!/bin/sh
+# Builds Anuvad's libSystem.B.dylib, a Mach-O library, for one architecture:
+#   build.sh arm64|x86_64 OUTDIR
+# CC is a clang that can target macOS (any clang can: no macOS SDK is used).
+# SDK is the Anuvad SDK (sdk/assemble.sh). LLVM is an llvm-project source
+# tree: its compiler-rt builtins and libunwind go into the library, as
+# macOS's libcompiler_rt and libunwind are re-exported from its libSystem.
+# From Apple's releases (ADR-A004): LIBCLOSURE's Blocks runtime, and XNU's
+# Mach error strings (libsyscall/mach), as libsystem_blocks and
+# libsystem_kernel have them. The math and <fenv.h> functions are LLVM
+# libc's, from the same tree (ADR-A006), and on x86_64 MUSL, a musl source
+# tree, gives the 80-bit long double functions LLVM's libc lacks.
+# ld64.lld, LLVM's Mach-O linker, must be on PATH: -fuse-ld=lld is what makes
+# clang pass it the platform and architecture.
+set -eu
+arch=$1
+out=$2
+here=$(cd "$(dirname "$0")" && pwd)
+CC=${CC:-clang}
+: "${SDK:?set SDK to the Anuvad SDK (sdk/assemble.sh)}"
+: "${LLVM:?set LLVM to an llvm-project source tree}"
+: "${LIBCLOSURE:?set LIBCLOSURE to Apple's libclosure sources}"
+: "${XNU:?set XNU to Apple's xnu sources}"
+[ "$arch" = arm64 ] || : "${MUSL:?set MUSL to a musl source tree}"
+resdir=$($CC -print-resource-dir)
+obj=$out/obj-$arch
+mkdir -p "$obj" "$out/usr/lib"
+
+common="-target $arch-apple-macos13 -nostdinc -isystem $resdir/include -isystem $SDK/usr/include
+  -fno-stack-protector -fno-common -fblocks -O2 -g"
+objs=
+
+# libSystem's own parts.
+for c in "$here"/src/*.c; do
+	o=$obj/$(basename "$c" .c).o
+	$CC $common -I"$here/include" -D_FORTIFY_SOURCE=0 -fno-builtin -fvisibility=hidden \
+		-Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c "$c" -o "$o"
+	objs="$objs $o"
+done
+
+# The math and <fenv.h> functions, which call LLVM libc's C++ (ADR-A006).
+# LIBC_NAMESPACE keeps LLVM's code under a hidden name of Anuvad's own.
+for c in "$here"/src/*.cpp; do
+	o=$obj/$(basename "$c" .cpp).o
+	$CC $common -std=c++17 -nostdinc++ -fno-exceptions -fno-rtti -fno-builtin -fno-math-errno \
+		-fvisibility=hidden -I"$LLVM/libc" -DLIBC_NAMESPACE=__anuvad_libm -DLIBC_MATH=LIBC_MATH_NO_ERRNO \
+		-Wall -Wextra -c "$c" -o "$o"
+	objs="$objs $o"
+done
+
+# Intel's 80-bit long double functions that LLVM's libc lacks, from musl
+# (ADR-A006). Its C files are built with musl's own floating-point flags
+# against the Mac SDK, with musl/ standing in for the two headers of musl's
+# that they need.
+if [ "$arch" = x86_64 ]; then
+	m=$MUSL/src/math
+	# musl/*.patch fix musl bugs; a patched file is built from a copy.
+	cp "$m/fmal.c" "$obj/musl-fmal.c"
+	patch -s "$obj/musl-fmal.c" "$here/musl/fmal-negative-subnormal.patch"
+	for s in sinl cosl __sinl __cosl __rem_pio2l __rem_pio2_large fmal; do
+		c=$m/$s.c
+		[ -f "$obj/musl-$s.c" ] && c=$obj/musl-$s.c
+		o=$obj/musl-$s.o
+		$CC $common -std=c99 -include "$here/musl/prelude.h" -I"$here/musl" -iquote "$MUSL/src/internal" \
+			-iquote "$MUSL/arch/generic" -frounding-math -ffp-contract=off -fno-builtin -w -c "$c" -o "$o"
+		objs="$objs $o"
+	done
+	# expl, exp2l (with expm1l), logl, log2l and log10l are x87 code, written
+	# for ELF. Mach-O gives C names a leading underscore, has no .type, and
+	# calls within a library directly rather than through a PLT; the
+	# instructions are unchanged. -x assembler: for Mac targets clang would
+	# otherwise run the C preprocessor, which reads musl's "# if" comments.
+	for s in expl exp2l logl log2l log10l; do
+		script='/^\.type /d; s/^\.global /.globl _/; s/([A-Za-z_][A-Za-z0-9_]*)@PLT/_\1/g'
+		for g in $(sed -n 's/^\.global //p' "$m/x86_64/$s.s"); do
+			script="$script; s/^$g:/_$g:/"
+		done
+		sed -E "$script" "$m/x86_64/$s.s" > "$obj/musl-$s.s"
+		$CC -target $arch-apple-macos13 -x assembler -c "$obj/musl-$s.s" -o "$obj/musl-$s.o"
+		objs="$objs $obj/musl-$s.o"
+	done
+fi
+
+# The Blocks runtime, built as for a Mac without Objective-C (HAVE_OBJC=0):
+# a block isn't an Objective-C object yet. On a Mac, libsystem_blocks makes
+# blocks instances of classes in data.m, linked upward to libobjc.
+for s in runtime.cpp data.c generic_helpers.c; do
+	o=$obj/blocks-${s%.*}.o
+	case $s in
+	*.cpp) lang="-nostdinc++ -isystem $SDK/usr/include/c++/v1 -std=c++17 -fno-rtti" ;;
+	*) lang="-std=c11" ;;
+	esac
+	$CC $lang $common -DHAVE_OBJC=0 -DHAVE_UNWIND=1 -fexceptions -w -c "$LIBCLOSURE/$s" -o "$o"
+	objs="$objs $o"
+done
+
+# Mach error strings: mach_error_string, mach_error_type, mach_error.
+# iokit-codes/ stands in for the two IOKit family headers err_iokit.sub reads.
+# errorlib_system_null puts NULL in int fields; it is 0 either way, so the
+# int-conversion error newer clangs give is turned back into a warning.
+for s in error_codes.c mach_error_string.c mach_error.c; do
+	o=$obj/mach-${s%.c}.o
+	$CC $common -std=gnu11 -I"$XNU/libsyscall/mach" -I"$here/iokit-codes" -Wno-error=int-conversion -w -c "$XNU/libsyscall/mach/$s" -o "$o"
+	objs="$objs $o"
+done
+
+# compiler-rt: the functions macOS's libcompiler_rt has (___chkstk_darwin is in src/platform.c).
+crt=$LLVM/compiler-rt/lib/builtins
+builtins="atomic atomic_flag_clear atomic_flag_clear_explicit atomic_flag_test_and_set
+  atomic_flag_test_and_set_explicit atomic_signal_fence atomic_thread_fence clear_cache clzti2 divti3
+  enable_execute_stack extendhfsf2 fixdfti fixsfti fixunsdfti fixunssfti floattidf floattisf floatuntidf
+  floatuntisf gcc_personality_v0 modti3 muldc3 mulsc3 powidf2 powisf2 truncdfhf2 truncsfhf2 udivmodti4
+  udivti3 umodti3 int_util"
+if [ "$arch" = x86_64 ]; then
+	builtins="$builtins absvdi2 absvsi2 absvti2 addvdi3 addvsi3 addvti3 ashldi3 ashlti3 ashrdi3 ashrti3
+  clzdi2 clzsi2 cmpdi2 cmpti2 ctzdi2 ctzsi2 ctzti2 divdc3 divdi3 divsc3 divxc3 ffsdi2 ffsti2 fixdfdi
+  fixsfdi fixunsdfdi fixunsdfsi fixunssfdi fixunssfsi fixunsxfdi fixunsxfsi fixunsxfti fixxfdi fixxfti
+  floattixf floatuntixf lshrdi3 lshrti3 moddi3 muldi3 mulodi4 mulosi4 muloti4 multi3 mulvdi3 mulvsi3
+  mulvti3 mulxc3 negdi2 negti2 negvdi2 negvsi2 negvti2 paritydi2 paritysi2 parityti2 popcountdi2
+  popcountsi2 popcountti2 powixf2 subvdi3 subvsi3 subvti3 ucmpdi2 ucmpti2 udivdi3 udivmoddi4 umoddi3
+  x86_64/floatdidf x86_64/floatdisf x86_64/floatdixf x86_64/floatundidf x86_64/floatundisf
+  x86_64/floatundixf"
+fi
+for b in $builtins; do
+	src=$crt/$b.c
+	[ -f "$src" ] || src=$crt/$b.S
+	o=$obj/crt-$(echo "$b" | tr / -).o
+	$CC $common -I"$LLVM/libunwind/include" -std=c11 -fno-builtin -w -c "$src" -o "$o"
+	objs="$objs $o"
+done
+
+# libunwind.
+uw=$LLVM/libunwind
+for s in libunwind.cpp UnwindLevel1.c UnwindLevel1-gcc-ext.c UnwindRegistersRestore.S UnwindRegistersSave.S; do
+	o=$obj/unwind-${s%.*}.o
+	case $s in
+	*.cpp) lang="-std=c++17 -fno-exceptions -fno-rtti -nostdinc++" ;;
+	*.c) lang="-std=c99" ;;
+	*) lang= ;;
+	esac
+	$CC $common $lang -I"$uw/include" -D_LIBUNWIND_IS_NATIVE_ONLY -funwind-tables -fvisibility=hidden \
+		-w -c "$uw/src/$s" -o "$o"
+	objs="$objs $o"
+done
+
+$CC -target $arch-apple-macos13 -fuse-ld=lld -nostdlib -dynamiclib -Wl,-Z -Wl,-fixup_chains \
+	-install_name /usr/lib/libSystem.B.dylib -current_version 1351.0.0 -compatibility_version 1.0.0 \
+	-o "$out/usr/lib/libSystem.B.dylib" $objs

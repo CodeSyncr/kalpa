@@ -6,8 +6,10 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+	"github.com/ulikunitz/xz/lzma"
 )
 
 var archiveTime = time.Date(2025, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -104,7 +107,8 @@ func TestExtractAllCompressions(t *testing.T) {
 	z, _ := zstd.NewWriter(&zs)
 	z.Write(raw)
 	z.Close()
-	for name, data := range map[string][]byte{"tar": raw, "gz": gz.Bytes(), "xz": xzb.Bytes(), "zst": zs.Bytes()} {
+	lz := mkLzip(t, raw)
+	for name, data := range map[string][]byte{"tar": raw, "gz": gz.Bytes(), "xz": xzb.Bytes(), "zst": zs.Bytes(), "lz": lz} {
 		t.Run(name, func(t *testing.T) {
 			p, _ := save(t, data)
 			dst := t.TempDir()
@@ -122,6 +126,33 @@ func TestExtractAllCompressions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mkLzip wraps raw in an lzip member as lzip(1) writes one: header, an
+// LZMA stream with an end marker, and the CRC32/size trailer.
+func mkLzip(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var l bytes.Buffer
+	w, err := lzma.WriterConfig{
+		Properties: &lzma.Properties{LC: 3, LP: 0, PB: 2},
+		DictCap:    1 << 16, Size: -1, EOSMarker: true,
+	}.NewWriter(&l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(raw)
+	w.Close()
+	stream := l.Bytes()[13:] // drop the classic .lzma header
+	var out bytes.Buffer
+	out.WriteString("LZIP\x01")
+	out.WriteByte(16) // dictionary 1 << 16
+	out.Write(stream)
+	var tr [20]byte
+	binary.LittleEndian.PutUint32(tr[0:], crc32.ChecksumIEEE(raw))
+	binary.LittleEndian.PutUint64(tr[4:], uint64(len(raw)))
+	binary.LittleEndian.PutUint64(tr[12:], uint64(6+len(stream)+20))
+	out.Write(tr[:])
+	return out.Bytes()
 }
 
 func TestExtractNoCommonTop(t *testing.T) {

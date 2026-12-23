@@ -1,0 +1,167 @@
+#!/bin/sh
+# Anuvad's list of macOS and iOS release numbers, for the Anuvad SDK
+# (ADR-A004). Apple keeps this list in its AvailabilityVersions project,
+# which A004 doesn't cover, so Anuvad keeps its own: release numbers are
+# facts. Listing a few more minor releases than Apple shipped does no harm.
+#
+#   availability --macosx | --ios   one dotted release per line, as xnu's
+#                                   make_symbol_aliasing.sh expects of
+#                                   Apple's availability.pl
+#   availability --versions         the __MAC_ and __IPHONE_ constants
+#   availability --macros           AvailabilityMacros.h's MAC_OS_X_VERSION_
+#                                   and MAC_OS_VERSION_ constants
+#   availability --latest           the newest macOS, as __MAC_x_y
+#   availability --dyld             mach-o/dyld_version_defines.h's
+#                                   dyld_platform_version_ and version-set
+#                                   constants, for dyld_priv.h
+set -eu
+
+# $1 major, $2 first minor, $3 last minor
+range() {
+	m=$2
+	while [ "$m" -le "$3" ]; do
+		echo "$1.$m"
+		m=$((m + 1))
+	done
+}
+
+macos() {
+	range 10 0 9
+	echo 10.10 10.10.2 10.10.3 10.11 10.11.2 10.11.3 10.11.4 | tr ' ' '\n'
+	echo 10.12 10.12.1 10.12.2 10.12.4 10.13 10.13.1 10.13.2 10.13.4 | tr ' ' '\n'
+	echo 10.14 10.14.1 10.14.4 10.14.5 10.14.6 10.15 10.15.1 10.15.4 10.16 | tr ' ' '\n'
+	range 11 0 7
+	range 12 0 7
+	range 13 0 7
+	range 14 0 8
+	range 15 0 7
+	range 26 0 4
+}
+
+ios() {
+	range 2 0 2
+	range 3 0 2
+	range 4 0 3
+	range 5 0 1
+	range 6 0 1
+	range 7 0 1
+	range 8 0 4
+	range 9 0 3
+	range 10 0 3
+	range 11 0 4
+	range 12 0 5
+	range 13 0 7
+	range 14 0 8
+	range 15 0 8
+	range 16 0 7
+	range 17 0 7
+	range 18 0 7
+	range 26 0 4
+}
+
+# tvOS took iOS's numbers from 9.0 on.
+tvos() {
+	ios | while IFS=. read -r a b; do [ "$a" -ge 9 ] && echo "$a.$b"; done
+	return 0
+}
+
+watchos() {
+	echo 1.0
+	range 2 0 2
+	range 3 0 2
+	range 4 0 3
+	range 5 0 3
+	range 6 0 3
+	range 7 0 6
+	range 8 0 8
+	range 9 0 6
+	range 10 0 6
+	range 11 0 6
+	range 26 0 4
+}
+
+bridgeos() {
+	for m in 2 3 4 5 6 7 8 9 10; do range $m 0 6; done
+}
+
+# dyld's version-set constants name an autumn's releases on every platform
+# at once. Apple's values come from its private VersionMap; Anuvad's are
+# its own (year, month, day: fall 2018 is 0x07e20901), and its libSystem
+# reads them back the same way.
+seasons() {
+	y=2015
+	while [ "$y" -le 2026 ]; do
+		echo "spring $y 3"
+		echo "summer $y 6"
+		echo "fall $y 9"
+		echo "autumn $y 10"
+		echo "winter $y 12"
+		y=$((y + 1))
+	done
+}
+
+# The suffix and value Apple's headers use for a release: 10.4 is 10_4 and
+# 1040, 10.10.2 is 10_10_2 and 101002, 11.0 is 11_0 and 110000.
+mac_name() {
+	IFS=. read -r a b c <<EOF
+$1
+EOF
+	c=${c:-0}
+	if [ "$a" -eq 10 ] && [ "$b" -lt 10 ]; then
+		printf '%d_%d %d%d0\n' "$a" "$b" "$a" "$b"
+	elif [ "$c" -gt 0 ]; then
+		printf '%d_%d_%d %d%02d%02d\n' "$a" "$b" "$c" "$a" "$b" "$c"
+	else
+		printf '%d_%d %d%02d00\n' "$a" "$b" "$a" "$b"
+	fi
+}
+
+case "${1:-}" in
+--macosx) macos ;;
+--ios) ios ;;
+--versions)
+	macos | while read -r v; do
+		set -- $(mac_name "$v")
+		printf '#define __MAC_%s %s\n' "$1" "$2"
+	done
+	ios | while IFS=. read -r a b; do
+		printf '#define __IPHONE_%d_%d %d%02d00\n' "$a" "$b" "$a" "$b"
+	done
+	;;
+--macros)
+	macos | while read -r v; do
+		set -- $(mac_name "$v")
+		case $1 in
+		10_*) printf '#define MAC_OS_X_VERSION_%s %s\n' "$1" "$2" ;;
+		*) printf '#define MAC_OS_VERSION_%s %s\n' "$1" "$2" ;;
+		esac
+	done
+	;;
+--dyld)
+	# dyld_build_version_t is { platform, version }, the version packed as
+	# Mach-O load commands pack it (11.3.1 is 0x000b0301), the platforms
+	# numbered as <mach-o/loader.h>'s PLATFORM_ constants.
+	for p in "macOS 1 macos" "iOS 2 ios" "tvOS 3 tvos" "watchOS 4 watchos" "bridgeOS 5 bridgeos"; do
+		set -- $p
+		name=$1 id=$2
+		$3 | while IFS=. read -r a b c; do
+			c=${c:-0}
+			if [ "$c" -gt 0 ]; then n="${a}_${b}_${c}"; else n="${a}_${b}"; fi
+			printf '#define dyld_platform_version_%s_%s ((dyld_build_version_t){%d, 0x%08x})\n' \
+				"$name" "$n" "$id" $(((a << 16) | (b << 8) | c))
+		done
+	done
+	seasons | while read -r season y m; do
+		printf '#define dyld_%s_%d_os_versions ((dyld_build_version_t){0xffffffff, 0x%08x})\n' \
+			"$season" "$y" $(((y << 16) | (m << 8) | 1))
+	done
+	;;
+--latest)
+	set -- $(mac_name "$(macos | tail -n 1)")
+	echo "__MAC_$1"
+	;;
+*)
+	echo "usage: availability --macosx | --ios | --versions | --macros | --dyld | --latest" >&2
+	exit 2
+	;;
+esac

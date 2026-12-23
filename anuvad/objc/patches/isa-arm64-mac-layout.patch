@@ -1,0 +1,32 @@
+Anuvad: arm64 Mac programs get the arm64e isa layout (ADR-A004).
+
+A Mac runs arm64 programs on its arm64e libobjc, so the isa bits they see,
+and objc_debug_isa_class_mask and the other masks libobjc exports for Swift
+and debuggers, are the arm64e ones: a 52-bit class field, as objc4 also
+uses for arm64 simulators. Anuvad builds libobjc for arm64 itself, where
+objc4 would pick the 33-bit iPhone layout; that layout fails objc4's own
+check against the Mac's address space, and couldn't hold a Linux address.
+Applies to objc4's runtime/isa.h and runtime/objc-object.h.
+
+--- a/runtime/isa.h
++++ b/runtime/isa.h
+@@ -57,7 +57,7 @@
+ # if __arm64__
+ // ARM64 simulators have a larger address space, so use the ARM64e
+ // scheme even when simulators build for ARM64-not-e.
+-#   if   __has_feature(ptrauth_calls) || TARGET_OS_SIMULATOR
++#   if   __has_feature(ptrauth_calls) || TARGET_OS_SIMULATOR || TARGET_OS_OSX
+ #     define ISA_MASK        0x007ffffffffffff8ULL
+ #     define ISA_MAGIC_MASK  0x0000000000000001ULL
+ #     define ISA_MAGIC_VALUE 0x0000000000000001ULL
+--- a/runtime/objc-object.h
++++ b/runtime/objc-object.h
+@@ -180,7 +180,7 @@
+ #endif
+ 
+     // Match the conditional in isa.h.
+-#if __has_feature(ptrauth_calls) || TARGET_OS_SIMULATOR
++#if __has_feature(ptrauth_calls) || TARGET_OS_SIMULATOR || (__arm64__ && TARGET_OS_OSX)
+ #   if ISA_SIGNING_SIGN_MODE == ISA_SIGNING_SIGN_NONE
+     // No signing, just use the raw pointer.
+     uintptr_t signedCls = (uintptr_t)newCls;

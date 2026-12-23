@@ -1,0 +1,24 @@
+Anuvad: the __init_offsets bounds addressed directly (ADR-A004).
+
+A release libobjc has no static initializers, so its __init_offsets
+section is empty. lld gives an empty section's start and end symbols the
+address -1, and on x86_64 clang reaches one of them through the GOT, where
+a pointer of -1 can't be written as a chained fixup and lld stops. Hidden
+symbols are addressed directly; the two are still equal, so libobjc still
+finds no initializers.
+Applies to objc4's runtime/objc-os.mm.
+
+--- a/runtime/objc-os.mm
++++ b/runtime/objc-os.mm
+@@ -699,8 +699,9 @@
+ };
+ 
+ static const uint32_t *getLibobjcInitializerOffsets(size_t *outCount) {
+-    extern const uint32_t sectionStart  __asm("section$start$__TEXT$__init_offsets");
+-    extern const uint32_t sectionEnd  __asm("section$end$__TEXT$__init_offsets");
++    // Anuvad: hidden, so they're addressed directly, not through the GOT.
++    extern const uint32_t sectionStart  __asm("section$start$__TEXT$__init_offsets") __attribute__((visibility("hidden")));
++    extern const uint32_t sectionEnd  __asm("section$end$__TEXT$__init_offsets") __attribute__((visibility("hidden")));
+     *outCount = &sectionEnd - &sectionStart;
+     return &sectionStart;
+ }

@@ -1,0 +1,21 @@
+name        = "anuvad-cxx"
+version     = "23.1.6"
+release     = 1
+license     = ["Apache-2.0"]
+description = "LLVM's libc++ and libc++abi as a Mac's /usr/lib/libc++.1.dylib and libc++abi.dylib, for Anuvad (ADR-A004)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:anuvad/cxx"
+
+[[source.extra]]
+url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+
+[deps]
+build   = ["llvm", "lld", "anuvad-sdk", "anuvad-libsystem"]
+runtime = ["anuvad-libsystem"]
+
+[build]
+system = "custom"
+script = "build.sh"

@@ -1,0 +1,68 @@
+Anuvad: per-thread data on Linux (ADR-A003, A004).
+
+On an arm64 Mac the TSD base is in TPIDRRO_EL0 and TPIDR_EL0 holds the CPU
+number. Linux keeps TPIDRRO_EL0 at zero for 64-bit programs and they can't
+set it, so Anuvad's libSystem keeps the TSD base in TPIDR_EL0. The CPU and
+cluster numbers report 0 (on x86_64, sidt would trap under UMIP).
+Applies to xnu's libsyscall/os/tsd.h, installed as os/tsd.h.
+
+--- a/os/tsd.h	2026-12-22 13:27:43
++++ b/os/tsd.h	2026-12-22 13:29:20
+@@ -75,14 +75,11 @@
+ 	uintptr_t p;
+ 	__asm__ __volatile__ ("mrc	p15, 0, %[p], c13, c0, 3" : [p] "=&r" (p));
+ 	return (unsigned int)(p & 0x3ul);
+-#elif defined(__arm64__)
+-	uint64_t p;
+-	__asm__ __volatile__ ("mrs %0, TPIDR_EL0" : "=r" (p));
+-	return (p & __TPIDR_CPU_NUM_MASK) >> __TPIDR_CPU_NUM_SHIFT;
+-#elif defined(__x86_64__) || defined(__i386__)
+-	struct { uintptr_t p1, p2; } p;
+-	__asm__ __volatile__ ("sidt %[p]" : [p] "=&m" (p));
+-	return (unsigned int)(p.p1 & 0xfff);
++#elif defined(__arm64__) || defined(__x86_64__) || defined(__i386__)
++	/* Anuvad: Linux doesn't put the CPU number in TPIDR_EL0 (Anuvad keeps
++	 * the TSD base there) or in the IDT limit; callers use it only to
++	 * spread work, so every thread reports CPU 0. */
++	return 0;
+ #else
+ #error _os_cpu_number not implemented on this architecture
+ #endif
+@@ -96,11 +93,8 @@
+ static __inline__ unsigned int
+ _os_cpu_cluster_number(void)
+ {
+-#if defined(__arm64__)
+-	uint64_t p;
+-	__asm__ __volatile__ ("mrs %0, TPIDR_EL0" : "=r" (p));
+-	return (p & __TPIDR_CPU_CLUSTER_ID_MASK) >> __TPIDR_CPU_CLUSTER_ID_SHIFT;
+-#elif defined(__arm__) || defined(__x86_64__) || defined(__i386__)
++#if defined(__arm64__) || defined(__arm__) || defined(__x86_64__) || defined(__i386__)
++	/* Anuvad: see _os_cpu_number. */
+ 	return 0;
+ #else
+ #error _os_cpu_cluster_number not implemented on this architecture
+@@ -159,8 +153,11 @@
+ 	 * so that the "const" attribute takes effect and repeated use
+ 	 * is coalesced properly.
+ 	 */
++	/* Anuvad: Linux keeps TPIDRRO_EL0 at zero for 64-bit programs and
++	 * programs can't set it, so Anuvad's libSystem keeps the TSD base in
++	 * TPIDR_EL0, where a Mac keeps the CPU number. */
+ 	uint64_t tsd;
+-	__asm__ ("mrs %0, TPIDRRO_EL0" : "=r" (tsd));
++	__asm__ ("mrs %0, TPIDR_EL0" : "=r" (tsd));
+ #endif
+ 
+ 	return (void**)(uintptr_t)tsd;
+@@ -228,8 +225,9 @@
+ 
+ #elif defined(__arm64__)
+ 
++/* Anuvad: the TSD base is in TPIDR_EL0 (see _os_tsd_get_base). */
+ #define _OS_PTR_MUNGE_TOKEN(_reg, _token) \
+-	mrs _reg, TPIDRRO_EL0 %% \
++	mrs _reg, TPIDR_EL0 %% \
+ 	ldr	_token, [ _reg,  #_OS_TSD_OFFSET(__TSD_PTR_MUNGE) ]
+ 
+ #endif // defined(__arm64__)

@@ -1,0 +1,32 @@
+Anuvad: the Objective-C runtime's pointer qualifiers without pointer
+authentication (ADR-A004).
+
+objc4 marks method-list pointers and selectors with
+__ptrauth_objc_method_list_pointer and __ptrauth_objc_sel, and signs
+method-list pointers with ptrauth_key_method_list_pointer. Apple's clang
+has all three: the key, and the qualifiers empty when pointers aren't
+signed (arm64 and x86_64, as opposed to arm64e). xnu's copy of ptrauth.h,
+and LLVM's, don't.
+Applies to xnu's EXTERNAL_HEADERS/ptrauth.h, installed as ptrauth.h.
+
+--- a/ptrauth.h
++++ b/ptrauth.h
+@@ -85,6 +85,9 @@
+      The extra data is always 0. */
+   ptrauth_key_cxx_vtable_pointer = ptrauth_key_asda,
+ 
++  /* The key used to sign Objective-C method-list pointers. */
++  ptrauth_key_method_list_pointer = ptrauth_key_asda,
++
+   /* Other pointers signed under the ABI use private ABI rules. */
+ 
+ } ptrauth_key;
+@@ -370,6 +373,8 @@
+ #define __ptrauth_block_byref_copy_helper
+ #define __ptrauth_block_byref_destroy_helper
+ #define __ptrauth_objc_method_list_imp
++#define __ptrauth_objc_method_list_pointer
++#define __ptrauth_objc_sel
+ #define __ptrauth_cxx_vtable_pointer
+ #define __ptrauth_cxx_vtt_vtable_pointer
+ #define __ptrauth_swift_heap_object_destructor

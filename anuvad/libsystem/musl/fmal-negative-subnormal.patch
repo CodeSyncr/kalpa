@@ -1,0 +1,17 @@
+musl 1.2.5's fmal (ADR-A006): add_and_denormalize reads the exponent from
+u.i.se, which holds the sign bit too, so for a negative sum that loses
+exactly one bit to denormalization it breaks the tie the wrong way and
+fmal is a unit off. FreeBSD's s_fmal.c, which it comes from, reads the
+exponent alone.
+
+--- a/src/math/fmal.c
++++ b/src/math/fmal.c
+@@ -118,7 +118,7 @@
+ 	 */
+ 	if (sum.lo != 0) {
+ 		u.f = sum.hi;
+-		bits_lost = -u.i.se - scale + 1;
++		bits_lost = -(u.i.se & 0x7fff) - scale + 1;
+ 		if ((bits_lost != 1) ^ LASTBIT(u))
+ 			sum.hi = nextafterl(sum.hi, INFINITY * sum.lo);
+ 	}

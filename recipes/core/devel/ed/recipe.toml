@@ -1,0 +1,18 @@
+name        = "ed"
+version     = "1.22.6"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "GNU ed, the line editor"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://ftp.gnu.org/gnu/ed/ed-${version}.tar.lz"
+sha256 = "3f33b22135219c39c3c695f7b7171c2567d3e2a17c798c0a90607320cbb268f2"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

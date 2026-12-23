@@ -1,0 +1,39 @@
+Anuvad: swift_retain and swift_release without delay-init (ADR-A004).
+
+objc4 calls Swift's retain and release directly for Swift objects. Apple
+links it with ld64's -delay-lswiftCore, so the references resolve on first
+use and libobjc doesn't make libswiftCore load. lld has no delay-init, and
+a plain reference would fail to bind in programs without Swift, so libobjc
+looks the two functions up with dlsym when it first needs them.
+Applies to objc4's runtime/NSObject.mm.
+
+--- a/runtime/NSObject.mm
++++ b/runtime/NSObject.mm
+@@ -30,6 +30,7 @@
+ #include <malloc/malloc.h>
+ #include <stdint.h>
+ #include <stdbool.h>
++#include <dlfcn.h>
+ #include <mach-o/dyld.h>
+ #include <mach-o/nlist.h>
+ #include <sys/types.h>
+@@ -110,14 +111,14 @@
+ PtrauthGlobalAtomicFunction<id(*)(id)> swiftRetain{&_initializeSwiftRefcountingThenCallRetain};
+ PtrauthGlobalAtomicFunction<void(*)(id)> swiftRelease{&_initializeSwiftRefcountingThenCallRelease};
+ 
+-extern "C" id swift_retain(id);
+-extern "C" void swift_release(id);
+-
++// Anuvad: without ld64's delay-init, swift_retain and swift_release are
++// looked up when first needed. Only a Swift object gets here, so
++// libswiftCore is loaded by then.
+ ALWAYS_INLINE
+ static void _initializeSwiftRefcounting() {
+-    swiftRetain.store(swift_retain, memory_order_relaxed);
++    swiftRetain.store((id(*)(id))dlsym(RTLD_DEFAULT, "swift_retain"), memory_order_relaxed);
+     ASSERT(swiftRetain.load(memory_order_relaxed));
+-    swiftRelease.store(swift_release, memory_order_relaxed);
++    swiftRelease.store((void(*)(id))dlsym(RTLD_DEFAULT, "swift_release"), memory_order_relaxed);
+     ASSERT(swiftRelease.load(memory_order_relaxed));
+ }
+ 

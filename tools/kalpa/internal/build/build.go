@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -238,16 +239,8 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	}
 	if len(extras) > 0 {
 		dir := filepath.Join(work, "extra")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := linkExtras(dir, extras); err != nil {
 			return nil, err
-		}
-		for name, p := range extras {
-			dst := filepath.Join(dir, name)
-			if err := os.Link(p, dst); err != nil {
-				if err := copyFile(p, dst); err != nil {
-					return nil, err
-				}
-			}
 		}
 		binds = append(binds, sandbox.Bind{Src: dir, Dst: builder.ExtraDir})
 		if root != "" {
@@ -529,6 +522,28 @@ func copyTreeSkip(src, dst string, skip func(string) bool) error {
 			return os.WriteFile(out, b, info.Mode().Perm())
 		}
 	})
+}
+
+// linkExtras puts each source.extra file (name -> cached path) in dir:
+// hard-linked to the cache, or copied where it can't be linked. A resumed
+// build finds the last run's links there; each is removed first, because
+// copying onto a link would empty the cached file it shares.
+func linkExtras(dir string, extras map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, p := range extras {
+		dst := filepath.Join(dir, name)
+		if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := os.Link(p, dst); err != nil {
+			if err := copyFile(p, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func copyFile(src, dst string) error {

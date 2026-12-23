@@ -1,0 +1,20 @@
+[package]
+name = "anuvad-dyld"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Anuvad's dyld: loads Mac (Mach-O) programs and their libraries on Linux and runs them (ADR-A003)"
+
+[[bin]]
+name = "anuvad-dyld"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

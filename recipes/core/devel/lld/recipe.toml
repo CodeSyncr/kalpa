@@ -1,0 +1,20 @@
+name        = "lld"
+version     = "23.1.6"
+release     = 1
+license     = ["Apache-2.0 WITH LLVM-exception"]
+description = "LLVM's linkers: ld.lld (ELF) and ld64.lld (Mach-O, for Anuvad's Mac libraries; ADR-A003)"
+arch        = ["x86_64", "aarch64"]
+
+# The same llvm-project release as the llvm package, built on its own
+# against that package's libLLVM.so and CMake files.
+[source]
+url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-${version}/llvm-project-${version}.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+
+[deps]
+build   = ["cmake", "ninja", "llvm", "zlib", "zstd", "libffi"]
+runtime = ["glibc", "gcc-libs", "llvm-libs"]
+
+[build]
+system = "custom"
+script = "build.sh"

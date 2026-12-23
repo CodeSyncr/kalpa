@@ -1,0 +1,15 @@
+# A static Linux program with no C library (ADR-A003), linked at a fixed
+# address far from where Mach-O images go, with LLVM's linker (rust-lld,
+# part of every Rust toolchain). On x86_64 that address is past what the
+# default code model reaches, so it uses the large one.
+[target.aarch64-unknown-linux-gnu]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "relocation-model=static", "-C", "target-feature=+crt-static",
+             "-C", "link-arg=-static", "-C", "link-arg=--image-base=0x7000000000", "-C", "link-arg=-zmax-page-size=0x10000",
+             "-C", "link-arg=--build-id=none"]
+
+[target.x86_64-unknown-linux-gnu]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "relocation-model=static", "-C", "code-model=large", "-C", "target-feature=+crt-static",
+             "-C", "link-arg=-static", "-C", "link-arg=--image-base=0x7000000000", "-C", "link-arg=-zmax-page-size=0x10000",
+             "-C", "link-arg=--build-id=none"]

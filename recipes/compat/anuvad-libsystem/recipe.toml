@@ -1,0 +1,34 @@
+name        = "anuvad-libsystem"
+version     = "0.2.0"
+release     = 3
+license     = ["MIT", "Apache-2.0", "APSL-2.0"]
+description = "Anuvad's libSystem.B.dylib: the C library Mac programs link, as a Mach-O library (ADR-A003)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:anuvad/libsystem"
+
+# LLVM's compiler-rt builtins, libunwind and libc's math (ADR-A006), and
+# from Apple (ADR-A004) the Blocks runtime and xnu's Mach error strings, go
+# into the library; on Intel, musl's 80-bit math functions too (ADR-A006).
+[[source.extra]]
+url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+[[source.extra]]
+url    = "https://github.com/apple-oss-distributions/libclosure/archive/refs/tags/libclosure-96.tar.gz"
+sha256 = "03b8da2acde57a757f9cb9a585965eec94e7c7bc0a5ed18223f58b8908701198"
+[[source.extra]]
+url    = "https://github.com/apple-oss-distributions/xnu/archive/refs/tags/xnu-12377.121.6.tar.gz"
+sha256 = "3898466e5f4ba16c6e2ea291987e097792349a0b34dda89191c4b5e8da29118c"
+[[source.extra]]
+url    = "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
+arch   = "x86_64"
+
+[deps]
+build   = ["llvm", "lld", "anuvad-sdk"]
+runtime = []
+
+[build]
+system = "custom"
+script = "build.sh"

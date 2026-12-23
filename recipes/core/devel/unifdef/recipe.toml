@@ -1,0 +1,18 @@
+name        = "unifdef"
+version     = "2.12"
+release     = 1
+license     = ["BSD-2-Clause"]
+description = "Removes chosen #if and #ifdef branches from C sources"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://dotat.at/prog/unifdef/unifdef-${version}.tar.gz"
+sha256 = "fba564a24db7b97ebe9329713ac970627b902e5e9e8b14e19e024eb6e278d10b"
+
+[deps]
+build   = []
+runtime = ["glibc"]
+
+[build]
+system = "custom"
+script = "build.sh"

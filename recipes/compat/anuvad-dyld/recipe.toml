@@ -1,0 +1,17 @@
+name        = "anuvad-dyld"
+version     = "0.1.0"
+release     = 2
+license     = ["MIT", "Apache-2.0"]
+description = "Anuvad's dyld: runs Mac programs built for this computer's CPU, as ./program (ADR-A003)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:anuvad/dyld"
+
+[deps]
+build   = ["rust", "lld"]
+runtime = ["anuvad-libsystem"]
+
+[build]
+system = "custom"
+script = "build.sh"
