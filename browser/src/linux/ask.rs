@@ -3,6 +3,10 @@
 //! top of the page (AskWindow, in the pop-up surface); and uploads, which
 //! Files chooses (`kalpa-files --pick`), as a Mac app's open panel would.
 //!
+//! Passkey prompts (ADR-0028) are questions too, from the browser rather
+//! than WebKit: save or use a passkey, choosing the account, with the
+//! account password when the site wants the user verified (pam.rs).
+//!
 //! A question belongs to its tab: it waits while another tab is showing and
 //! comes back with its tab, it blocks only its own page, and closing the tab
 //! cancels it. A permission answered once is remembered for the session.
@@ -10,7 +14,9 @@
 use super::engine::{Focus, PopKind, Popup, WpeEngine};
 use super::{ffi, post, take_adapter, Ev};
 use kalpa_browser::browser::{TabId, WinId};
+use kalpa_browser::passkeys::{Answer, Prompt, PromptKind};
 use kalpa_browser::AskWindow;
+use slint::{ModelRc, SharedString, VecModel};
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, PhysicalSize};
 use std::cell::RefCell;
@@ -24,7 +30,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 /// How wide a sheet is (logical pixels).
 const ASK_W: u32 = 440;
 
-/// A question from WebKit (kalpa-wpe.h's `ask` callback).
+/// A question from WebKit (kalpa-wpe.h's `ask` callback), or a passkey
+/// prompt (ASK_PASSKEY).
 #[derive(Clone, Debug)]
 pub(crate) struct Ask {
     pub id: u64,
@@ -33,6 +40,19 @@ pub(crate) struct Ask {
     pub origin: String,
     pub text: String,
     pub value: String,
+    pub prompt: Option<Prompt>,
+    /// A passkey prompt's password didn't work: it asks again.
+    pub wrong: bool,
+    /// Its password is being checked: off screen meanwhile.
+    pub checking: bool,
+}
+
+/// A passkey prompt, beside WebKit's kinds.
+pub(crate) const ASK_PASSKEY: c_int = 100;
+
+/// A passkey prompt's question id: the request's, kept apart from WebKit's.
+pub(crate) fn passkey_id(req: u64) -> u64 {
+    req | 1 << 62
 }
 
 /// Files choosing a file for an upload.
@@ -60,6 +80,11 @@ fn answer(id: u64, ok: bool, text: &str, password: &str) {
 /// The sheet's heading, message and buttons for a question.
 fn words(a: &Ask) -> (String, String, &'static str, &'static str) {
     let site = if a.origin.is_empty() { "This page" } else { a.origin.as_str() };
+    if let Some(p) = &a.prompt {
+        let (heading, message, ok, cancel) = p.words();
+        let message = if p.verify { format!("{message} Enter your account password to continue.") } else { message };
+        return (heading, message, ok, cancel);
+    }
     match a.kind {
         ffi::ASK_ALERT => (format!("{site} says"), a.text.clone(), "OK", ""),
         ffi::ASK_CONFIRM | ffi::ASK_PROMPT => (format!("{site} says"), a.text.clone(), "OK", "Cancel"),
@@ -99,6 +124,31 @@ impl WpeEngine {
         }
     }
 
+    /// A passkey prompt for the tab's page (Engine::passkey_prompt).
+    pub fn passkey_ask(&mut self, tab: TabId, req: u64, p: &Prompt) {
+        let a = Ask { id: passkey_id(req), kind: ASK_PASSKEY, origin: p.rp_id.clone(), text: String::new(), value: String::new(), prompt: Some(p.clone()), wrong: false, checking: false };
+        self.ask(tab, a);
+    }
+
+    /// The password for passkey request `req` was checked.
+    pub fn password_checked(&mut self, req: u64, account: usize, ok: bool) {
+        let id = passkey_id(req);
+        let Some(pos) = self.asks.iter().position(|(_, a)| a.id == id) else { return };
+        if ok {
+            self.asks.remove(pos);
+            post(Ev::PasskeyAnswer(req, Answer { ok: true, account, verified: true, phone: false }));
+            return;
+        }
+        let tab = self.asks[pos].0;
+        let a = &mut self.asks[pos].1;
+        a.checking = false;
+        a.wrong = true;
+        a.value = account.to_string();
+        if let Some(i) = self.showing(tab) {
+            self.show_ask(i);
+        }
+    }
+
     /// WebKit dropped a question (its page went away).
     pub fn ask_gone(&mut self, id: u64) {
         self.asks.retain(|(_, a)| a.id != id);
@@ -120,7 +170,7 @@ impl WpeEngine {
             return;
         }
         let Some(tab) = self.wins[i].active.map(|v| v.tab) else { return };
-        let Some(a) = self.asks.iter().find(|(t, _)| *t == tab).map(|(_, a)| a.clone()) else { return };
+        let Some(a) = self.asks.iter().find(|(t, a)| *t == tab && !a.checking).map(|(_, a)| a.clone()) else { return };
         let win = self.wins[i].id;
         let Ok(ui) = AskWindow::new() else { return };
         let Some(slint) = take_adapter() else { return };
@@ -139,6 +189,22 @@ impl WpeEngine {
                 ui.set_text_label("User name".into());
                 ui.set_text(a.value.clone().into());
                 ui.set_has_password(true);
+            }
+            ASK_PASSKEY => {
+                let p = a.prompt.as_ref().expect("a passkey prompt");
+                if p.kind == PromptKind::Get && p.accounts.len() > 1 {
+                    let names: Vec<SharedString> = p.accounts.iter().map(SharedString::from).collect();
+                    ui.set_choices(ModelRc::new(VecModel::from(names)));
+                    ui.set_choice(a.value.parse().unwrap_or(0));
+                }
+                if p.verify {
+                    ui.set_has_password(true);
+                    ui.set_password_label("Your account password".into());
+                }
+                if a.wrong {
+                    ui.set_warning("That password didn't work. Try again.".into());
+                }
+                eprintln!("kalpa-browser: passkey sheet: {:?} for {}{}", p.kind, p.rp_id, if a.wrong { ", the password again" } else { "" });
             }
             _ => {}
         }
@@ -164,6 +230,24 @@ impl WpeEngine {
         let Some(i) = self.win_index(win) else { return };
         let Some(Popup { kind: PopKind::Ask(ui, id), .. }) = &self.wins[i].popup else { return };
         let (id, text, password) = (*id, ui.get_text().to_string(), ui.get_password().to_string());
+        let choice = ui.get_choice().max(0) as usize;
+        if let Some(pos) = self.asks.iter().position(|(_, a)| a.id == id && a.kind == ASK_PASSKEY) {
+            let req = id & !(1 << 62);
+            let verify = self.asks[pos].1.prompt.as_ref().is_some_and(|p| p.verify && matches!(p.kind, PromptKind::Create | PromptKind::Get));
+            if ok && verify {
+                // Off screen while the password is checked; back if it's wrong.
+                self.asks[pos].1.checking = true;
+                super::pam::check_async(req, choice, &password);
+            } else {
+                self.asks.remove(pos);
+                post(Ev::PasskeyAnswer(req, Answer { ok, account: choice, verified: false, phone: false }));
+            }
+            self.hide_popup(i);
+            if !self.ask_open(i) {
+                self.focus_page_of(i);
+            }
+            return;
+        }
         if let Some(pos) = self.asks.iter().position(|(_, a)| a.id == id) {
             let (_, a) = self.asks.remove(pos);
             if a.kind == ffi::ASK_PERMISSION {
@@ -190,7 +274,10 @@ impl WpeEngine {
         self.asks = kept;
         let ids: Vec<u64> = gone.iter().map(|(_, a)| a.id).collect();
         for (_, a) in gone {
-            answer(a.id, false, "", "");
+            // A passkey prompt's request is the browser's to end.
+            if a.kind != ASK_PASSKEY {
+                answer(a.id, false, "", "");
+            }
         }
         for i in 0..self.wins.len() {
             if matches!(&self.wins[i].popup, Some(Popup { kind: PopKind::Ask(_, shown), .. }) if ids.contains(shown)) {

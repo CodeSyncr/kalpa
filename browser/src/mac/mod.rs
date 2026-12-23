@@ -11,6 +11,9 @@ mod delegate;
 mod engine;
 mod icon;
 mod menu;
+mod passkeys;
+mod phone;
+mod site_info;
 
 use kalpa_browser::browser::{Action, Browser, DownloadEvent, TabId, UiEvent, WebEvent, WinId};
 use kalpa_browser::profile::{self, Profile, SavedWindow};
@@ -36,6 +39,11 @@ pub(crate) enum Ev {
     CloseWindow(WinId),
     /// A link from another app.
     OpenUrl(String),
+    /// The user answered a passkey prompt (passkeys.rs).
+    PasskeyAnswer(u64, kalpa_browser::passkeys::Answer),
+    /// The phone's reply to a passkey request, or why there is none
+    /// (phone.rs).
+    PasskeyPhone(u64, Result<Vec<u8>, kalpa_browser::passkeys::Fail>),
     Tick,
 }
 
@@ -112,6 +120,8 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
             b.engine.answer(&view, &task, &url, &html);
         }
         Ev::RuleList(list) => b.engine.rules_ready(list),
+        Ev::PasskeyAnswer(req, a) => b.passkey_answer(req, a),
+        Ev::PasskeyPhone(req, r) => b.passkey_phone_done(req, r),
         Ev::CloseWindow(win) => b.close_window(win),
         Ev::OpenUrl(url) => {
             let win = b.engine.key_window().unwrap_or(b.focused);

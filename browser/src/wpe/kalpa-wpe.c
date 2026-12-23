@@ -48,6 +48,10 @@ static GHashTable *downloads;
 /* Ask id -> Ask: a question a page is waiting on (owned). */
 static GHashTable *asks;
 static uint64_t next_ask = 1;
+/* Passkeys (ADR-0028): the scripts, and the requests waiting for an
+ * answer (Passkey by id). */
+static char *passkey_page, *passkey_bridge, *passkey_world, *passkey_handler;
+static GHashTable *passkeys;
 static WebKitUserContentFilterStore *filter_store;
 static WebKitUserContentFilter *filter;
 static gboolean filter_enabled, filter_pending;
@@ -833,6 +837,92 @@ static void on_script_message(WebKitUserContentManager *manager, JSCValue *value
     g_free(json);
 }
 
+typedef struct {
+    uint64_t id;
+    WebKitScriptMessageReply *reply;
+    JSCContext *context;
+} Passkey;
+
+static void passkey_free(gpointer p)
+{
+    Passkey *k = p;
+    webkit_script_message_reply_unref(k->reply);
+    g_object_unref(k->context);
+    g_free(k);
+}
+
+/* A passkey request from the bridge, in the isolated world of a top frame. */
+static gboolean on_passkey_message(WebKitUserContentManager *manager, JSCValue *value, WebKitScriptMessageReply *reply, gpointer data)
+{
+    (void)data;
+    if (!callbacks.passkey || !callbacks.next_id || !jsc_value_is_string(value)) {
+        webkit_script_message_reply_return_error_message(reply, "Not allowed.");
+        return TRUE;
+    }
+    if (!passkeys)
+        passkeys = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, passkey_free);
+    Passkey *k = g_new0(Passkey, 1);
+    k->id = callbacks.next_id();
+    k->reply = webkit_script_message_reply_ref(reply);
+    k->context = g_object_ref(jsc_value_get_context(value));
+    g_hash_table_insert(passkeys, &k->id, k);
+
+    GArray *ids = g_array_new(FALSE, FALSE, sizeof(uint64_t));
+    GPtrArray *uris = g_ptr_array_new();
+    for (guint i = 0; i < views->len; i++) {
+        WebKitWebView *web = g_ptr_array_index(views, i);
+        if (webkit_web_view_get_user_content_manager(web) != manager)
+            continue;
+        uint64_t id = web_id(web);
+        const char *uri = webkit_web_view_get_uri(web);
+        g_array_append_val(ids, id);
+        g_ptr_array_add(uris, (gpointer)(uri ? uri : ""));
+    }
+    char *json = jsc_value_to_string(value);
+    callbacks.passkey(k->id, json, (const uint64_t *)(void *)ids->data, (const char *const *)uris->pdata, ids->len);
+    g_free(json);
+    g_array_free(ids, TRUE);
+    g_ptr_array_free(uris, TRUE);
+    return TRUE;
+}
+
+void kalpa_passkey_reply(uint64_t req, const char *json)
+{
+    Passkey *k = passkeys ? g_hash_table_lookup(passkeys, &req) : NULL;
+    if (!k)
+        return;
+    JSCValue *v = jsc_value_new_string(k->context, json ? json : "");
+    webkit_script_message_reply_return_value(k->reply, v);
+    g_object_unref(v);
+    g_hash_table_remove(passkeys, &req);
+}
+
+void kalpa_set_passkey_scripts(const char *page, const char *bridge, const char *world, const char *handler)
+{
+    passkey_page = g_strdup(page);
+    passkey_bridge = g_strdup(bridge);
+    passkey_world = g_strdup(world);
+    passkey_handler = g_strdup(handler);
+}
+
+static void add_passkey_scripts(WebKitUserContentManager *m)
+{
+    if (!passkey_page || !passkey_bridge)
+        return;
+    WebKitUserScript *page = webkit_user_script_new(passkey_page, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    WebKitUserScript *bridge = webkit_user_script_new_for_world(passkey_bridge, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, passkey_world, NULL, NULL);
+    webkit_user_content_manager_add_script(m, page);
+    webkit_user_content_manager_add_script(m, bridge);
+    webkit_user_script_unref(page);
+    webkit_user_script_unref(bridge);
+    webkit_user_content_manager_register_script_message_handler_with_reply(m, passkey_handler, passkey_world);
+    char *signal = g_strdup_printf("script-message-with-reply-received::%s", passkey_handler);
+    g_signal_connect(m, signal, G_CALLBACK(on_passkey_message), NULL);
+    g_free(signal);
+}
+
 static void apply_filter(WebKitUserContentManager *m)
 {
     webkit_user_content_manager_remove_all_filters(m);
@@ -845,6 +935,7 @@ static WebKitUserContentManager *new_content_manager(void)
     WebKitUserContentManager *m = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler(m, "kalpa", NULL);
     g_signal_connect(m, "script-message-received::kalpa", G_CALLBACK(on_script_message), NULL);
+    add_passkey_scripts(m);
     apply_filter(m);
     return m;
 }
@@ -1216,6 +1307,66 @@ void kalpa_clear_data(int cookies, int cache)
         types |= WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE | WEBKIT_WEBSITE_DATA_OFFLINE_APPLICATION_CACHE;
     if (types)
         webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(session), types, 0, NULL, NULL, NULL);
+}
+
+/* One site's cookies and everything else it keeps: the records are one
+ * registrable domain each ("google.com"), in each session. The page is
+ * reloaded once they're all gone, so it can't send the old cookies again. */
+typedef struct {
+    char *domain;
+    WebKitWebView *reload;
+    int pending;
+} SiteClear;
+
+static void site_clear_done(SiteClear *c)
+{
+    if (--c->pending > 0)
+        return;
+    if (c->reload) {
+        webkit_web_view_reload(c->reload);
+        g_object_unref(c->reload);
+    }
+    g_free(c->domain);
+    g_free(c);
+}
+
+static void site_data_removed(GObject *source, GAsyncResult *res, gpointer user)
+{
+    webkit_website_data_manager_remove_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), res, NULL);
+    site_clear_done(user);
+}
+
+static void site_data_found(GObject *source, GAsyncResult *res, gpointer user)
+{
+    WebKitWebsiteDataManager *m = WEBKIT_WEBSITE_DATA_MANAGER(source);
+    SiteClear *c = user;
+    GList *all = webkit_website_data_manager_fetch_finish(m, res, NULL);
+    GList *mine = NULL;
+    for (GList *l = all; l; l = l->next)
+        if (g_strcmp0(webkit_website_data_get_name(l->data), c->domain) == 0)
+            mine = g_list_prepend(mine, l->data);
+    if (mine)
+        webkit_website_data_manager_remove(m, WEBKIT_WEBSITE_DATA_ALL, mine, NULL, site_data_removed, c);
+    else
+        site_clear_done(c);
+    g_list_free(mine);
+    g_list_free_full(all, (GDestroyNotify)webkit_website_data_unref);
+}
+
+void kalpa_clear_site_data(const char *domain, WebKitWebView *reload)
+{
+    SiteClear *c = g_new0(SiteClear, 1);
+    c->domain = g_strdup(domain);
+    c->reload = reload ? g_object_ref(reload) : NULL;
+    c->pending = 1;
+    WebKitNetworkSession *all[] = { session, private_session };
+    for (guint i = 0; i < G_N_ELEMENTS(all); i++)
+        if (all[i]) {
+            c->pending++;
+            webkit_website_data_manager_fetch(webkit_network_session_get_website_data_manager(all[i]), WEBKIT_WEBSITE_DATA_ALL, NULL,
+                site_data_found, c);
+        }
+    site_clear_done(c);
 }
 
 void kalpa_clipboard_set_text(const char *text)

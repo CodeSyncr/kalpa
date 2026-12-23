@@ -1,6 +1,6 @@
 name        = "kalpa-browser"
 version     = "0.2.0"
-release     = 13
+release     = 16
 license     = ["MIT", "Apache-2.0"]
 description = "Kalpa Browser: Kalpa's own web browser, on WPE WebKit (ADR-0021)"
 arch        = ["x86_64", "aarch64"]

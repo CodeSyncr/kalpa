@@ -2,9 +2,10 @@
 //! pop-ups drawn with Slint, and the pages from WPE WebKit.
 
 use super::{ffi, input::Ignore, post, take_adapter, wake, Ev, Hit, MenuAct, WinCmd, CLIPBOARD};
-use kalpa_browser::browser::{Action, Engine, TabId, UiEvent, WinId};
+use kalpa_browser::browser::{Action, Engine, SiteAction, SiteInfo, TabId, UiEvent, WinId};
+use kalpa_browser::passkeys::Prompt;
 use super::ask::Ask;
-use kalpa_browser::{blocklist, AskWindow, ChromeBar, MenuEntry, MenuWindow, Suggestion, SuggestWindow};
+use kalpa_browser::{blocklist, AskWindow, ChromeBar, MenuEntry, MenuWindow, SiteInfoWindow, Suggestion, SuggestWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, TargetPixel};
 use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
@@ -49,6 +50,8 @@ use wayland_protocols::wp::{
 const APP_ID: &str = "org.kalpa.browser";
 pub(crate) const DEFAULT_SIZE: (u32, u32) = (1240, 820);
 const MENU_W: u32 = 264;
+/// The site-info pop-up, under the lock.
+const SITE_W: u32 = 320;
 
 /// A tab's page: its WebKit view.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +85,8 @@ pub(crate) enum PopKind {
     Menu(MenuWindow, Vec<Option<MenuAct>>),
     /// A page's question (ask.rs), by its id.
     Ask(AskWindow, u64),
+    /// About the page's site, under the lock; it closes as a menu does.
+    SiteInfo(SiteInfoWindow),
 }
 
 /// The address suggestions or a menu, over the page.
@@ -571,6 +576,7 @@ impl WpeEngine {
             WinCmd::Drag => self.drag = Some((win, self.press_serial, self.pointer_pos)),
             WinCmd::Minimize => self.wins[i].window.set_minimized(),
             WinCmd::Fullscreen => self.toggle_fullscreen(win),
+            WinCmd::ClosePopup => self.hide_popup(i),
             WinCmd::Zoom => {
                 let w = &self.wins[i];
                 if w.maximized {
@@ -738,8 +744,10 @@ impl WpeEngine {
         self.show_ask(i);
     }
 
+    /// A menu, or the site-info pop-up: a press outside, the window losing
+    /// focus or Escape closes it.
     pub fn menu_open(&self, i: usize) -> bool {
-        matches!(self.wins[i].popup, Some(Popup { kind: PopKind::Menu(..), .. }))
+        matches!(self.wins[i].popup, Some(Popup { kind: PopKind::Menu(..) | PopKind::SiteInfo(..), .. }))
     }
 
     fn show_menu_items(&mut self, i: usize, items: Vec<(MenuEntry, Option<MenuAct>)>, x: i32, y: i32) {
@@ -769,6 +777,10 @@ impl WpeEngine {
     pub fn menu_key(&mut self, i: usize, key: slint::platform::Key) {
         use slint::platform::Key;
         let win = self.wins[i].id;
+        if key == Key::Escape && matches!(self.wins[i].popup, Some(Popup { kind: PopKind::SiteInfo(..), .. })) {
+            self.hide_popup(i);
+            return;
+        }
         let Some(Popup { kind: PopKind::Menu(menu, acts), .. }) = &self.wins[i].popup else { return };
         let n = acts.len() as i32;
         let cur = menu.get_current();
@@ -1459,6 +1471,37 @@ impl Engine for WpeEngine {
         self.show_menu_items(i, items, x, y);
     }
 
+    fn show_site_info(&mut self, win: WinId, ui: &ChromeBar, info: &SiteInfo) {
+        let Some(i) = self.win_index(win) else { return };
+        let card = SiteInfoWindow::new().expect("the site-info pop-up");
+        let Some(slint) = take_adapter() else { return };
+        let (status, detail) = info.words();
+        card.set_host(info.host.as_str().into());
+        card.set_secure(info.secure);
+        card.set_status(status.into());
+        card.set_detail(detail.into());
+        card.set_passkeys(info.passkey_words().unwrap_or_default().into());
+        card.on_action(move |n| {
+            let a = if n == 0 { SiteAction::ClearData } else { SiteAction::Settings };
+            post(Ev::Window(win, WinCmd::ClosePopup));
+            post(Ev::Ui(win, UiEvent::SiteAction(a)));
+        });
+        let _ = card.show();
+        // The height follows the text: measured at the card's width.
+        let w = &self.wins[i];
+        slint.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: w.scale as f32 });
+        slint.set_size(PhysicalSize::new(w.px(SITE_W), w.px(600)));
+        let h = (card.get_natural_height().ceil() as u32).clamp(80, 600);
+        let x = ui.get_lock_x().round() as i32 - 4;
+        let y = (ui.get_lock_y() + ui.get_lock_height()).round() as i32 + 8;
+        self.show_popup(i, PopKind::SiteInfo(card), slint, x, y, SITE_W, h);
+    }
+
+    fn clear_site_data(&mut self, domain: &str, reload: Option<&View>) {
+        let Ok(d) = CString::new(domain) else { return };
+        unsafe { ffi::kalpa_clear_site_data(d.as_ptr(), reload.map_or(std::ptr::null_mut(), |v| v.web)) };
+    }
+
     fn set_title(&mut self, win: WinId, title: &str) {
         // The dock and the window switcher show it.
         if let Some(w) = self.win_index(win).map(|i| &mut self.wins[i]) {
@@ -1467,6 +1510,23 @@ impl Engine for WpeEngine {
                 w.window.set_title(title);
             }
         }
+    }
+
+    fn passkey_prompt(&mut self, _win: WinId, v: &View, req: u64, p: &Prompt) {
+        self.passkey_ask(v.tab, req, p);
+    }
+
+    fn passkey_dismiss(&mut self, req: u64) {
+        self.ask_gone(super::ask::passkey_id(req));
+    }
+
+    fn passkey_reply(&mut self, req: u64, json: &str) {
+        let json = CString::new(json).unwrap_or_default();
+        unsafe { ffi::kalpa_passkey_reply(req, json.as_ptr()) };
+    }
+
+    fn can_verify_user(&mut self) -> bool {
+        super::pam::available()
     }
 
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool) {

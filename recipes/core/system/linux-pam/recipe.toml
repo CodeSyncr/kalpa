@@ -1,6 +1,6 @@
 name        = "linux-pam"
 version     = "1.7.3"
-release     = 1
+release     = 2
 license     = ["BSD-3-Clause", "GPL-2.0-or-later"]
 description = "Pluggable authentication modules"
 arch        = ["x86_64", "aarch64"]
@@ -14,5 +14,6 @@ build   = ["python", "meson", "ninja", "libxcrypt", "flex", "bison"]
 runtime = ["glibc", "libxcrypt"]
 
 [build]
-system = "meson"
-configure_args = ["-Dvendordir=/usr/lib", "-Ddocs=disabled", "-Di18n=disabled", "-Dnis=disabled", "-Dselinux=disabled", "-Daudit=disabled", "-Deconf=disabled", "-Dlogind=disabled", "-Delogind=disabled", "-Dpam_userdb=disabled", "-Dexamples=false", "-Dxtests=false", "-Dpam_lastlog=disabled", "-Dopenssl=disabled", "-Dpwaccess=disabled"]
+# Custom only to make unix_chkpwd setuid (build.sh, ADR-0028).
+system = "custom"
+script = "build.sh"

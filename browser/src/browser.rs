@@ -5,8 +5,10 @@
 //! implements `Engine` for its WebKit and feeds events in.
 
 use crate::{
+    hybrid,
     omni::{self, Kind},
     pages,
+    passkeys::{self, Answer, Fail, Op, Prompt, PromptKind, Verify},
     profile::{self, Download, History, Profile, SavedTab, SavedWindow, Session},
     BarBookmark, ChromeBar, ChromeTab, Suggestion as UiSuggestion,
 };
@@ -55,6 +57,14 @@ pub trait Engine {
     fn fetch_icon(&mut self, _tab: TabId, _v: &Self::View) {}
     /// "history" is the browser's; "cookies" and "cache" are WebKit's.
     fn clear_data(&mut self, what: &[String]);
+    /// Removes the cookies and everything else sites keep (storage, caches)
+    /// for `domain` (a registrable domain: "google.com") and its hosts;
+    /// then, once it's gone, reloads `reload`.
+    fn clear_site_data(&mut self, domain: &str, reload: Option<&Self::View>);
+    /// The site-info pop-up, under the lock in `ui`'s address field
+    /// (lock-x, lock-y, lock-width, lock-height); its buttons come back as
+    /// UiEvent::SiteAction.
+    fn show_site_info(&mut self, win: WinId, ui: &ChromeBar, info: &SiteInfo);
     fn open_file(&mut self, path: &str);
     fn reveal_file(&mut self, path: &str);
     fn cancel_download(&mut self, id: u64);
@@ -64,6 +74,28 @@ pub trait Engine {
     /// The window's title: the active page's, as the toolbar shows it. On
     /// the Mac the toolbar's window is the native window and titles itself.
     fn set_title(&mut self, _win: WinId, _title: &str) {}
+    /// A page's passkey request needs the user (ADR-0028): show `p` over
+    /// the page of `v` (when its tab is showing) and answer with
+    /// Browser::passkey_answer(req, ..), having verified the user first if
+    /// `p.verify`.
+    fn passkey_prompt(&mut self, win: WinId, v: &Self::View, req: u64, p: &Prompt);
+    /// The prompt for `req` is no longer wanted (its page went away).
+    fn passkey_dismiss(&mut self, req: u64);
+    /// The page's answer to passkey request `req` (JSON, for the bridge).
+    fn passkey_reply(&mut self, req: u64, json: &str);
+    /// Whether the user can be verified here (an account password, Touch ID).
+    fn can_verify_user(&mut self) -> bool;
+    /// Whether a passkey on the user's phone can be used here (hybrid.rs:
+    /// Bluetooth, and a relay over the internet).
+    fn can_use_phone(&mut self) -> bool {
+        false
+    }
+    /// The user chose their phone for passkey request `req`: show
+    /// `phone.qr` over the page of `v`, find the phone's Bluetooth advert
+    /// (Phone::find), run the exchange through its tunnel (Phone::run), and
+    /// answer with Browser::passkey_phone_done(req, ..). passkey_dismiss
+    /// stops it all.
+    fn passkey_phone(&mut self, _win: WinId, _v: &Self::View, _req: u64, _p: &Prompt, _phone: hybrid::Phone) {}
     /// A new native window holding `ui`.
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool);
     fn close_window(&mut self, win: WinId);
@@ -89,6 +121,9 @@ pub enum WebEvent {
     FindResult { found: bool, count: Option<u32> },
     /// The site's icon, decoded (straight RGBA).
     Icon { width: u32, height: u32, rgba: Vec<u8> },
+    /// A passkey request from the page's top frame (ADR-0028), whose
+    /// `origin` the platform has checked: answer with Engine::passkey_reply.
+    Passkey { req: u64, origin: String, json: String },
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +160,49 @@ pub enum UiEvent {
     InfoAction(i32),
     BarChanged,
     AddressFocus(bool),
+    /// The lock (or "Not secure") in the address field was clicked.
+    SiteInfo,
+    /// Chosen in the site-info pop-up.
+    SiteAction(SiteAction),
+}
+
+/// What the site-info pop-up (the lock in the address field) says about
+/// the page's site.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SiteInfo {
+    /// As the page's address has it (with a port, if any).
+    pub host: String,
+    /// https; else plain http, which anyone on the way can read.
+    pub secure: bool,
+    /// Passkeys saved for the site (or a domain it is under).
+    pub passkeys: usize,
+}
+
+impl SiteInfo {
+    /// The pop-up's status line and what it means.
+    pub fn words(&self) -> (&'static str, &'static str) {
+        if self.secure {
+            ("Connection is secure", "What you send to this site, like passwords or card numbers, stays private on its way there.")
+        } else {
+            ("Connection isn't secure", "Don't enter passwords, card numbers or anything private here: others on your network could see or change it.")
+        }
+    }
+
+    pub fn passkey_words(&self) -> Option<String> {
+        match self.passkeys {
+            0 => None,
+            1 => Some("1 passkey saved in Kalpa Browser for this site".into()),
+            n => Some(format!("{n} passkeys saved in Kalpa Browser for this site")),
+        }
+    }
+}
+
+/// The site-info pop-up's buttons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SiteAction {
+    /// The site's cookies and other data (its whole registrable domain).
+    ClearData,
+    Settings,
 }
 
 /// From the menu bar or keyboard.
@@ -248,6 +326,22 @@ pub struct Browser<E: Engine> {
     /// Site icons by host, and hosts already looked for this session.
     icons: std::collections::HashMap<String, slint::Image>,
     icon_fetched: std::collections::HashSet<String>,
+    /// Passkey requests waiting for the user, and the passkeys (read when
+    /// first wanted).
+    passkey_asks: Vec<PasskeyAsk>,
+    passkeys: Option<passkeys::Store>,
+}
+
+/// A page's passkey request on a prompt.
+struct PasskeyAsk {
+    req: u64,
+    tab: TabId,
+    request: passkeys::Request,
+    prompt: Prompt,
+    /// Get: the ids of the prompt's accounts' passkeys, in its order.
+    matches: Vec<String>,
+    /// Using the user's phone: the client data its answer carries.
+    client: Option<String>,
 }
 
 impl<E: Engine> Browser<E> {
@@ -265,6 +359,8 @@ impl<E: Engine> Browser<E> {
             focused: 0,
             icons: Default::default(),
             icon_fetched: Default::default(),
+            passkey_asks: Vec::new(),
+            passkeys: None,
         }
     }
 
@@ -360,6 +456,7 @@ impl<E: Engine> Browser<E> {
         let w = self.windows.remove(wi);
         self.engine.hide_suggestions(win);
         for t in w.tabs {
+            self.end_passkey_asks(t.id, Fail::not_allowed());
             self.engine.close_view(t.view);
         }
         self.engine.close_window(win);
@@ -469,7 +566,9 @@ impl<E: Engine> Browser<E> {
             return;
         }
         let t = w.tabs.remove(ti);
-        if !w.private {
+        let private = w.private;
+        self.end_passkey_asks(t.id, Fail::not_allowed());
+        if !private {
             let url = t.current_url().to_string();
             if !url.is_empty() {
                 self.closed.push(SavedTab { url, title: t.title.clone() });
@@ -772,7 +871,39 @@ impl<E: Engine> Browser<E> {
                     self.windows[wi].suggesting = false;
                 }
             }
+            UiEvent::SiteInfo => {
+                if let Some(info) = self.site_info(wi) {
+                    self.engine.show_site_info(win, &self.windows[wi].ui, &info);
+                }
+            }
+            UiEvent::SiteAction(SiteAction::ClearData) => {
+                let Some(info) = self.site_info(wi) else { return };
+                let host = info.host.rsplit_once(':').map_or(info.host.as_str(), |(h, _)| h);
+                let domain = psl::domain_str(host).unwrap_or(host).to_string();
+                let w = &self.windows[wi];
+                self.engine.clear_site_data(&domain, w.tabs.get(w.active).map(|t| &t.view));
+                let text = format!("Cookies and site data for {domain} were cleared.");
+                self.windows[wi].info = Some(Info { text, actions: vec!["OK".into()], id: 0 });
+                self.sync(wi);
+            }
+            UiEvent::SiteAction(SiteAction::Settings) => self.action(win, Action::ShowSettings),
         }
+    }
+
+    /// What the site-info pop-up says about window `wi`'s page: only for
+    /// pages on the web (the lock, or "Not secure").
+    fn site_info(&mut self, wi: usize) -> Option<SiteInfo> {
+        let w = &self.windows[wi];
+        let url = w.tabs.get(w.active)?.current_url().to_string();
+        let security = Self::security(&url);
+        if security == 0 {
+            return None;
+        }
+        let origin = passkeys::origin_of(&url)?;
+        let host = origin.split_once("://").map(|(_, h)| h.to_string())?;
+        let bare = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h).to_string();
+        let passkeys = self.passkey_store().count_for(&bare);
+        Some(SiteInfo { host, secure: security == 1, passkeys })
     }
 
     fn with_view(&mut self, wi: usize, f: impl FnOnce(&mut E, &E::View)) {
@@ -955,6 +1086,7 @@ impl<E: Engine> Browser<E> {
         let Some((wi, ti)) = self.find_tab(tab) else { return };
         let private = self.windows[wi].private;
         let is_active = self.windows[wi].active == ti;
+        let mut ended_page = false;
         {
             let t = &mut self.windows[wi].tabs[ti];
             match &e {
@@ -966,6 +1098,9 @@ impl<E: Engine> Browser<E> {
                 }
                 WebEvent::Url(u) => {
                     if !u.is_empty() && u != "about:blank" {
+                        if passkeys::origin_of(&t.url) != passkeys::origin_of(u) {
+                            ended_page = true;
+                        }
                         t.url = u.clone();
                         t.pending = None;
                     }
@@ -1011,7 +1146,14 @@ impl<E: Engine> Browser<E> {
                         (true, None) => String::new(),
                     };
                 }
-                WebEvent::OpenTab { .. } | WebEvent::CloseRequest | WebEvent::Message(_) | WebEvent::Icon { .. } => {}
+                WebEvent::OpenTab { .. } | WebEvent::CloseRequest | WebEvent::Message(_) | WebEvent::Icon { .. } | WebEvent::Passkey { .. } => {}
+            }
+        }
+        if ended_page {
+            self.end_passkey_asks(tab, Fail::not_allowed());
+            // What the bar said was about the site that was there.
+            if is_active && self.windows[wi].info.take().is_some() {
+                self.sync(wi);
             }
         }
         match e {
@@ -1027,6 +1169,7 @@ impl<E: Engine> Browser<E> {
             }
             WebEvent::CloseRequest => self.close_tab(wi, ti),
             WebEvent::Message(m) => self.page_message(wi, ti, &m),
+            WebEvent::Passkey { req, origin, json } => self.passkey_request(wi, ti, req, &origin, &json),
             WebEvent::Icon { width, height, rgba } => {
                 let url = self.windows[wi].tabs[ti].url.clone();
                 self.set_icon(&url, width, height, &rgba);
@@ -1123,6 +1266,97 @@ impl<E: Engine> Browser<E> {
                 self.engine.clear_data(&what);
             }
             _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ passkeys
+
+    fn passkey_store(&mut self) -> &mut passkeys::Store {
+        let dir = &self.profile.dir;
+        self.passkeys.get_or_insert_with(|| passkeys::Store::open(dir))
+    }
+
+    /// A page's passkey request (ADR-0028): checked, then put to the user.
+    fn passkey_request(&mut self, wi: usize, ti: usize, req: u64, origin: &str, json: &str) {
+        let tab = self.windows[wi].tabs[ti].id;
+        let r = match passkeys::parse(json, origin) {
+            Ok(r) => r,
+            Err(f) => return self.engine.passkey_reply(req, &f.json()),
+        };
+        match r.op {
+            Op::Available => {
+                let ok = self.engine.can_verify_user();
+                return self.engine.passkey_reply(req, &serde_json::json!({ "ok": ok }).to_string());
+            }
+            Op::Cancel => {
+                if let Some(pos) = self.passkey_asks.iter().position(|a| a.tab == tab && a.request.page_id == r.page_id) {
+                    let a = self.passkey_asks.remove(pos);
+                    self.engine.passkey_dismiss(a.req);
+                    self.engine.passkey_reply(a.req, &Fail::new("AbortError", "The operation was aborted.").json());
+                }
+                return self.engine.passkey_reply(req, r#"{"ok":true}"#);
+            }
+            Op::Create | Op::Get => {}
+        }
+        if self.passkey_asks.iter().any(|a| a.tab == tab) {
+            return self.engine.passkey_reply(req, &Fail::new("NotAllowedError", "A passkey request is already pending.").json());
+        }
+        let can_verify = self.engine.can_verify_user();
+        let phone = self.engine.can_use_phone();
+        if r.verify == Verify::Required && !can_verify && !phone {
+            let f = Fail::new("NotAllowedError", "This computer can't verify you: your account needs a password.");
+            return self.engine.passkey_reply(req, &f.json());
+        }
+        let (prompt, matches) = passkeys::prompt_for(&r, self.passkey_store(), can_verify && r.verify != Verify::Discouraged, phone);
+        let win = self.windows[wi].id;
+        self.engine.passkey_prompt(win, &self.windows[wi].tabs[ti].view, req, &prompt);
+        self.passkey_asks.push(PasskeyAsk { req, tab, request: r, prompt, matches, client: None });
+    }
+
+    /// The user answered passkey prompt `req`.
+    pub fn passkey_answer(&mut self, req: u64, a: Answer) {
+        let Some(pos) = self.passkey_asks.iter().position(|p| p.req == req && p.client.is_none()) else { return };
+        let mut ask = self.passkey_asks.remove(pos);
+        if a.ok && a.phone && ask.prompt.phone {
+            // The phone answers instead: its QR code goes up next.
+            let Some((wi, ti)) = self.find_tab(ask.tab) else { return self.engine.passkey_reply(req, &Fail::not_allowed().json()) };
+            let (phone, client) = hybrid::Phone::new(&ask.request);
+            ask.client = Some(client);
+            let win = self.windows[wi].id;
+            self.engine.passkey_phone(win, &self.windows[wi].tabs[ti].view, req, &ask.prompt, phone);
+            return self.passkey_asks.push(ask);
+        }
+        let verified = a.verified && ask.prompt.verify;
+        let required = ask.request.verify == Verify::Required;
+        let reply = match ask.prompt.kind {
+            _ if !a.ok || (required && !verified) => Fail::not_allowed().json(),
+            PromptKind::Create => passkeys::register(&ask.request, self.passkey_store(), verified),
+            PromptKind::Get => match ask.matches.get(a.account) {
+                Some(id) => passkeys::sign(&ask.request, self.passkey_store(), id, verified),
+                None => Fail::not_allowed().json(),
+            },
+            PromptKind::Exists => Fail::new("InvalidStateError", "The user has a passkey for this site already.").json(),
+            PromptKind::NoPasskey => Fail::not_allowed().json(),
+        };
+        self.engine.passkey_reply(req, &reply);
+    }
+
+    /// The phone's reply to passkey request `req` (its CTAP2 status and
+    /// CBOR), or why there is none.
+    pub fn passkey_phone_done(&mut self, req: u64, reply: Result<Vec<u8>, Fail>) {
+        let Some(pos) = self.passkey_asks.iter().position(|p| p.req == req && p.client.is_some()) else { return };
+        let ask = self.passkey_asks.remove(pos);
+        let json = hybrid::answer(&ask.request, ask.client.as_deref().unwrap_or_default(), reply);
+        self.engine.passkey_reply(req, &json);
+    }
+
+    /// The tab's page went away: its passkey request ends with `f`.
+    fn end_passkey_asks(&mut self, tab: TabId, f: Fail) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.passkey_asks).into_iter().partition(|a| a.tab == tab);
+        self.passkey_asks = kept;
+        for a in gone {
+            self.engine.passkey_dismiss(a.req);
+            self.engine.passkey_reply(a.req, &f.json());
         }
     }
 
@@ -1277,6 +1511,7 @@ pub fn wire(ui: &ChromeBar, win: WinId, send: impl Fn(WinId, UiEvent) + Clone + 
     on!(on_info_action, |i| UiEvent::InfoAction(i));
     on!(on_bar_changed, UiEvent::BarChanged);
     on!(on_address_focus_changed, |f| UiEvent::AddressFocus(f));
+    on!(on_open_site_info, UiEvent::SiteInfo);
 }
 
 #[cfg(test)]
@@ -1330,6 +1565,15 @@ mod tests {
         fn clear_data(&mut self, what: &[String]) {
             self.log.borrow_mut().push(format!("clear {}", what.join(",")));
         }
+        fn clear_site_data(&mut self, domain: &str, reload: Option<&TabId>) {
+            self.log.borrow_mut().push(format!("clear-site {domain}"));
+            if let Some(v) = reload {
+                self.log.borrow_mut().push(format!("reload {v}"));
+            }
+        }
+        fn show_site_info(&mut self, w: WinId, _ui: &ChromeBar, info: &SiteInfo) {
+            self.log.borrow_mut().push(format!("site-info {w} {} {} {}", info.host, info.secure, info.passkeys));
+        }
         fn open_file(&mut self, _p: &str) {}
         fn reveal_file(&mut self, _p: &str) {}
         fn cancel_download(&mut self, _id: u64) {}
@@ -1340,6 +1584,24 @@ mod tests {
         fn show_menu(&mut self, _w: WinId, _ui: &ChromeBar) {}
         fn set_title(&mut self, w: WinId, title: &str) {
             self.log.borrow_mut().push(format!("title {w} {title}"));
+        }
+        fn passkey_prompt(&mut self, _w: WinId, v: &TabId, req: u64, p: &Prompt) {
+            self.log.borrow_mut().push(format!("passkey-prompt {v} {req} {:?} {} {:?} {}", p.kind, p.rp_id, p.accounts, p.verify));
+        }
+        fn passkey_dismiss(&mut self, req: u64) {
+            self.log.borrow_mut().push(format!("passkey-dismiss {req}"));
+        }
+        fn passkey_reply(&mut self, req: u64, json: &str) {
+            self.log.borrow_mut().push(format!("passkey-reply {req} {json}"));
+        }
+        fn can_verify_user(&mut self) -> bool {
+            true
+        }
+        fn can_use_phone(&mut self) -> bool {
+            true
+        }
+        fn passkey_phone(&mut self, _w: WinId, v: &TabId, req: u64, _p: &Prompt, phone: hybrid::Phone) {
+            self.log.borrow_mut().push(format!("passkey-phone {v} {req} {}", &phone.qr[..6]));
         }
         fn create_window(&mut self, _w: WinId, _ui: &ChromeBar, _p: bool) {}
         fn close_window(&mut self, _w: WinId) {}
@@ -1502,5 +1764,143 @@ mod tests {
         }
         assert_eq!(c.as_argb_encoded() & 0xFFFFFF, [0x2F6B4F, 0x5B8EC4, 0xB9603D, 0xD99A2B, 0x6B4E8C, 0x3F8F8A, 0xC2577A, 0x5F6B73][(x % 8) as usize]);
         assert_eq!(letter_tint("kalpa://newtab").0.as_str(), "K");
+    }
+
+    #[test]
+    fn the_lock_tells_about_the_site() {
+        let (mut b, log, win) = browser("siteinfo");
+        let tab = b.add_tab(win, Some("https://login.example.com/start"), false);
+        let go = |b: &mut Browser<Fake>, url: &str| b.web_event(tab, WebEvent::Url(url.into()));
+        let shown = |b: &mut Browser<Fake>, log: &Rc<RefCell<Vec<String>>>| {
+            log.borrow_mut().clear();
+            b.ui_event(win, UiEvent::SiteInfo);
+            log.borrow().iter().find(|l| l.starts_with("site-info")).cloned()
+        };
+        go(&mut b, "https://login.example.com/start");
+        assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} login.example.com true 0").as_str()));
+
+        // A passkey made there is counted there and under it, not beside it.
+        let create = serde_json::json!({ "op": "create", "id": "p1", "options": {
+            "challenge": passkeys::b64(b"challenge-create"), "rp": { "name": "Example" },
+            "user": { "id": passkeys::b64(b"user-1"), "name": "ada@example.com", "displayName": "Ada" } } }).to_string();
+        b.web_event(tab, WebEvent::Passkey { req: 601, origin: "https://login.example.com".into(), json: create });
+        b.passkey_answer(601, Answer { ok: true, verified: true, ..Default::default() });
+        assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} login.example.com true 1").as_str()));
+        go(&mut b, "https://eu.login.example.com/");
+        assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} eu.login.example.com true 1").as_str()));
+        go(&mut b, "https://xlogin.example.com/");
+        assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} xlogin.example.com true 0").as_str()));
+
+        // Plain http says so; pages that aren't on the web have no lock.
+        go(&mut b, "http://shop.example.co.uk:8080/cart");
+        assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} shop.example.co.uk:8080 false 0").as_str()));
+        let info = SiteInfo { host: "a".into(), secure: false, passkeys: 2 };
+        assert_eq!(info.words().0, "Connection isn't secure");
+        assert_eq!(info.passkey_words().as_deref(), Some("2 passkeys saved in Kalpa Browser for this site"));
+        for url in ["http://localhost:8000/", "about:blank", "kalpa://settings"] {
+            go(&mut b, url);
+            assert_eq!(shown(&mut b, &log), None, "{url}");
+        }
+
+        // Clearing: the whole registrable domain, then the page again.
+        go(&mut b, "http://shop.example.co.uk:8080/cart");
+        log.borrow_mut().clear();
+        b.ui_event(win, UiEvent::SiteAction(SiteAction::ClearData));
+        assert!(log.borrow().contains(&"clear-site example.co.uk".to_string()), "{:?}", log.borrow());
+        assert!(log.borrow().iter().any(|l| l.starts_with("reload")), "{:?}", log.borrow());
+        assert_eq!(b.win(win).unwrap().ui.get_info_text(), "Cookies and site data for example.co.uk were cleared.");
+        // It's about that site: it goes when the page goes elsewhere.
+        go(&mut b, "http://shop.example.co.uk:8080/checkout");
+        assert_ne!(b.win(win).unwrap().ui.get_info_text(), "");
+        go(&mut b, "https://example.org/");
+        assert_eq!(b.win(win).unwrap().ui.get_info_text(), "");
+    }
+
+    #[test]
+    fn passkeys_are_asked_for_answered_and_ended() {
+        let (mut b, log, win) = browser("passkeys");
+        let tab = b.add_tab(win, Some("https://login.example.com/start"), false);
+        b.web_event(tab, WebEvent::Url("https://login.example.com/start".into()));
+        let origin = "https://login.example.com".to_string();
+        let last = |log: &Rc<RefCell<Vec<String>>>, what: &str| log.borrow().iter().rev().find(|l| l.starts_with(what)).cloned().unwrap_or_default();
+        let b64 = passkeys::b64;
+        let create = serde_json::json!({ "op": "create", "id": "p1", "options": {
+            "challenge": b64(b"challenge-create"), "rp": { "name": "Example" },
+            "user": { "id": b64(b"user-1"), "name": "ada@example.com", "displayName": "Ada" },
+            "authenticatorSelection": { "userVerification": "required" } } }).to_string();
+        let get = serde_json::json!({ "op": "get", "id": "p2", "options": { "challenge": b64(b"challenge-get-01") } }).to_string();
+
+        // Made: the prompt, then the user's yes, then the page's answer.
+        b.web_event(tab, WebEvent::Passkey { req: 501, origin: origin.clone(), json: create.clone() });
+        assert_eq!(last(&log, "passkey-prompt"), format!(r#"passkey-prompt {tab} 501 Create login.example.com ["ada@example.com"] true"#));
+        // One request at a time.
+        b.web_event(tab, WebEvent::Passkey { req: 502, origin: origin.clone(), json: get.clone() });
+        assert!(last(&log, "passkey-reply 502").contains("already pending"));
+        // Verification was required: a yes without it is a no.
+        b.passkey_answer(501, Answer { ok: true, ..Default::default() });
+        assert!(last(&log, "passkey-reply 501").contains("NotAllowedError"));
+        b.web_event(tab, WebEvent::Passkey { req: 503, origin: origin.clone(), json: create.clone() });
+        b.passkey_answer(503, Answer { ok: true, verified: true, ..Default::default() });
+        assert!(last(&log, "passkey-reply 503").contains(r#""attestationObject""#));
+        assert_eq!(passkeys::Store::open(&b.profile.dir).keys.len(), 1);
+
+        // Used.
+        b.web_event(tab, WebEvent::Passkey { req: 504, origin: origin.clone(), json: get.clone() });
+        assert_eq!(last(&log, "passkey-prompt"), format!(r#"passkey-prompt {tab} 504 Get login.example.com ["ada@example.com"] true"#));
+        b.passkey_answer(504, Answer { ok: true, verified: true, ..Default::default() });
+        assert!(last(&log, "passkey-reply 504").contains(r#""signature""#));
+        // No.
+        b.web_event(tab, WebEvent::Passkey { req: 505, origin: origin.clone(), json: get.clone() });
+        b.passkey_answer(505, Answer::default());
+        assert!(last(&log, "passkey-reply 505").contains("NotAllowedError"));
+
+        // The page gave up (an AbortSignal).
+        b.web_event(tab, WebEvent::Passkey { req: 506, origin: origin.clone(), json: get.clone() });
+        b.web_event(tab, WebEvent::Passkey { req: 507, origin: origin.clone(), json: r#"{"op":"cancel","id":"p2-cancel","target":"p2"}"#.into() });
+        assert_eq!(last(&log, "passkey-dismiss"), "passkey-dismiss 506");
+        assert!(last(&log, "passkey-reply 506").contains("AbortError"));
+        assert_eq!(last(&log, "passkey-reply 507"), r#"passkey-reply 507 {"ok":true}"#);
+
+        // The page went to another site, or its tab closed: the prompt goes.
+        b.web_event(tab, WebEvent::Passkey { req: 508, origin: origin.clone(), json: get.clone() });
+        b.web_event(tab, WebEvent::Url("https://login.example.com/next".into()));
+        assert_ne!(last(&log, "passkey-dismiss"), "passkey-dismiss 508");
+        b.web_event(tab, WebEvent::Url("https://elsewhere.example.org/".into()));
+        assert_eq!(last(&log, "passkey-dismiss"), "passkey-dismiss 508");
+        b.web_event(tab, WebEvent::Url("https://login.example.com/".into()));
+        b.add_tab(win, Some("https://example.org/"), false);
+        b.web_event(tab, WebEvent::Passkey { req: 509, origin: origin.clone(), json: get.clone() });
+        let ti = b.win(win).unwrap().tabs.iter().position(|t| t.id == tab).unwrap();
+        b.close_tab(0, ti);
+        assert_eq!(last(&log, "passkey-dismiss"), "passkey-dismiss 509");
+        assert!(last(&log, "passkey-reply 509").contains("NotAllowedError"));
+
+        // Another site gets nothing, and says so; an insecure page can't ask.
+        let other = b.win(win).unwrap().tabs[0].id;
+        b.web_event(other, WebEvent::Passkey { req: 510, origin: "https://example.org".into(), json: get.clone() });
+        assert!(last(&log, "passkey-prompt").contains("510 NoPasskey example.org [] false"));
+        b.passkey_answer(510, Answer { ok: true, ..Default::default() });
+        assert!(last(&log, "passkey-reply 510").contains("NotAllowedError"));
+        // Their phone may have one: its QR code goes up, and its reply is
+        // the page's answer.
+        b.web_event(other, WebEvent::Passkey { req: 513, origin: "https://example.org".into(), json: get.clone() });
+        b.passkey_answer(513, Answer { ok: true, phone: true, ..Default::default() });
+        assert_eq!(last(&log, "passkey-phone"), format!("passkey-phone {other} 513 FIDO:/"));
+        b.passkey_answer(513, Answer { ok: true, ..Default::default() });
+        assert_eq!(last(&log, "passkey-reply 513"), "", "the phone is still being asked");
+        b.passkey_phone_done(513, Ok(vec![0x27]));
+        assert!(last(&log, "passkey-reply 513").contains("NotAllowedError"));
+        b.web_event(other, WebEvent::Passkey { req: 514, origin: "https://example.org".into(), json: get.clone() });
+        b.passkey_answer(514, Answer { ok: true, phone: true, ..Default::default() });
+        b.web_event(other, WebEvent::Url("https://elsewhere.example.net/".into()));
+        assert_eq!(last(&log, "passkey-dismiss"), "passkey-dismiss 514");
+        b.passkey_phone_done(514, Err(Fail::not_allowed()));
+        assert_eq!(log.borrow().iter().filter(|l| l.starts_with("passkey-reply 514")).count(), 1);
+        b.web_event(other, WebEvent::Url("https://example.org/".into()));
+        b.web_event(other, WebEvent::Passkey { req: 511, origin: "http://example.org".into(), json: get });
+        assert!(last(&log, "passkey-reply 511").contains("SecurityError"));
+        b.web_event(other, WebEvent::Passkey { req: 512, origin: "http://example.org".into(), json: r#"{"op":"available"}"#.into() });
+        assert_eq!(last(&log, "passkey-reply 512"), r#"passkey-reply 512 {"ok":true}"#);
+        let _ = std::fs::remove_dir_all(&b.profile.dir);
     }
 }

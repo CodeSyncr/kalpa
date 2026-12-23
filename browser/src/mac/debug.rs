@@ -8,6 +8,11 @@
 //!   eval JS          runs JS in the page
 //!   shot NAME        NAME-bar.tga (the toolbar) and NAME-page.tiff
 //!   state            state.json: windows, tabs, the address field
+//!   passkey ok [N]   answers the passkey prompt (passkey.json) with
+//!                    account N, the user verified; "passkey no" declines;
+//!                    "passkey phone" chooses the phone (phone-qr.txt)
+//!   siteinfo [N]     clicks the lock (the pop-up: shot makes NAME.siteinfo.png);
+//!                    with N, presses its button N (0 clear data, 1 settings)
 //!   quit
 
 use super::engine::MacEngine;
@@ -17,6 +22,10 @@ use std::path::PathBuf;
 
 thread_local! {
     static DIR: Option<PathBuf> = std::env::var_os("KALPA_BROWSER_DEBUG").map(PathBuf::from);
+}
+
+pub fn dir() -> Option<PathBuf> {
+    DIR.with(|d| d.clone())
 }
 
 pub fn poll(b: &mut Browser<MacEngine>) {
@@ -52,6 +61,9 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                 if let Some(w) = b.win(win) {
                     let v = w.tabs.get(w.active).map(|t| t.view.clone());
                     b.engine.snapshot(win, v.as_deref(), dir.join(arg));
+                    super::passkeys::debug_shot(&dir.join(arg));
+                    super::phone::debug_shot(&dir.join(arg));
+                    super::site_info::debug_shot(&dir.join(arg));
                 }
             }
             "state" => {
@@ -87,6 +99,17 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                 });
                 let _ = std::fs::write(dir.join("state.json"), serde_json::to_string_pretty(&s).unwrap_or_default());
             }
+            "passkey" => {
+                let mut words = arg.split_whitespace();
+                let first = words.next();
+                let account = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let phone = first == Some("phone");
+                super::passkeys::debug_answer(first == Some("ok") || phone, account, phone);
+            }
+            "siteinfo" => match arg.parse() {
+                Ok(n) => super::site_info::debug_press(n),
+                Err(_) => b.ui_event(win, UiEvent::SiteInfo),
+            },
             "quit" => super::act(kalpa_browser::browser::Action::Quit),
             _ => {}
         }
@@ -131,6 +154,36 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(p: *const std::ffi::c_void);
+}
+
+/// `w`'s part of the screen: it and this app's windows over it (pop-ups).
+pub fn capture_above(w: &objc2_app_kit::NSWindow, path: &std::path::Path) {
+    let Some(screen_h) = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new().unwrap()).firstObject().map(|s| s.frame().size.height) else { return };
+    let f = w.frame();
+    // Quartz's screen y runs down from the top of the first screen.
+    let r = Rect { x: f.origin.x, y: screen_h - f.origin.y - f.size.height, w: f.size.width, h: f.size.height };
+    unsafe {
+        // On-screen windows above it, it included.
+        let img = CGWindowListCreateImage(r, (1 << 1) | (1 << 3), w.windowNumber() as u32, 1 | (1 << 3));
+        save_png(img, path);
+    }
+}
+
+unsafe fn save_png(img: *mut std::ffi::c_void, path: &std::path::Path) {
+    use objc2_foundation::{ns_string, NSString, NSURL};
+    if img.is_null() {
+        eprintln!("kalpa-browser: could not capture {}", path.display());
+        return;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let ty = ns_string!("public.png");
+    let d = CGImageDestinationCreateWithURL(objc2::rc::Retained::as_ptr(&url) as *const _, ty as *const NSString as *const _, 1, std::ptr::null());
+    if !d.is_null() {
+        CGImageDestinationAddImage(d, img, std::ptr::null());
+        CGImageDestinationFinalize(d);
+        CFRelease(d);
+    }
+    CGImageRelease(img);
 }
 
 /// The window as it is on screen (an app may capture its own windows).

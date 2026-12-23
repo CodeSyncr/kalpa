@@ -11,6 +11,20 @@ build = "build.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+# Passkeys (ADR-0028): P-256 keys, ES256 signatures, and the public suffix
+# list for checking a site's relying-party id.
+p256 = { version = "0.13", default-features = false, features = ["std", "ecdsa", "ecdh", "pkcs8"] }
+sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+psl = "2"
+# Passkeys on a phone (hybrid, ADR-0028): the QR code, the Bluetooth
+# advert's encryption, the Noise handshake, and the phone's CTAP2 replies.
+aes = "0.8"
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+qrcode = { version = "0.14", default-features = false }
+ciborium = "0.2"
 
 # Kalpa: WPE WebKit under our own Wayland client.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -28,6 +42,13 @@ objc2-app-kit = "0.3"
 objc2-web-kit = "0.3"
 objc2-quartz-core = "0.3"
 block2 = "0.6"
+dispatch2 = "0.3"
+objc2-local-authentication = "0.3"
+objc2-core-bluetooth = "0.3"
+# The phone's tunnel (wss://), with the ring crypto provider.
+tungstenite = { version = "0.27", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [build-dependencies]
 cc = "1"

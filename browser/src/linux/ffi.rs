@@ -55,6 +55,7 @@ pub struct Callbacks {
     pub ask: extern "C" fn(u64, u64, c_int, *const c_char, *const c_char, *const c_char),
     pub ask_gone: extern "C" fn(u64),
     pub next_id: extern "C" fn() -> u64,
+    pub passkey: extern "C" fn(u64, *const c_char, *const u64, *const *const c_char, c_uint),
 }
 
 pub const POINTER_MOVE: c_int = 0;
@@ -129,6 +130,9 @@ extern "C" {
         error: *mut *const c_char,
     ) -> c_int;
 
+    pub fn kalpa_set_passkey_scripts(page: *const c_char, bridge: *const c_char, world: *const c_char, handler: *const c_char);
+    pub fn kalpa_passkey_reply(req: u64, json: *const c_char);
+
     pub fn kalpa_web_new(id: u64, private: c_int) -> *mut WebKitWebView;
     pub fn kalpa_web_destroy(web: *mut WebKitWebView);
     pub fn kalpa_web_load(web: *mut WebKitWebView, uri: *const c_char);
@@ -161,6 +165,7 @@ extern "C" {
     pub fn kalpa_scheme_finish(request: *mut c_void, data: *const c_char, length: u64, content_type: *const c_char);
     pub fn kalpa_set_content_filter(json: *const c_char, version: *const c_char, enabled: c_int);
     pub fn kalpa_clear_data(cookies: c_int, cache: c_int);
+    pub fn kalpa_clear_site_data(domain: *const c_char, reload: *mut WebKitWebView);
     pub fn kalpa_download_cancel(id: u64);
     pub fn kalpa_clipboard_set_text(text: *const c_char);
     pub fn kalpa_ask_answer(ask: u64, ok: c_int, text: *const c_char, password: *const c_char);

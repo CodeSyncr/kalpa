@@ -16,6 +16,7 @@ mod ask;
 mod engine;
 mod ffi;
 mod input;
+mod pam;
 
 use engine::WpeEngine;
 use kalpa_browser::browser::{self, Action, Browser, DownloadEvent, TabId, UiEvent, WebEvent, WinId};
@@ -62,6 +63,10 @@ pub(crate) enum Ev {
     AskAnswer(WinId, bool),
     /// Another `kalpa-browser` was started: what it was asked to open.
     Remote(Vec<String>),
+    /// The user answered a passkey prompt (ask.rs).
+    PasskeyAnswer(u64, kalpa_browser::passkeys::Answer),
+    /// The password for a passkey prompt was checked (pam.rs).
+    PasswordChecked { req: u64, account: usize, ok: bool },
 }
 
 /// What was right-clicked.
@@ -82,6 +87,8 @@ pub(crate) enum WinCmd {
     Zoom,
     /// The third button: full screen.
     Fullscreen,
+    /// A pop-up's button was used (the site-info card's).
+    ClosePopup,
 }
 
 /// What a menu item does.
@@ -268,6 +275,8 @@ fn handle(b: &mut Browser<WpeEngine>, e: Ev) {
         Ev::Ask(tab, a) => b.engine.ask(tab, a),
         Ev::AskGone(id) => b.engine.ask_gone(id),
         Ev::AskAnswer(win, ok) => b.engine.answer_ask(win, ok),
+        Ev::PasskeyAnswer(req, a) => b.passkey_answer(req, a),
+        Ev::PasswordChecked { req, account, ok } => b.engine.password_checked(req, account, ok),
     }
 }
 
@@ -445,13 +454,32 @@ extern "C" fn cb_copied(text: *const c_char) {
     post(Ev::Copied { text: string(text), to_pages: false });
 }
 extern "C" fn cb_ask(id: u64, ask: u64, kind: c_int, origin: *const c_char, text: *const c_char, value: *const c_char) {
-    post(Ev::Ask(id, ask::Ask { id: ask, kind, origin: string(origin), text: string(text), value: string(value) }));
+    post(Ev::Ask(id, ask::Ask { id: ask, kind, origin: string(origin), text: string(text), value: string(value), prompt: None, wrong: false, checking: false }));
 }
 extern "C" fn cb_ask_gone(ask: u64) {
     post(Ev::AskGone(ask));
 }
 extern "C" fn cb_next_id() -> u64 {
     browser::next_id()
+}
+/// A passkey request from a page (ADR-0028). WebKit names the views it may
+/// have come from; the bridge, in its isolated world, names its origin: the
+/// request belongs to the view with that origin, and to none if no view has
+/// it (the page moved on, or something lied).
+extern "C" fn cb_passkey(req: u64, json: *const c_char, views: *const u64, uris: *const *const c_char, n: c_uint) {
+    use kalpa_browser::passkeys::{origin_of, Fail};
+    let json = string(json);
+    let n = if views.is_null() || uris.is_null() { 0 } else { n as usize };
+    let candidates: Vec<(u64, String)> = (0..n).map(|i| unsafe { (*views.add(i), string(*uris.add(i))) }).collect();
+    let claimed = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|m| m["origin"].as_str().map(String::from));
+    let tab = claimed.as_ref().and_then(|o| candidates.iter().find(|(_, u)| origin_of(u).as_ref() == Some(o)).map(|(t, _)| *t));
+    match (tab, claimed) {
+        (Some(tab), Some(origin)) => web(tab, WebEvent::Passkey { req, origin, json }),
+        _ => {
+            let no = CString::new(Fail::new("SecurityError", "This request didn't come from the page on screen.").json()).unwrap_or_default();
+            unsafe { ffi::kalpa_passkey_reply(req, no.as_ptr()) };
+        }
+    }
 }
 
 // ------------------------------------------------------------------ Slint
@@ -556,6 +584,10 @@ KALPA_BROWSER_PROFILE=DIR uses another profile (a separate browser).";
 
 pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The browser checking a password for a passkey (pam.rs).
+    if args.first().map(String::as_str) == Some("--check-password") {
+        std::process::exit(pam::check_from_stdin());
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{HELP}");
         return;
@@ -611,7 +643,14 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         ask: cb_ask,
         ask_gone: cb_ask_gone,
         next_id: cb_next_id,
+        passkey: cb_passkey,
     };
+    {
+        use kalpa_browser::passkeys;
+        let c = |s: &str| CString::new(s).unwrap_or_default();
+        let (page, bridge, world, handler) = (c(passkeys::PAGE_JS), c(passkeys::BRIDGE_JS), c(passkeys::WORLD), c(passkeys::HANDLER));
+        unsafe { ffi::kalpa_set_passkey_scripts(page.as_ptr(), bridge.as_ptr(), world.as_ptr(), handler.as_ptr()) };
+    }
     let mut err: *const c_char = std::ptr::null();
     if unsafe { ffi::kalpa_wpe_init(&callbacks, data.as_ptr(), cache.as_ptr(), downloads.as_ptr(), &mut err) } != 0 {
         return Err(string(err).into());
