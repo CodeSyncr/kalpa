@@ -1,0 +1,14 @@
+Clang 23 warns about a global that is set but never read, and libdispatch
+builds with -Werror. This one is only read on systems other than Linux.
+
+--- a/src/queue.c
++++ b/src/queue.c
+@@ -6546,7 +6546,7 @@
+ #pragma mark -
+ #pragma mark dispatch_runloop_queue
+ 
+-DISPATCH_STATIC_GLOBAL(bool _dispatch_program_is_probably_callback_driven);
++DISPATCH_STATIC_GLOBAL(DISPATCH_UNUSED bool _dispatch_program_is_probably_callback_driven);
+ 
+ #if DISPATCH_COCOA_COMPAT
+ DISPATCH_STATIC_GLOBAL(dispatch_once_t _dispatch_main_q_handle_pred);

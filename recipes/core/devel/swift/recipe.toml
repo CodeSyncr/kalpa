@@ -1,0 +1,59 @@
+name        = "swift"
+version     = "6.3.3"
+release     = 1
+license     = ["Apache-2.0 WITH Swift-exception", "Apache-2.0 WITH LLVM-exception"]
+description = "The Swift compiler and its Linux standard library (ADR-A005)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/swiftlang/swift/archive/refs/tags/swift-${version}-RELEASE.tar.gz"
+sha256 = "a96425b6626ede8518423810450763da541fb28501e27009badb6a6f6534c411"
+
+# The sibling repositories this release pins that the compiler needs, at the
+# same tag (utils/update_checkout/update-checkout-config.json).
+[[source.extra]]
+url    = "https://github.com/swiftlang/llvm-project/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "4e0bfc8045a1036d3a49c65d411ffca1e4b6af117ac2bf5070871f375c097610"
+name   = "llvm-project.tar.gz"
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift-cmark/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "c9f981c268b4d2beca1d43878f5dd1d69dc629e62157bc400064d6c6111e2020"
+name   = "cmark.tar.gz"
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift-syntax/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "94d58f82c8d3c1831283f85c64f3485a9caf1e9c0834d7142feac5bfcf6fc3d9"
+name   = "swift-syntax.tar.gz"
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift-experimental-string-processing/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "1ca338ea222031f5d67fa34922a55111ffb67524197f33a6be0540abaafe0b52"
+name   = "swift-experimental-string-processing.tar.gz"
+# libdispatch, which the Linux standard library's concurrency runs on.
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift-corelibs-libdispatch/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
+sha256 = "c3a61c08387937622a291e08e64eb4ec0be07f1df252574552641129057951bb"
+name   = "swift-corelibs-libdispatch.tar.gz"
+
+# Stage 0: swift.org's build of the same release, which compiles the parts
+# of the compiler written in Swift (ADR-A005). Used inside the build only.
+[[source.extra]]
+url    = "https://download.swift.org/swift-6.3.3-release/ubuntu2404/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu24.04.tar.gz"
+sha256 = "da8272a5fddccd65b1529ed0e52e04526e2eadd4237d58d6220efeb973c6cd19"
+name   = "stage0.tar.gz"
+arch   = "x86_64"
+[[source.extra]]
+url    = "https://download.swift.org/swift-6.3.3-release/ubuntu2404-aarch64/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu24.04-aarch64.tar.gz"
+sha256 = "47126395429653fa768d370655876ec1b68f6a95c7884f5e4f179700141c9b7f"
+name   = "stage0.tar.gz"
+arch   = "aarch64"
+
+[deps]
+# sqlite: stage 0's swift-driver links libsqlite3. perl: pod2man, for
+# swift's man page.
+build   = ["python", "cmake", "ninja", "llvm", "lld", "util-linux", "libxml2", "sqlite", "perl"]
+# The compiler links libuuid (util-linux) and libzstd. Programs it builds link
+# through GCC's crt files and libgcc (gcc), as swift.org's Linux builds do.
+runtime = ["glibc", "gcc-libs", "gcc", "zlib", "zstd", "util-linux", "ncurses", "lld"]
+
+[build]
+system = "custom"
+script = "build.sh"

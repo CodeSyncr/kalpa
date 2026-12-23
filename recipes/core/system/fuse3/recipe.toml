@@ -1,0 +1,19 @@
+name        = "fuse3"
+version     = "3.18.3"
+release     = 1
+license     = ["LGPL-2.1-only", "GPL-2.0-only"]
+description = "FUSE's library and fusermount3, which lets a user mount a file system served by a program (Anuvad's Mac disk images, ADR-0031)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/libfuse/libfuse/releases/download/fuse-${version}/fuse-${version}.tar.gz"
+sha256 = "bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf"]
+runtime = ["glibc"]
+
+[build]
+# Custom only to make fusermount3 setuid (build.sh, ADR-0031).
+system = "custom"
+script = "build.sh"

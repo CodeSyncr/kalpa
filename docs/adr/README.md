@@ -32,3 +32,8 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0025](0025-kalpa-browser-on-the-mac.md) | Kalpa Browser on the Mac, and one browser core for both | Accepted |
 | [0026](0026-window-buttons-on-the-left.md) | Window buttons on the left, and the third one is full screen | Accepted |
 | [0027](0027-media-gstreamer-and-ffmpeg.md) | Media in Kalpa Browser: GStreamer with FFmpeg's decoders, every common format | Accepted |
+| [0028](0028-passkeys.md) | Passkeys in Kalpa Browser | Accepted |
+| [0029](0029-site-info-and-browser-icon.md) | The lock's site-info pop-up, and Kalpa Browser's icon | Accepted |
+| [0030](0030-games.md) | Games, a library of installed games and Kalpa's own Chess | Accepted |
+| [0031](0031-anuvad-disk-images.md) | Mac disk images open in Files, through Anuvad and FUSE | Accepted |
+| [0032](0032-go-toolchain.md) | Go as a Kalpa package | Accepted |

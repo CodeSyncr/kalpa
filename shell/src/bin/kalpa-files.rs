@@ -72,6 +72,8 @@ enum Kind {
     Audio,
     Video,
     Archive,
+    /// A Mac disk image, which Anuvad opens.
+    DiskImage,
     Pdf,
     Program,
     Other,
@@ -104,6 +106,7 @@ fn kind(e: &Entry) -> Kind {
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => Kind::Audio,
         "mp4" | "mkv" | "webm" | "mov" | "avi" => Kind::Video,
         "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "kpk" => Kind::Archive,
+        "dmg" | "cdr" => Kind::DiskImage,
         "pdf" => Kind::Pdf,
         _ if e.exec => Kind::Program,
         _ if looks_like_text(&e.path) => Kind::Text("Text"),
@@ -135,10 +138,57 @@ fn kind_name(k: Kind, e: &Entry) -> String {
         Kind::Audio => "Audio".into(),
         Kind::Video => "Video".into(),
         Kind::Archive => "Archive".into(),
+        Kind::DiskImage => "Disk image".into(),
         Kind::Pdf => "PDF document".into(),
         Kind::Program => "Program".into(),
         Kind::Other => "Document".into(),
     }
+}
+
+/// Mounts a Mac disk image with `anuvad open`, which shows it in a new
+/// window as the Finder does; a failure (an encrypted image, say) shows here.
+fn open_disk_image(ui: &FilesWindow, path: PathBuf) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ui.set_message(format!("Opening \u{201c}{name}\u{201d}\u{2026}").into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("anuvad").arg("open").arg(&path).stdin(std::process::Stdio::null()).output();
+        let msg = match out {
+            Ok(o) if o.status.success() => String::new(),
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                format!("Couldn't open \u{201c}{name}\u{201d}: {}", line.trim_start_matches("anuvad: "))
+            }
+            Err(_) => "Disk images open with Anuvad, which isn't installed".into(),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_message(msg.into());
+            }
+        });
+    });
+}
+
+/// The folders under `$XDG_RUNTIME_DIR/anuvad` that something is mounted on.
+fn mounted_images() -> Vec<(String, PathBuf)> {
+    let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") else { return Vec::new() };
+    let base = PathBuf::from(rt).join("anuvad");
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let points: Vec<String> = mounts
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .map(|p| p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\"))
+        .collect();
+    let Ok(dir) = std::fs::read_dir(&base) else { return Vec::new() };
+    let mut out: Vec<(String, PathBuf)> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| points.iter().any(|m| Path::new(m) == p.as_path()))
+        .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p)))
+        .collect();
+    out.sort();
+    out
 }
 
 fn ext_upper(e: &Entry) -> String {
@@ -287,7 +337,11 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
         ("Music", icons.get_music(), h.join("Music")),
         ("Videos", icons.get_video(), h.join("Videos")),
     ];
-    let locations: Vec<(&str, SharedString, PathBuf)> = vec![("Trash", icons.get_trash(), trash_dir().join("files"))];
+    // Disk images Anuvad has open, as the Finder lists them under Locations.
+    let images = mounted_images();
+    let mut locations: Vec<(&str, SharedString, PathBuf)> =
+        images.iter().map(|(name, dir)| (name.as_str(), icons.get_drive(), dir.clone())).collect();
+    locations.push(("Trash", icons.get_trash(), trash_dir().join("files")));
     let model = |v: &[(&str, SharedString, PathBuf)]| {
         Rc::new(VecModel::from(v.iter().map(|(n, i, _)| Place { name: (*n).into(), icon: i.clone() }).collect::<Vec<_>>()))
     };
@@ -350,6 +404,7 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                     Kind::Video => (icons.get_video(), hex(0x3B2F52), false),
                     Kind::Program => (icons.get_terminal(), hex(0x1C1B19), false),
                     Kind::Pdf => (icons.get_doc(), hex(0xB9603D), false),
+                    Kind::DiskImage => (icons.get_drive(), hex(0x5A6B7A), false),
                     Kind::Archive | Kind::Other => (icons.get_doc(), hex(0x8A857B), false),
                 };
                 let folder = k == Kind::Folder;
@@ -508,6 +563,8 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
             } else if matches!(k, Kind::Text(_)) {
                 spawn(&format!("kalpa-text {}", quote(&path.to_string_lossy())));
                 ui.set_message("".into());
+            } else if k == Kind::DiskImage {
+                open_disk_image(&ui, path);
             } else {
                 ui.set_message(format!("No app on Kalpa opens {} files yet", kname.to_lowercase()).into());
             }
