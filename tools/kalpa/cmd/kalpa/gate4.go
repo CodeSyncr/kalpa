@@ -131,7 +131,7 @@ func (t *gate4) fail(format string, a ...any) {
 	r := "FAIL  " + fmt.Sprintf(format, a...)
 	t.failed = append(t.failed, r)
 	t.results = append(t.results, r)
-	t.logf("[gate4] %s", r)
+	t.logf("[%s] %s", t.tag, r)
 }
 
 // monitor sends commands to QEMU's monitor, a moment apart.

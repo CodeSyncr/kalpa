@@ -7,8 +7,10 @@ slint::include_modules!();
 
 pub mod blocklist;
 pub mod browser;
+pub mod hybrid;
 pub mod omni;
 pub mod pages;
+pub mod passkeys;
 pub mod profile;
 
 /// Whether a tab shows the start page (loaded with no address).

@@ -83,7 +83,7 @@ define_class!(
         fn get_url(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
             let key: u32 = u32::from_be_bytes(*b"----");
             let d: Option<Retained<NSAppleEventDescriptor>> = unsafe { msg_send![event, paramDescriptorForKeyword: key] };
-            let url = d.and_then(|d| unsafe { d.stringValue() });
+            let url = d.and_then(|d| d.stringValue());
             if let Some(u) = url {
                 super::open_url(u.to_string());
             }

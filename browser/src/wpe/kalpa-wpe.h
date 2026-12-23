@@ -81,6 +81,12 @@ typedef struct {
     void (*ask_gone)(uint64_t ask);
     /* A new tab or download id (the Rust side's counter). */
     uint64_t (*next_id)(void);
+    /* A passkey request (ADR-0028): JSON from the bridge script, in a page's
+     * top frame. WebKit doesn't say which view sent it, so `views` and `uris`
+     * are the views that share its content manager (a page and the windows
+     * it opened) and their addresses: the Rust side takes the one whose
+     * origin the bridge reports. Answer once with kalpa_passkey_reply. */
+    void (*passkey)(uint64_t req, const char *json, const uint64_t *views, const char *const *uris, unsigned n);
 } KalpaCallbacks;
 
 enum {
@@ -165,12 +171,20 @@ void kalpa_web_key(WebKitWebView *web, int pressed, uint32_t time, unsigned keyc
 void kalpa_keymap_update(int fd, unsigned size);
 void kalpa_keymap_update_mask(uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group);
 
+/* Passkeys (ADR-0028): the page's script, in the page's world, and the
+ * bridge, in `world` with message handler `handler`; both in top frames.
+ * Call before kalpa_wpe_init. */
+void kalpa_set_passkey_scripts(const char *page, const char *bridge, const char *world, const char *handler);
+/* The page's answer to passkey request `req` (JSON). */
+void kalpa_passkey_reply(uint64_t req, const char *json);
+
 /* Answer a kalpa:// request (from the scheme callback). */
 void kalpa_scheme_finish(void *request, const char *data, uint64_t length, const char *content_type);
 /* The tracker blocklist (WebKit content-blocker JSON): compiled once, then
  * on or off for every page. */
 void kalpa_set_content_filter(const char *json, const char *version, int enabled);
 void kalpa_clear_data(int cookies, int cache);
+void kalpa_clear_site_data(const char *domain, WebKitWebView *reload);
 void kalpa_download_cancel(uint64_t download);
 /* Text from the system clipboard, for pages to paste. */
 void kalpa_clipboard_set_text(const char *text);

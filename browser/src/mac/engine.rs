@@ -4,6 +4,7 @@
 use super::delegate::WebDelegate;
 use super::{later, post, Ev};
 use kalpa_browser::browser::{DownloadEvent, Engine, TabId, UiEvent, WebEvent, WinId};
+use kalpa_browser::passkeys::{self, Prompt};
 use kalpa_browser::{ChromeBar, Suggestion, SuggestWindow};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -104,6 +105,16 @@ impl MacEngine {
         let delegate = WebDelegate::new(mtm);
         let content = unsafe { WKUserContentController::new(mtm) };
         unsafe { content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*delegate), ns_string!("kalpa")) };
+        // Passkeys (ADR-0028): the page's script in its own world, the
+        // bridge to the browser in one of ours, both in top frames only.
+        unsafe {
+            let ours = WKContentWorld::worldWithName(&NSString::from_str(passkeys::WORLD), mtm);
+            for (source, world) in [(passkeys::PAGE_JS, WKContentWorld::pageWorld(mtm)), (passkeys::BRIDGE_JS, ours.clone())] {
+                let s = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(WKUserScript::alloc(mtm), &NSString::from_str(source), WKUserScriptInjectionTime::AtDocumentStart, true, &world);
+                content.addUserScript(&s);
+            }
+            content.addScriptMessageHandlerWithReply_contentWorld_name(ProtocolObject::from_ref(&*delegate), &ours, &NSString::from_str(passkeys::HANDLER));
+        }
         let e = MacEngine { mtm, delegate, content, private_store: None, windows: HashMap::new(), views: HashMap::new(), rules: None, blocking, rules_on: false };
         e.compile_rules();
         e
@@ -188,8 +199,8 @@ impl MacEngine {
         DOWNLOADS.with(|m| {
             let mut out = Vec::new();
             for (_, (id, d, done, total)) in m.borrow_mut().iter_mut() {
-                let p = unsafe { d.progress() };
-                let (c, t) = unsafe { (p.completedUnitCount(), p.totalUnitCount()) };
+                let p = d.progress();
+                let (c, t) = (p.completedUnitCount(), p.totalUnitCount());
                 if c != *done || t != *total {
                     *done = c;
                     *total = t;
@@ -576,6 +587,51 @@ impl Engine for MacEngine {
         unsafe { WKWebsiteDataStore::defaultDataStore(self.mtm).removeDataOfTypes_modifiedSince_completionHandler(&set, &NSDate::distantPast(), &done) };
     }
 
+    fn clear_site_data(&mut self, domain: &str, reload: Option<&Self::View>) {
+        // Records are a registrable domain each ("google.com"), in the
+        // default store and, if one is open, the private windows' store.
+        // The page is reloaded when both are done, so it can't send the
+        // old cookies again.
+        let mtm = self.mtm;
+        let types = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
+        let stores: Vec<_> = std::iter::once(unsafe { WKWebsiteDataStore::defaultDataStore(mtm) }).chain(self.private_store.clone()).collect();
+        let left = std::rc::Rc::new(std::cell::Cell::new(stores.len()));
+        let reload = reload.cloned();
+        let one_done = std::rc::Rc::new(move || {
+            left.set(left.get() - 1);
+            if left.get() == 0 {
+                if let Some(v) = &reload {
+                    unsafe { v.reload() };
+                }
+            }
+        });
+        for store in stores {
+            let (domain, types2, store2, one_done) = (domain.to_string(), types.clone(), store.clone(), one_done.clone());
+            let found = block2::RcBlock::new(move |records: std::ptr::NonNull<objc2_foundation::NSArray<objc2_web_kit::WKWebsiteDataRecord>>| {
+                let records = unsafe { records.as_ref() };
+                let mine: Vec<_> = records.iter().filter(|r| unsafe { r.displayName() }.to_string() == domain).collect();
+                if mine.is_empty() {
+                    one_done();
+                    return;
+                }
+                let list = objc2_foundation::NSArray::from_retained_slice(&mine);
+                let one_done = one_done.clone();
+                let done = block2::RcBlock::new(move || one_done());
+                unsafe { store2.removeDataOfTypes_forDataRecords_completionHandler(&types2, &list, &done) };
+            });
+            unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &found) };
+        }
+    }
+
+    fn show_site_info(&mut self, win: WinId, ui: &ChromeBar, info: &kalpa_browser::browser::SiteInfo) {
+        let Some((_, host, _)) = self.windows.get(&win).and_then(|w| w.ns.clone()) else { return };
+        let at = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(ui.get_lock_x() as f64, ui.get_lock_y() as f64),
+            objc2_foundation::NSSize::new(ui.get_lock_width() as f64, ui.get_lock_height() as f64),
+        );
+        super::site_info::show(self.mtm, win, &host, at, info);
+    }
+
     fn open_file(&mut self, path: &str) {
         let u = NSURL::fileURLWithPath(&NSString::from_str(path));
         NSWorkspace::sharedWorkspace().openURL(&u);
@@ -639,7 +695,7 @@ impl Engine for MacEngine {
         w.popup_shown = false;
         if let Some(p) = &w.popup {
             if let (Some((main, _, _)), Some(pw)) = (&w.ns, ns_window_of(p.window())) {
-                unsafe { main.removeChildWindow(&pw) };
+                main.removeChildWindow(&pw);
             }
             w.popup_child = false;
             let _ = p.hide();
@@ -652,6 +708,31 @@ impl Engine for MacEngine {
         let private = self.windows.get(&win).is_some_and(|w| w.private);
         // A pop-up menu runs its own loop: after the queue.
         later(move || super::menu::pop_up(&host, at, private));
+    }
+
+    fn passkey_prompt(&mut self, _win: WinId, v: &Self::View, req: u64, p: &Prompt) {
+        super::passkeys::prompt(self.mtm, v, req, p);
+    }
+
+    fn passkey_dismiss(&mut self, req: u64) {
+        super::passkeys::dismiss(req);
+        super::phone::dismiss(req);
+    }
+
+    fn can_use_phone(&mut self) -> bool {
+        true
+    }
+
+    fn passkey_phone(&mut self, _win: WinId, v: &Self::View, req: u64, p: &Prompt, phone: kalpa_browser::hybrid::Phone) {
+        super::phone::start(self.mtm, v, req, p, phone);
+    }
+
+    fn passkey_reply(&mut self, req: u64, json: &str) {
+        super::passkeys::reply(req, json);
+    }
+
+    fn can_verify_user(&mut self) -> bool {
+        super::passkeys::can_verify()
     }
 
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool) {

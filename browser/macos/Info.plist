@@ -36,6 +36,8 @@
 	<string>A website you are on wants to use the camera.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>A website you are on wants to use the microphone.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Kalpa Browser uses Bluetooth to find your phone when you sign in with a passkey saved on it.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>A website you are on wants to know your location.</string>
 	<key>CFBundleURLTypes</key>

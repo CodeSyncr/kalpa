@@ -224,6 +224,13 @@ define_class!(
         }
     }
 
+    unsafe impl WKScriptMessageHandlerWithReply for WebDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]
+        fn message_with_reply(&self, _c: &WKUserContentController, m: &WKScriptMessage, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>) {
+            super::passkeys::message(m, reply);
+        }
+    }
+
     unsafe impl WKDownloadDelegate for WebDelegate {
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
         fn destination(&self, d: &WKDownload, resp: &NSURLResponse, name: &NSString, done: &DynBlock<dyn Fn(*mut NSURL)>) {
@@ -283,8 +290,8 @@ impl WebDelegate {
         let Some((id, d, _, _)) = DOWNLOADS.with(|m| m.borrow_mut().remove(&ptr(d))) else { return };
         if ok {
             use objc2_foundation::NSProgressReporting;
-            let p = unsafe { d.progress() };
-            let (c, t) = unsafe { (p.completedUnitCount(), p.totalUnitCount()) };
+            let p = d.progress();
+            let (c, t) = (p.completedUnitCount(), p.totalUnitCount());
             post(Ev::Download(DownloadEvent::Progress { id, received: c.max(0) as u64, size: t.max(c).max(0) as u64 }));
         }
         post(Ev::Download(DownloadEvent::Finished { id, ok, cancelled }));

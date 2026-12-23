@@ -273,6 +273,12 @@ export component ChromeBar inherits Window {
     out property <length> omni-x: omni.absolute-position.x;
     out property <length> omni-y: omni.absolute-position.y + omni.height;
     out property <length> omni-width: omni.width;
+    // The lock (or "Not secure") in the address field: the site-info
+    // pop-up hangs under it.
+    out property <length> lock-x: lock.absolute-position.x;
+    out property <length> lock-y: lock.absolute-position.y;
+    out property <length> lock-width: lock.width;
+    out property <length> lock-height: lock.height;
     out property <length> menu-x: menu.absolute-position.x;
     out property <length> menu-y: menu.absolute-position.y + menu.height;
 
@@ -292,6 +298,7 @@ export component ChromeBar inherits Window {
     callback reset-zoom();
     callback open-downloads();
     callback open-menu();
+    callback open-site-info();
     callback open-bookmark(int);
     callback find(string);
     callback find-next(bool);
@@ -464,22 +471,40 @@ export component ChromeBar inherits Window {
                     border-width: field.has-focus ? 2px : 0px;
                     border-color: Tokens.accent;
                     HorizontalLayout {
-                        padding-left: 13px;
+                        padding-left: 4px;
                         padding-right: 5px;
-                        spacing: 8px;
-                        Glyph {
+                        spacing: 2px;
+                        // Clicked, it tells about the site: the connection,
+                        // its passkeys, clearing its cookies.
+                        lock := Rectangle {
                             y: (parent.height - self.height) / 2;
-                            width: 14px;
-                            height: 14px;
-                            icon: field.has-focus || root.security == 0 ? Icons.search : root.security == 1 ? Icons.lock : Icons.warning;
-                            tint: root.security == 2 && !field.has-focus ? Tokens.warning : Tokens.secondary;
-                        }
-                        if root.security == 2 && !field.has-focus: Text {
-                            text: "Not secure";
-                            font-size: 12.5px;
-                            font-weight: 600;
-                            color: Tokens.warning;
-                            vertical-alignment: center;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: lock-touch.enabled && (lock-touch.pressed || lock-touch.has-hover) ? (root.security == 2 ? Tokens.warning.with-alpha(0.12) : Tokens.selection) : transparent;
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: root.security == 2 && !field.has-focus ? 10px : 7px;
+                                spacing: 6px;
+                                Glyph {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 14px;
+                                    height: 14px;
+                                    icon: field.has-focus || root.security == 0 ? Icons.search : root.security == 1 ? Icons.lock : Icons.warning;
+                                    tint: root.security == 2 && !field.has-focus ? Tokens.warning : Tokens.secondary;
+                                }
+                                if root.security == 2 && !field.has-focus: Text {
+                                    text: "Not secure";
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: Tokens.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            lock-touch := TouchArea {
+                                enabled: root.security != 0 && !field.has-focus;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.open-site-info(); }
+                            }
                         }
                         Rectangle {
                             horizontal-stretch: 1;
@@ -862,6 +887,134 @@ export component MenuWindow inherits Window {
 // A page's question, as a sheet over the top of the page: an alert,
 // confirm or prompt, "leave this page?", a permission, or an HTTP sign-in.
 // On Kalpa only; the Mac shows AppKit's own sheets.
+// The site-info pop-up, hung under the lock in the address field: is the
+// connection private, the site's passkeys, and clearing what it keeps.
+export component SiteInfoWindow inherits Window {
+    in property <string> font: Tokens.font-ui;
+    in property <string> host;
+    in property <bool> secure;
+    in property <string> status;
+    in property <string> detail;
+    // Empty: none saved.
+    in property <string> passkeys;
+    out property <length> natural-height: lay.preferred-height;
+    // 0: clear the site's cookies and data; 1: settings.
+    callback action(int);
+    no-frame: true;
+    background: transparent;
+    default-font-family: root.font;
+    property <color> tone: root.secure ? Tokens.accent : Tokens.warning;
+
+    Rectangle {
+        background: #FFFFFF;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Tokens.hairline-strong;
+        clip: true;
+        lay := VerticalLayout {
+            padding: 16px;
+            padding-bottom: 8px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: root.tone.with-alpha(0.12);
+                    Glyph {
+                        width: 17px;
+                        height: 17px;
+                        icon: root.secure ? Icons.lock : Icons.warning;
+                        tint: root.tone;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: root.host;
+                        font-size: 14.5px;
+                        font-weight: 650;
+                        color: Tokens.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.status;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: root.tone;
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-top: 12px;
+                Text {
+                    text: root.detail;
+                    font-size: 13px;
+                    color: Tokens.secondary;
+                    wrap: word-wrap;
+                }
+            }
+            if root.passkeys != "": HorizontalLayout {
+                padding-top: 10px;
+                spacing: 8px;
+                Glyph {
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    icon: Icons.key;
+                    tint: Tokens.secondary;
+                }
+                Text {
+                    text: root.passkeys;
+                    font-size: 13px;
+                    color: Tokens.text;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                padding-top: 14px;
+                padding-bottom: 6px;
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.hairline;
+                }
+            }
+            for row[i] in [
+                { icon: Icons.trash, text: "Clear Cookies and Site Data" },
+                { icon: Icons.sliders, text: "Settings" },
+            ]: Rectangle {
+                height: 32px;
+                border-radius: 8px;
+                background: pick.has-hover ? Tokens.control : transparent;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    Glyph {
+                        y: (parent.height - self.height) / 2;
+                        width: 15px;
+                        height: 15px;
+                        icon: row.icon;
+                        tint: Tokens.text;
+                    }
+                    Text {
+                        text: row.text;
+                        font-size: 13px;
+                        color: Tokens.text;
+                        vertical-alignment: center;
+                    }
+                }
+                pick := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action(i); }
+                }
+            }
+        }
+    }
+}
+
 export component AskWindow inherits Window {
     in property <string> font: Tokens.font-ui;
     in property <string> heading;
@@ -869,10 +1022,16 @@ export component AskWindow inherits Window {
     // A prompt's answer, or the user name when signing in.
     in property <bool> has-text;
     in property <string> text-label;
-    // Signing in.
+    // Signing in, or confirming it's you (a passkey: the account password).
     in property <bool> has-password;
+    in property <string> password-label: "Password";
     in-out property <string> text;
     in-out property <string> password;
+    // A passkey's accounts, one of them chosen.
+    in property <[string]> choices;
+    in-out property <int> choice;
+    // Said after the message, in the warning colour ("That password didn't work.").
+    in property <string> warning;
     in property <string> ok-label: "OK";
     // Empty: no cancel button (an alert).
     in property <string> cancel-label;
@@ -886,6 +1045,8 @@ export component AskWindow inherits Window {
         if root.has-text {
             text-field.focus();
             text-field.select-all();
+        } else if root.has-password {
+            pass-field.focus();
         } else {
             keys.focus();
         }
@@ -901,7 +1062,15 @@ export component AskWindow inherits Window {
                 root.answer(true);
                 return accept;
             }
-            if e.text == Key.Tab && root.has-password {
+            if e.text == Key.UpArrow && root.choices.length > 0 {
+                root.choice = Math.max(0, root.choice - 1);
+                return accept;
+            }
+            if e.text == Key.DownArrow && root.choices.length > 0 {
+                root.choice = Math.min(root.choices.length - 1, root.choice + 1);
+                return accept;
+            }
+            if e.text == Key.Tab && root.has-password && root.has-text {
                 if text-field.has-focus {
                     pass-field.focus();
                 } else {
@@ -935,6 +1104,39 @@ export component AskWindow inherits Window {
                         text: root.message;
                         font-size: 13.5px;
                         color: Tokens.secondary;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.choices.length > 0: VerticalLayout {
+                    padding-top: 12px;
+                    spacing: 4px;
+                    for name[i] in root.choices: Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        background: i == root.choice ? Tokens.accent-soft : (pick.has-hover ? Tokens.control-hover : Tokens.control);
+                        border-width: i == root.choice ? 1.5px : 0px;
+                        border-color: Tokens.accent;
+                        Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: name;
+                            font-size: 13.5px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        pick := TouchArea {
+                            clicked => { root.choice = i; }
+                        }
+                    }
+                }
+                if root.warning != "": VerticalLayout {
+                    padding-top: 8px;
+                    Text {
+                        text: root.warning;
+                        font-size: 13px;
+                        font-weight: 550;
+                        color: Tokens.warning;
                         wrap: word-wrap;
                     }
                 }
@@ -991,7 +1193,7 @@ export component AskWindow inherits Window {
                         width: parent.width;
                         height: 16px;
                         horizontal-alignment: left;
-                        text: "Password";
+                        text: root.password-label;
                         font-size: 12px;
                         color: Tokens.secondary;
                     }
