@@ -13,9 +13,13 @@ pub struct DesktopApp {
     pub keywords: String,
     pub wm_class: String,
     pub terminal: bool,
+    /// "Game;ArcadeGame;" as the file has it.
+    pub categories: String,
+    /// A theme icon name, or a path.
+    pub icon: String,
 }
 
-fn dirs() -> Vec<PathBuf> {
+pub fn dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(h) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))) {
         v.push(h.join("applications"));
@@ -52,6 +56,8 @@ fn parse(id: &str, text: &str) -> Option<DesktopApp> {
             "Keywords" => app.keywords = v.replace(';', " "),
             "StartupWMClass" => app.wm_class = v.to_string(),
             "Terminal" => app.terminal = v == "true",
+            "Categories" => app.categories = v.to_string(),
+            "Icon" => app.icon = v.to_string(),
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "Type" => kind = v.to_string(),
             _ => {}
@@ -61,8 +67,13 @@ fn parse(id: &str, text: &str) -> Option<DesktopApp> {
 }
 
 pub fn load() -> Vec<DesktopApp> {
+    load_from(&dirs())
+}
+
+/// The apps in these `applications` directories (earlier ones win).
+pub fn load_from(dirs: &[PathBuf]) -> Vec<DesktopApp> {
     let mut apps: Vec<DesktopApp> = Vec::new();
-    for d in dirs() {
+    for d in dirs {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
@@ -135,7 +146,7 @@ pub fn own_tile(icons: &crate::Icons, id: &str) -> Option<(u32, u32, slint::Shar
     } else if has("org.kalpa.settings") {
         (0x8E897F, 0xFFFFFF, icons.get_gear())
     } else if has("org.kalpa.browser") {
-        (0x2F6B4F, 0xFFFFFF, icons.get_globe())
+        (0x2F6B4F, 0xFBF3E4, icons.get_browser())
     } else if has("org.kalpa.activity") {
         (0x1C1B19, 0x7CF0D4, icons.get_activity())
     } else if has("org.kalpa.sysinfo") {
@@ -150,6 +161,8 @@ pub fn own_tile(icons: &crate::Icons, id: &str) -> Option<(u32, u32, slint::Shar
         (0xECE6DA, 0x2F6B4F, icons.get_calculator())
     } else if has("org.kalpa.clock") {
         (0x1C1B19, 0xFFFFFF, icons.get_clock())
+    } else if has("org.kalpa.games") {
+        (0x3B2F52, 0xEBB07A, icons.get_gamepad())
     } else {
         return None;
     })

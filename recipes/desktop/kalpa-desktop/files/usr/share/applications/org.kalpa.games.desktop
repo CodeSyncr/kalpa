@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Games
+GenericName=Game Library
+Comment=Your games from Steam, Heroic, Lutris, Bottles and more, and Chess
+Exec=kalpa-games
+Icon=org.kalpa.games
+Terminal=false
+Categories=Game;
+Keywords=games;library;steam;heroic;epic;gog;lutris;bottles;retroarch;chess;
+StartupWMClass=org.kalpa.games

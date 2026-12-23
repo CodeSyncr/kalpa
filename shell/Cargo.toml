@@ -3,7 +3,7 @@ name = "kalpa-shell"
 version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Kalpa's desktop shell (wallpaper, menu bar, dock, widgets, launcher, control centre) and its own apps: Files, Text, Settings, Activity, System Info, Disks, Shortcuts, Calendar, Calculator, Clock"
+description = "Kalpa's desktop shell (wallpaper, menu bar, dock, widgets, launcher, control centre) and its own apps: Files, Text, Settings, Activity, System Info, Disks, Shortcuts, Calendar, Calculator, Clock, Games"
 publish = false
 build = "build.rs"
 
@@ -62,6 +62,10 @@ path = "src/bin/kalpa-calculator.rs"
 [[bin]]
 name = "kalpa-clock"
 path = "src/bin/kalpa-clock.rs"
+
+[[bin]]
+name = "kalpa-games"
+path = "src/bin/kalpa-games.rs"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

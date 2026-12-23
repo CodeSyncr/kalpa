@@ -1,0 +1,983 @@
+// Games (kalpa-games, ADR-0030): the library of games installed on this
+// computer, whatever installed them, and Chess, against Kalpa at five
+// levels or a friend on the same screen.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph, KButton, IconButton, SectionLabel, Card, Field } from "common.slint";
+import { AppBar, Segmented } from "kit.slint";
+import { ChessArt } from "chess-art.slint";
+
+export struct GameTile {
+    title: string,
+    source: string,
+    art: image,
+    has-art: bool,
+    icon: image,
+    has-icon: bool,
+    tint: color,
+    initials: string,
+}
+
+export struct PieceItem {
+    id: int,
+    // 0 pawn, 1 knight, 2 bishop, 3 rook, 4 queen, 5 king.
+    kind: int,
+    white: bool,
+    // 0..8 from White's side: a1 is file 0, rank 0.
+    file: int,
+    rank: int,
+    alive: bool,
+}
+
+export struct Target {
+    square: int,
+    capture: bool,
+}
+
+export struct MoveRow {
+    number: string,
+    white: string,
+    black: string,
+}
+
+export struct Taken {
+    kind: int,
+    white: bool,
+}
+
+// One chess piece, as big as it is given.
+component ChessPiece inherits Rectangle {
+    in property <int> kind;
+    in property <bool> white;
+    property <color> body: root.white ? #FBF7EE : #2E2B27;
+    property <color> ink: root.white ? #2A2724 : #1A1816;
+    property <color> line: root.white ? #2A2724 : #E9DFCC;
+    property <length> stroke: max(1px, root.width * 0.03);
+    property <[string]> layers: root.kind == 0 ? ChessArt.pawn : root.kind == 1 ? ChessArt.knight : root.kind == 2 ? ChessArt.bishop
+        : root.kind == 3 ? ChessArt.rook : root.kind == 4 ? ChessArt.queen : ChessArt.king;
+    property <string> lines: root.kind == 0 ? ChessArt.pawn-lines : root.kind == 1 ? ChessArt.knight-lines : root.kind == 2 ? ChessArt.bishop-lines
+        : root.kind == 3 ? ChessArt.rook-lines : root.kind == 4 ? ChessArt.queen-lines : ChessArt.king-lines;
+    property <string> dots: root.kind == 0 ? ChessArt.pawn-dots : root.kind == 1 ? ChessArt.knight-dots : root.kind == 2 ? ChessArt.bishop-dots
+        : root.kind == 3 ? ChessArt.rook-dots : root.kind == 4 ? ChessArt.queen-dots : ChessArt.king-dots;
+    for l in root.layers: Path {
+        x: root.width * 0.06;
+        y: root.height * 0.06;
+        width: root.width * 0.88;
+        height: root.height * 0.88;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: l;
+        fill: root.body;
+        stroke: root.ink;
+        stroke-width: root.stroke;
+        stroke-line-join: round;
+    }
+    if root.lines != "": Path {
+        x: root.width * 0.06;
+        y: root.height * 0.06;
+        width: root.width * 0.88;
+        height: root.height * 0.88;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: root.lines;
+        fill: transparent;
+        stroke: root.line;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+    }
+    if root.dots != "": Path {
+        x: root.width * 0.06;
+        y: root.height * 0.06;
+        width: root.width * 0.88;
+        height: root.height * 0.88;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: root.dots;
+        fill: root.line;
+        stroke: transparent;
+    }
+}
+
+// A filter chip in the library.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 28px;
+    min-width: t.preferred-width + 24px;
+    border-radius: 14px;
+    background: root.on ? Tokens.text : ta.has-hover ? Tokens.control-hover : Tokens.control;
+    t := Text {
+        text: root.text;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: root.on ? #FFFFFF : Tokens.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A game in the library: its cover (or one made from its icon and name),
+// its name and where it came from.
+component Tile inherits Rectangle {
+    in property <GameTile> game;
+    callback clicked();
+    property <length> art-h: self.width * 1.5;
+    height: self.art-h + 46px;
+    cover := Rectangle {
+        x: 0;
+        y: 0;
+        height: root.art-h;
+        border-radius: 12px;
+        clip: true;
+        background: @linear-gradient(160deg, root.game.tint.brighter(0.25) 0%, root.game.tint.darker(0.3) 100%);
+        drop-shadow-blur: ta.has-hover ? 18px : 8px;
+        drop-shadow-offset-y: ta.has-hover ? 6px : 3px;
+        drop-shadow-color: #1C1B1930;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: 160ms; easing: ease-out; }
+        if root.game.has-art: Image {
+            width: 100%;
+            height: 100%;
+            source: root.game.art;
+            image-fit: ImageFit.cover;
+        }
+        if !root.game.has-art && root.game.has-icon: Image {
+            y: parent.height * 0.22;
+            width: parent.width * 0.5;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            source: root.game.icon;
+            image-fit: contain;
+        }
+        if !root.game.has-art && !root.game.has-icon: Text {
+            y: parent.height * 0.18;
+            x: 0;
+            width: parent.width;
+            text: root.game.initials;
+            font-family: Tokens.font-display;
+            font-size: parent.width * 0.3;
+            color: #FFFFFFE0;
+            horizontal-alignment: center;
+        }
+        // Play, on hover.
+        Rectangle {
+            x: parent.width - 46px;
+            y: parent.height - 46px;
+            width: 34px;
+            height: 34px;
+            border-radius: 17px;
+            background: #FFFFFFEE;
+            opacity: ta.has-hover ? 1 : 0;
+            animate opacity { duration: 140ms; }
+            Glyph {
+                x: 10px;
+                width: 15px;
+                height: 15px;
+                icon: Icons.play;
+                tint: Tokens.text;
+                fill: Tokens.text;
+            }
+        }
+    }
+    Text {
+        y: root.art-h + 8px;
+        width: parent.width;
+        text: root.game.title;
+        font-size: 13px;
+        font-weight: 600;
+        color: Tokens.text;
+        overflow: elide;
+    }
+    Text {
+        y: root.art-h + 26px;
+        width: parent.width;
+        text: root.game.source;
+        font-size: 11.5px;
+        color: Tokens.tertiary;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One player's strip beside the board: who, what they've taken, and the
+// material lead.
+component PlayerCard inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <bool> white;
+    in property <bool> to-move;
+    in property <bool> thinking;
+    in property <[Taken]> taken;
+    in property <string> lead;
+    height: 64px;
+    border-radius: 12px;
+    background: root.to-move ? #FFFFFF : transparent;
+    border-width: 1px;
+    border-color: root.to-move ? Tokens.hairline-strong : transparent;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 20px;
+            background: root.white ? #F1E8D8 : #3A3631;
+            ChessPiece {
+                width: 34px;
+                height: 34px;
+                kind: 5;
+                white: root.white;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.name;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Tokens.text;
+                    overflow: elide;
+                }
+                if root.thinking: Text {
+                    text: "thinking…";
+                    font-size: 12px;
+                    color: Tokens.accent;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 0px;
+                height: 18px;
+                if root.taken.length == 0: Text {
+                    text: root.detail;
+                    font-size: 12px;
+                    color: Tokens.secondary;
+                    overflow: elide;
+                }
+                for t in root.taken: ChessPiece {
+                    width: 16px;
+                    height: 18px;
+                    kind: t.kind;
+                    white: t.white;
+                }
+                if root.lead != "": Text {
+                    text: "  " + root.lead;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Tokens.secondary;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}
+
+// A labelled row of choices in the new game sheet.
+component Choice inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> items;
+    in-out property <int> current;
+    spacing: 7px;
+    SectionLabel { text: root.label; }
+    Segmented {
+        items: root.items;
+        current <=> root.current;
+    }
+}
+
+export component GamesWindow inherits Window {
+    // 0: the library; 1: chess.
+    in-out property <int> tab;
+
+    // ------------------------------------------------------- the library
+    in property <[GameTile]> games;
+    in property <int> game-count;
+    in property <[string]> sources;
+    in-out property <int> source;
+    in-out property <string> query;
+    in property <[string]> launchers;
+    in property <string> chess-blurb;
+    in property <string> chess-button: "Play";
+    callback search(string);
+    callback pick-source(int);
+    callback launch(int);
+    callback open-launcher(int);
+    callback rescan();
+
+    // ------------------------------------------------------------- chess
+    in property <[PieceItem]> pieces;
+    in property <bool> flipped;
+    in property <int> selected: -1;
+    in property <int> selected-id: -1;
+    in property <[Target]> targets;
+    in property <int> last-from: -1;
+    in property <int> last-to: -1;
+    in property <int> check-square: -1;
+    in property <int> hint-from: -1;
+    in property <int> hint-to: -1;
+    in property <[MoveRow]> moves;
+    in property <string> status;
+    in property <bool> status-alert;
+    in property <bool> thinking;
+    in property <string> top-name;
+    in property <string> top-detail;
+    in property <bool> top-white;
+    in property <bool> top-to-move;
+    in property <[Taken]> top-taken;
+    in property <string> top-lead;
+    in property <string> bottom-name;
+    in property <string> bottom-detail;
+    in property <bool> bottom-white;
+    in property <bool> bottom-to-move;
+    in property <[Taken]> bottom-taken;
+    in property <string> bottom-lead;
+    in property <bool> can-undo;
+    in property <bool> can-hint;
+    in property <bool> promoting;
+    in property <bool> promo-white;
+    in property <int> promo-square: -1;
+    in property <bool> over;
+    in property <string> over-title;
+    in property <string> over-detail;
+    in-out property <bool> setup;
+    in-out property <int> setup-opponent;
+    in-out property <int> setup-level: 1;
+    in-out property <int> setup-side;
+    in-out property <bool> dragging;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    callback board-press(int);
+    callback board-release(int, bool);
+    callback promote(int);
+    callback start-game();
+    callback undo();
+    callback hint();
+    callback flip();
+    callback resign();
+    callback play-chess();
+
+    callback win-move();
+    callback win-maximize();
+    callback win-fullscreen();
+    callback win-minimize();
+    callback win-close();
+
+    title: "Games";
+    no-frame: true;
+    preferred-width: 1080px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 560px;
+    background: Tokens.base;
+    default-font-family: Tokens.font-ui;
+
+    VerticalLayout {
+        AppBar {
+            icon: Icons.gamepad;
+            tint: #7A4E9C;
+            title: "Games";
+            subtitle: root.tab == 0 ? (root.game-count == 0 ? "No games installed yet" : root.game-count == 1 ? "1 game installed" : root.game-count + " games installed") : root.status;
+            win-move => { root.win-move(); }
+            win-maximize => { root.win-maximize(); }
+            win-fullscreen => { root.win-fullscreen(); }
+            win-minimize => { root.win-minimize(); }
+            win-close => { root.win-close(); }
+            if root.tab == 1: HorizontalLayout {
+                spacing: 2px;
+                alignment: end;
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.undo;
+                    enabled: root.can-undo;
+                    clicked => { root.undo(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.bulb;
+                    enabled: root.can-hint;
+                    clicked => { root.hint(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.flip;
+                    clicked => { root.flip(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.flag;
+                    enabled: !root.over && root.moves.length > 0;
+                    clicked => { root.resign(); }
+                }
+                Rectangle { width: 6px; }
+                KButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "New Game";
+                    icon: Icons.plus;
+                    clicked => { root.setup = true; }
+                }
+                Rectangle { width: 10px; }
+            }
+            Segmented {
+                y: (parent.height - self.height) / 2;
+                items: ["Library", "Chess"];
+                current <=> root.tab;
+            }
+        }
+
+        // -------------------------------------------------------- Library
+        if root.tab == 0: library := Flickable {
+            vertical-stretch: 1;
+            content-height: lib.preferred-height;
+            lib := VerticalLayout {
+                width: library.width;
+                padding: 26px;
+                padding-top: 22px;
+                spacing: 16px;
+                alignment: start;
+
+                SectionLabel { text: "MADE FOR KALPA"; }
+                // Chess: its card.
+                Rectangle {
+                    height: 190px;
+                    border-radius: 18px;
+                    clip: true;
+                    background: @linear-gradient(120deg, #2F5D46 0%, #2F6B4F 55%, #6F8C6B 100%);
+                    // A corner of a board, and the knight on it.
+                    for i in 16: Rectangle {
+                        x: parent.width - 4 * 58px + mod(i, 4) * 58px;
+                        y: floor(i / 4) * 58px - 30px;
+                        width: 58px;
+                        height: 58px;
+                        background: mod(mod(i, 4) + floor(i / 4), 2) == 0 ? #FFFFFF14 : transparent;
+                    }
+                    ChessPiece {
+                        x: parent.width - 220px;
+                        y: 12px;
+                        width: 170px;
+                        height: 170px;
+                        kind: 1;
+                        white: true;
+                    }
+                    ChessPiece {
+                        x: parent.width - 120px;
+                        y: 70px;
+                        width: 110px;
+                        height: 110px;
+                        kind: 5;
+                        white: false;
+                    }
+                    VerticalLayout {
+                        x: 0;
+                        padding: 26px;
+                        spacing: 8px;
+                        alignment: center;
+                        width: min(parent.width - 250px, 440px);
+                        Text {
+                            text: "Chess";
+                            font-family: Tokens.font-display;
+                            font-size: 34px;
+                            color: #FFFFFF;
+                        }
+                        Text {
+                            text: root.chess-blurb;
+                            font-size: 14px;
+                            color: #FFFFFFD0;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            padding-top: 6px;
+                            Rectangle {
+                                height: 36px;
+                                width: play-t.preferred-width + 44px;
+                                border-radius: 18px;
+                                background: play-ta.has-hover ? #FFFFFF : #FFFFFFEE;
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    spacing: 7px;
+                                    Glyph {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 13px;
+                                        height: 13px;
+                                        icon: Icons.play;
+                                        tint: Tokens.accent;
+                                        fill: Tokens.accent;
+                                    }
+                                    play-t := Text {
+                                        text: root.chess-button;
+                                        font-size: 13.5px;
+                                        font-weight: 700;
+                                        color: Tokens.accent-hover;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                play-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.play-chess(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-top: 8px;
+                    spacing: 10px;
+                    SectionLabel {
+                        text: "INSTALLED";
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Field {
+                        width: 220px;
+                        icon: Icons.search;
+                        placeholder: "Find a game";
+                        text <=> root.query;
+                        edited(t) => { root.search(t); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: Icons.refresh;
+                        clicked => { root.rescan(); }
+                    }
+                }
+                if root.sources.length > 2: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for s[i] in root.sources: Chip {
+                        text: s;
+                        on: i == root.source;
+                        clicked => {
+                            root.source = i;
+                            root.pick-source(i);
+                        }
+                    }
+                }
+
+                if root.games.length > 0: Rectangle {
+                    property <length> tile-w: 156px;
+                    property <length> gap: 20px;
+                    property <int> cols: max(1, floor((self.width + self.gap) / (self.tile-w + self.gap)));
+                    property <length> w: (self.width - (self.cols - 1) * self.gap) / self.cols;
+                    property <length> row-h: self.w * 1.5 + 46px + 22px;
+                    height: ceil(root.games.length / self.cols) * self.row-h;
+                    for g[i] in root.games: Tile {
+                        x: mod(i, parent.cols) * (parent.w + parent.gap);
+                        y: floor(i / parent.cols) * parent.row-h;
+                        width: parent.w;
+                        game: g;
+                        clicked => { root.launch(i); }
+                    }
+                }
+                if root.games.length == 0: Card {
+                    height: empty.preferred-height;
+                    empty := VerticalLayout {
+                        padding: 28px;
+                        spacing: 8px;
+                        alignment: center;
+                        HorizontalLayout {
+                            alignment: center;
+                            Glyph {
+                                width: 34px;
+                                height: 34px;
+                                icon: Icons.gamepad;
+                                tint: Tokens.tertiary;
+                            }
+                        }
+                        Text {
+                            text: root.query != "" || root.source > 0 ? "No games match" : "No other games yet";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Tokens.text;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.query != "" || root.source > 0 ? "Try another name, or All." : "Games you install with Steam, Heroic, Lutris, Bottles or RetroArch, or from Flathub, show up here by themselves.";
+                            font-size: 13px;
+                            color: Tokens.secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if root.launchers.length > 0 && root.query == "": HorizontalLayout {
+                            padding-top: 8px;
+                            spacing: 8px;
+                            alignment: center;
+                            for l[i] in root.launchers: KButton {
+                                text: "Open " + l;
+                                clicked => { root.open-launcher(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- Chess
+        if root.tab == 1: Rectangle {
+            vertical-stretch: 1;
+            property <length> panel-w: 300px;
+            property <length> side: max(240px, min(self.width - self.panel-w - 3 * 24px, self.height - 2 * 22px));
+            board := Rectangle {
+                x: max(24px, (parent.width - parent.panel-w - 24px - parent.side) / 2);
+                y: (parent.height - parent.side) / 2;
+                width: parent.side;
+                height: parent.side;
+                border-radius: 10px;
+                background: #7C9A78;
+                clip: true;
+                drop-shadow-blur: 22px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #1C1B1930;
+                property <length> sq: self.width / 8;
+                pure function file-of(col: int) -> int { return root.flipped ? 7 - col : col; }
+                pure function rank-of(row: int) -> int { return root.flipped ? row : 7 - row; }
+                pure function col-of(file: int) -> int { return root.flipped ? 7 - file : file; }
+                pure function row-of(rank: int) -> int { return root.flipped ? rank : 7 - rank; }
+                pure function cell(x: length, y: length) -> int {
+                    if x < 0 || y < 0 || x >= self.width || y >= self.height {
+                        return -1;
+                    }
+                    return self.rank-of(floor(y / self.sq)) * 8 + self.file-of(floor(x / self.sq));
+                }
+                for i in 64: cellr := Rectangle {
+                    property <int> gc: mod(i, 8);
+                    property <int> gr: floor(i / 8);
+                    property <int> f: board.file-of(self.gc);
+                    property <int> r: board.rank-of(self.gr);
+                    property <int> s: self.r * 8 + self.f;
+                    property <bool> light: mod(self.f + self.r, 2) == 1;
+                    x: self.gc * board.sq;
+                    y: self.gr * board.sq;
+                    width: board.sq;
+                    height: board.sq;
+                    background: self.light ? #F1E8D8 : #7C9A78;
+                    if self.s == root.last-from || self.s == root.last-to: Rectangle {
+                        background: #EBB07A99;
+                    }
+                    if self.s == root.hint-from || self.s == root.hint-to: Rectangle {
+                        background: #7CF0D488;
+                    }
+                    if self.s == root.selected: Rectangle {
+                        background: #2F6B4F66;
+                    }
+                    if self.s == root.check-square: Rectangle {
+                        background: @radial-gradient(circle, #B9603DEE 0%, #B9603D88 45%, #B9603D00 75%);
+                    }
+                    if cellr.gc == 0: Text {
+                        x: 4px;
+                        y: 2px;
+                        text: cellr.r + 1;
+                        font-size: max(9px, board.sq * 0.15);
+                        font-weight: 700;
+                        color: parent.light ? #7C9A78 : #F1E8D8;
+                    }
+                    if cellr.gr == 7: Text {
+                        x: parent.width - self.width - 4px;
+                        y: parent.height - self.height - 1px;
+                        text: ["a", "b", "c", "d", "e", "f", "g", "h"][parent.f];
+                        font-size: max(9px, board.sq * 0.15);
+                        font-weight: 700;
+                        color: parent.light ? #7C9A78 : #F1E8D8;
+                    }
+                }
+                // Where the chosen piece can go.
+                for t in root.targets: tgt := Rectangle {
+                    // Dragged over: the square lights up where the piece would land.
+                    property <bool> under: root.dragging && board.cell(root.drag-x, root.drag-y) == t.square;
+                    x: board.col-of(mod(t.square, 8)) * board.sq;
+                    y: board.row-of(floor(t.square / 8)) * board.sq;
+                    width: board.sq;
+                    height: board.sq;
+                    background: self.under ? #2F6B4F55 : transparent;
+                    if !t.capture && !tgt.under: Rectangle {
+                        width: board.sq * 0.3;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: #1C1B1938;
+                    }
+                    if t.capture: Rectangle {
+                        width: board.sq * 0.92;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        border-width: board.sq * 0.08;
+                        border-color: #1C1B1938;
+                    }
+                }
+                for p in root.pieces: ChessPiece {
+                    // Held: under the pointer, over the others. Let go, it
+                    // slides to its square (the new one, or back).
+                    property <bool> held: root.dragging && p.id == root.selected-id;
+                    x: self.held ? root.drag-x - board.sq / 2 : board.col-of(p.file) * board.sq;
+                    y: self.held ? root.drag-y - board.sq / 2 : board.row-of(p.rank) * board.sq;
+                    z: self.held ? 10 : 0;
+                    width: board.sq;
+                    height: board.sq;
+                    kind: p.kind;
+                    white: p.white;
+                    opacity: p.alive ? 1 : 0;
+                    visible: p.alive || self.opacity > 0;
+                    animate x, y {
+                        duration: root.dragging ? 0ms : 170ms;
+                        easing: ease-out;
+                    }
+                    animate opacity { duration: 160ms; }
+                }
+                touch := TouchArea {
+                    property <length> down-x;
+                    property <length> down-y;
+                    mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
+                    pointer-event(e) => {
+                        if e.button != PointerEventButton.left {
+                            return;
+                        }
+                        if e.kind == PointerEventKind.down {
+                            self.down-x = self.mouse-x;
+                            self.down-y = self.mouse-y;
+                            root.board-press(board.cell(self.mouse-x, self.mouse-y));
+                        } else if e.kind == PointerEventKind.up {
+                            root.board-release(board.cell(self.mouse-x, self.mouse-y), root.dragging);
+                            root.dragging = false;
+                        }
+                    }
+                    moved => {
+                        if self.pressed && root.selected-id >= 0 {
+                            if !root.dragging && (abs(self.mouse-x - self.down-x) > 4px || abs(self.mouse-y - self.down-y) > 4px) {
+                                root.dragging = true;
+                            }
+                            root.drag-x = self.mouse-x;
+                            root.drag-y = self.mouse-y;
+                        }
+                    }
+                }
+                // A pawn reached the end: what it becomes.
+                if root.promoting: Rectangle {
+                    background: #1C1B1955;
+                    TouchArea { }
+                    Rectangle {
+                        property <int> gc: board.col-of(mod(root.promo-square, 8));
+                        property <bool> top: board.row-of(floor(root.promo-square / 8)) == 0;
+                        x: self.gc * board.sq;
+                        y: self.top ? 0 : board.height - self.height;
+                        width: board.sq;
+                        height: board.sq * 4;
+                        border-radius: 8px;
+                        background: #FFFFFF;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-color: #00000055;
+                        for k[i] in [4, 3, 2, 1]: Rectangle {
+                            y: (parent.top ? i : 3 - i) * board.sq;
+                            height: board.sq;
+                            background: pick.has-hover ? Tokens.accent-soft : transparent;
+                            ChessPiece {
+                                width: board.sq;
+                                height: board.sq;
+                                kind: k;
+                                white: root.promo-white;
+                            }
+                            pick := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.promote(k); }
+                            }
+                        }
+                    }
+                }
+                // The game is over: how.
+                if root.over && !root.setup: Rectangle {
+                    background: #FAFAF7AA;
+                    Rectangle {
+                        width: min(parent.width - 40px, 320px);
+                        height: over-lay.preferred-height;
+                        border-radius: 16px;
+                        background: #FFFFFF;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #1C1B1940;
+                        over-lay := VerticalLayout {
+                            padding: 24px;
+                            spacing: 8px;
+                            Text {
+                                text: root.over-title;
+                                font-family: Tokens.font-display;
+                                font-size: 26px;
+                                color: Tokens.text;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: root.over-detail;
+                                font-size: 13.5px;
+                                color: Tokens.secondary;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                padding-top: 10px;
+                                alignment: center;
+                                KButton {
+                                    text: "New Game";
+                                    primary: true;
+                                    clicked => { root.setup = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Beside the board: the players, the moves, the status.
+            VerticalLayout {
+                x: board.x + board.width + 24px;
+                y: board.y;
+                width: min(parent.panel-w, parent.width - self.x - 20px);
+                height: board.height;
+                spacing: 10px;
+                PlayerCard {
+                    name: root.top-name;
+                    detail: root.top-detail;
+                    white: root.top-white;
+                    to-move: root.top-to-move && !root.over;
+                    thinking: root.thinking && root.top-to-move;
+                    taken: root.top-taken;
+                    lead: root.top-lead;
+                }
+                Card {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            SectionLabel { text: "MOVES"; }
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            content-height: list.preferred-height;
+                            // The newest move in view.
+                            content-y: min(0px, self.height - list.preferred-height);
+                            list := VerticalLayout {
+                                alignment: start;
+                                for m[i] in root.moves: Rectangle {
+                                    height: 26px;
+                                    background: mod(i, 2) == 0 ? transparent : #1C1B1906;
+                                    border-radius: 6px;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        spacing: 6px;
+                                        Text {
+                                            width: 30px;
+                                            text: m.number;
+                                            font-family: Tokens.font-mono;
+                                            font-size: 12px;
+                                            color: Tokens.tertiary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            width: 80px;
+                                            text: m.white;
+                                            font-family: Tokens.font-mono;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Tokens.text;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: m.black;
+                                            font-family: Tokens.font-mono;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Tokens.text;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 1px;
+                            background: Tokens.hairline;
+                        }
+                        Text {
+                            text: root.status;
+                            font-size: 13.5px;
+                            font-weight: 650;
+                            color: root.status-alert ? Tokens.warning : Tokens.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                PlayerCard {
+                    name: root.bottom-name;
+                    detail: root.bottom-detail;
+                    white: root.bottom-white;
+                    to-move: root.bottom-to-move && !root.over;
+                    thinking: root.thinking && root.bottom-to-move;
+                    taken: root.bottom-taken;
+                    lead: root.bottom-lead;
+                }
+            }
+
+            // A new game: against whom, how hard, which side.
+            if root.setup: Rectangle {
+                background: #1C1B1933;
+                TouchArea { }
+                Rectangle {
+                    width: min(parent.width - 40px, 460px);
+                    height: setup-lay.preferred-height;
+                    border-radius: 18px;
+                    background: #FFFFFF;
+                    drop-shadow-blur: 30px;
+                    drop-shadow-color: #1C1B1950;
+                    setup-lay := VerticalLayout {
+                        padding: 26px;
+                        spacing: 18px;
+                        Text {
+                            text: "New Game";
+                            font-family: Tokens.font-display;
+                            font-size: 26px;
+                            color: Tokens.text;
+                        }
+                        Choice {
+                            label: "PLAY AGAINST";
+                            items: ["Kalpa", "A friend, on this screen"];
+                            current <=> root.setup-opponent;
+                        }
+                        if root.setup-opponent == 0: Choice {
+                            label: "KALPA PLAYS AT";
+                            items: ["Beginner", "Casual", "Club", "Strong", "Master"];
+                            current <=> root.setup-level;
+                        }
+                        if root.setup-opponent == 0: Choice {
+                            label: "YOU PLAY";
+                            items: ["White", "Either", "Black"];
+                            current <=> root.setup-side;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            KButton {
+                                text: "Cancel";
+                                clicked => { root.setup = false; }
+                            }
+                            KButton {
+                                text: "Start";
+                                primary: true;
+                                clicked => { root.start-game(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

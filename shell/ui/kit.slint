@@ -33,6 +33,8 @@ export component AppBar inherits Rectangle {
         padding-right: 12px;
         spacing: 10px;
         WindowControls {
+            // Only the name takes the spare width.
+            horizontal-stretch: 0;
             close => { root.win-close(); }
             minimize => { root.win-minimize(); }
             fullscreen => { root.win-fullscreen(); }
