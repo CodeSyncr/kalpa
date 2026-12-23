@@ -3,8 +3,10 @@
 
 pub mod apps;
 pub mod calc;
+pub mod chess;
 pub mod clockdata;
 pub mod diskinfo;
+pub mod gamelib;
 pub mod hwinfo;
 pub mod kit;
 pub mod store;

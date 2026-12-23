@@ -1,0 +1,23 @@
+// Kalpa's chess pieces, drawn for Kalpa in a 100×100 box: filled layers in
+// order (each outlined), then lines, then dots. Generated from the
+// previewed set; kinds are 0 pawn, 1 knight, 2 bishop, 3 rook, 4 queen, 5 king.
+export global ChessArt {
+    out property <[string]> pawn: ["M39 41 L61 41 Q63 41 63 44 Q63 47 60 47 Q60 54 64 60 Q70 69 71 80 L29 80 Q30 69 36 60 Q40 54 40 47 Q37 47 37 44 Q37 41 39 41 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z", "M37 29 A13 13 0 1 1 63 29 A13 13 0 1 1 37 29 Z"];
+    out property <string> pawn-lines: "";
+    out property <string> pawn-dots: "";
+    out property <[string]> knight: ["M30 80 C29 70 35 63 43 57 C37 58 31 60 26 57 C20 54 17 48 20 43 C25 35 33 29 39 22 L40 11 L47 18 C59 19 69 28 72 42 C75 57 73 70 71 80 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z"];
+    out property <string> knight-lines: "M60 30 C64 40 65 52 63 64";
+    out property <string> knight-dots: "M34.5 37.5 A3 3 0 1 1 40.5 37.5 A3 3 0 1 1 34.5 37.5 Z";
+    out property <[string]> bishop: ["M40 73 L60 73 Q62 77 70 80 L30 80 Q38 77 40 73 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z", "M50 20 C63 30 70 43 66 55 C64 61 60 64 60 67 L40 67 C40 64 36 61 34 55 C30 43 37 30 50 20 Z M38 67 L62 67 Q65 67 65 70 Q65 73 62 73 L38 73 Q35 73 35 70 Q35 67 38 67 Z", "M44 13 A6 6 0 1 1 56 13 A6 6 0 1 1 44 13 Z"];
+    out property <string> bishop-lines: "M56 34 L45 47";
+    out property <string> bishop-dots: "";
+    out property <[string]> rook: ["M27 16 L37 16 L37 24 L45 24 L45 16 L55 16 L55 24 L63 24 L63 16 L73 16 L73 34 Q73 38 68 40 L66 41 L66 70 L72 78 L72 80 L28 80 L28 78 L34 70 L34 41 L32 40 Q27 38 27 34 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z"];
+    out property <string> rook-lines: "M34 41 L66 41 M34 70 L66 70";
+    out property <string> rook-dots: "";
+    out property <[string]> queen: ["M24 24 L36 52 L36 19 L45 50 L50 15 L55 50 L64 19 L64 52 L76 24 L69 66 L31 66 Z M33 72 L67 72 Q68 77 72 80 L28 80 Q32 77 33 72 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z", "M31 66 L69 66 L69 72 L31 72 Z", "M19.5 21 A4.5 4.5 0 1 1 28.5 21 A4.5 4.5 0 1 1 19.5 21 Z M31.5 15 A4.5 4.5 0 1 1 40.5 15 A4.5 4.5 0 1 1 31.5 15 Z M45 11 A5 5 0 1 1 55 11 A5 5 0 1 1 45 11 Z M59.5 15 A4.5 4.5 0 1 1 68.5 15 A4.5 4.5 0 1 1 59.5 15 Z M71.5 21 A4.5 4.5 0 1 1 80.5 21 A4.5 4.5 0 1 1 71.5 21 Z"];
+    out property <string> queen-lines: "";
+    out property <string> queen-dots: "";
+    out property <[string]> king: ["M47 6 L53 6 L53 13 L60 13 L60 19 L53 19 L53 32 L47 32 L47 19 L40 19 L40 13 L47 13 Z", "M35 73 L65 73 Q66 77 72 80 L28 80 Q34 77 35 73 Z M24 80 L76 80 Q80 80 80 84 L80 88 Q80 92 76 92 L24 92 Q20 92 20 88 L20 84 Q20 80 24 80 Z", "M50 28 C66 28 76 36 74 49 C73 57 67 62 66 67 L34 67 C33 62 27 57 26 49 C24 36 34 28 50 28 Z", "M33 67 L67 67 L67 73 L33 73 Z"];
+    out property <string> king-lines: "";
+    out property <string> king-dots: "";
+}
