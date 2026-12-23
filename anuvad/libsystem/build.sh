@@ -10,8 +10,12 @@
 # libsystem_kernel have them. The math and <fenv.h> functions are LLVM
 # libc's, from the same tree (ADR-A006), and on x86_64 MUSL, a musl source
 # tree, gives the 80-bit long double functions LLVM's libc lacks.
+# LIBDISPATCH is Apple's libdispatch, built in as a Mac's libSystem
+# re-exports libsystem_dispatch (ADR-A007); OBJC4's runtime headers give its
+# Objective-C classes theirs.
 # ld64.lld, LLVM's Mach-O linker, must be on PATH: -fuse-ld=lld is what makes
-# clang pass it the platform and architecture.
+# clang pass it the platform and architecture. So must llvm-nm (or NM), which
+# checks the linked library.
 set -eu
 arch=$1
 out=$2
@@ -21,6 +25,8 @@ CC=${CC:-clang}
 : "${LLVM:?set LLVM to an llvm-project source tree}"
 : "${LIBCLOSURE:?set LIBCLOSURE to Apple's libclosure sources}"
 : "${XNU:?set XNU to Apple's xnu sources}"
+: "${LIBDISPATCH:?set LIBDISPATCH to Apple's libdispatch sources}"
+: "${OBJC4:?set OBJC4 to Apple's objc4 sources}"
 [ "$arch" = arm64 ] || : "${MUSL:?set MUSL to a musl source tree}"
 resdir=$($CC -print-resource-dir)
 obj=$out/obj-$arch
@@ -37,6 +43,50 @@ for c in "$here"/src/*.c; do
 		-Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration -c "$c" -o "$o"
 	objs="$objs $o"
 done
+
+# libdispatch (ADR-A007). dispatch/libdispatch.patch and dispatch/prelude.h
+# adapt it to Linux's kernel; dispatch/include stands in for the Linux and
+# private headers it needs. Left out: once.c (dispatch_once is libSystem's,
+# src/dispatch.c), mach.c (dispatch_mach channels: no Mach IPC yet) and the
+# firehose (os_log's buffers: no logd).
+d=$obj/libdispatch
+if [ ! -f "$d/.anuvad-patched" ]; then
+	mkdir -p "$d"
+	cp -R "$LIBDISPATCH/." "$d/"
+	(cd "$d" && patch -s -p1 < "$here/dispatch/libdispatch.patch")
+	: > "$d/.anuvad-patched"
+fi
+mkdir -p "$obj/objc-include"
+[ -e "$obj/objc-include/objc" ] || ln -s "$OBJC4/runtime" "$obj/objc-include/objc"
+dflags="$common -fvisibility=hidden -I$d -I$d/private -I$d/src -I$here/dispatch/include
+  -I$obj/objc-include -include $here/dispatch/prelude.h -w"
+for s in allocator apply benchmark data eventlink init introspection io object queue semaphore shims \
+	source time transform voucher workgroup event/event event/event_epoll event/workqueue shims/lock shims/yield; do
+	o=$obj/dispatch-$(echo "$s" | tr / -).o
+	$CC -std=gnu11 $dflags -c "$d/src/$s.c" -o "$o"
+	objs="$objs $o"
+done
+# The source types the epoll backend has no events for (dispatch/sources.c).
+$CC -std=gnu11 $dflags -c "$here/dispatch/sources.c" -o "$obj/dispatch-anuvad-sources.o"
+objs="$objs $obj/dispatch-anuvad-sources.o"
+# Dispatch objects are Objective-C objects, as on a Mac: ARC code retains
+# them with objc_retain. Built without ARC, as Apple builds them.
+for s in object data; do
+	o=$obj/dispatch-$s-objc.o
+	$CC -std=gnu11 $dflags -fno-objc-arc -c "$d/src/$s.m" -o "$o"
+	objs="$objs $o"
+done
+# dispatch_block_create's blocks, and the client callouts, whose
+# personality makes an exception thrown through libdispatch end the program,
+# as on a Mac. Both without C++ exceptions, as Apple builds them: a Mac's
+# libdispatch imports nothing from libc++abi.
+cxx="-nostdinc++ -isystem $SDK/usr/include/c++/v1 -std=gnu++17 -fno-rtti -Wno-elaborated-enum-base"
+$CC $cxx $dflags -fno-exceptions -c "$d/src/block.cpp" -o "$obj/dispatch-block.o"
+$CC -x objective-c++ $cxx $dflags -fno-objc-arc -fno-exceptions -funwind-tables -c "$d/src/client_callout.mm" \
+	-o "$obj/dispatch-client_callout.o"
+objs="$objs $obj/dispatch-block.o $obj/dispatch-client_callout.o"
+# libdispatch's aliases (dispatch_channel_async is dispatch_async, and so on).
+aliases=$(sed -n 's/^\([_$A-Za-z0-9]*\) \([_$A-Za-z0-9]*\)$/-Wl,-alias,\1,\2/p' "$d/xcodeconfig/libdispatch.aliases")
 
 # The math and <fenv.h> functions, which call LLVM libc's C++ (ADR-A006).
 # LIBC_NAMESPACE keeps LLVM's code under a hidden name of Anuvad's own.
@@ -143,6 +193,31 @@ for s in libunwind.cpp UnwindLevel1.c UnwindLevel1-gcc-ext.c UnwindRegistersRest
 	objs="$objs $o"
 done
 
+# libobjc is linked upward, as a Mac's libdispatch links it: it loads with
+# every program, and libdispatch's initializer starts the runtime.
+# ld64.lld ignores -upward-l, so it is linked as usual and upward.sh turns
+# the link upward. libdispatch's order file puts each dispatch class's
+# function table (__OS_dispatch_*_vtable) right after the class, where
+# libdispatch looks for it.
 $CC -target $arch-apple-macos13 -fuse-ld=lld -nostdlib -dynamiclib -Wl,-Z -Wl,-fixup_chains \
 	-install_name /usr/lib/libSystem.B.dylib -current_version 1351.0.0 -compatibility_version 1.0.0 \
+	-L"$here/dispatch" -lobjc $aliases -Wl,-order_file,"$d/xcodeconfig/libdispatch.order" \
 	-o "$out/usr/lib/libSystem.B.dylib" $objs
+sh "$here/dispatch/upward.sh" "$out/usr/lib/libSystem.B.dylib" /usr/lib/libobjc.A.dylib
+# A table anywhere else would have libdispatch call whatever is there.
+${NM:-llvm-nm} "$out/usr/lib/libSystem.B.dylib" | awk '
+	function hex(s,  i, n) {
+		for (i = 1; i <= length(s); i++) n = n * 16 + index("0123456789abcdef", substr(tolower(s), i, 1)) - 1
+		return n
+	}
+	$3 ~ /^_OBJC_CLASS_\$_OS_dispatch_/ { c[substr($3, 14)] = $1 }
+	$3 ~ /^__OS_dispatch_.*_vtable$/ { v[substr($3, 2, length($3) - 8)] = $1 }
+	END {
+		for (n in v) {
+			if (!(n in c)) { print "build.sh: no class for " n "_vtable"; bad = 1; continue }
+			# The class (objc_class) is 5 pointers, 40 bytes.
+			if (hex(v[n]) != hex(c[n]) + 40) { print "build.sh: " n "_vtable is not right after its class"; bad = 1 }
+			k++
+		}
+		if (bad || k < 10) { print "build.sh: dispatch tables misplaced (" k " checked)"; exit 1 }
+	}' >&2

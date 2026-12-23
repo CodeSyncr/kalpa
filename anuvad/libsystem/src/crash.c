@@ -2,8 +2,8 @@
  * report: the signal, the address it touched, and a backtrace of images,
  * offsets and symbols. The program then dies of the same signal.
  *
- * This talks to the kernel directly: Mac programs' own sigaction isn't
- * here yet, and when it is, a handler the program installs replaces this. */
+ * This talks to the kernel directly. A handler the program installs with
+ * sigaction (signal.c) replaces this, and SIG_DFL puts it back. */
 #include "internal.h"
 #include <dlfcn.h>
 
@@ -156,10 +156,10 @@ static void crashed(int sig, void *info, void *uc)
 
 static char alt_stack[64 * 1024] __attribute__((aligned(16)));
 
-void __anuvad_crash_init(void)
+static const int sigs[] = {L_SIGSEGV, L_SIGBUS, L_SIGILL, L_SIGFPE, L_SIGTRAP};
+
+static void report_on(int lsig)
 {
-	struct l_stack st = {alt_stack, 0, sizeof alt_stack};
-	__sys2(L_SYS_sigaltstack, &st, 0);
 	struct l_sigaction sa = {0};
 	sa.handler = crashed;
 	sa.flags = L_SA_SIGINFO | L_SA_ONSTACK | L_SA_RESETHAND;
@@ -167,7 +167,23 @@ void __anuvad_crash_init(void)
 	sa.flags |= L_SA_RESTORER;
 	sa.restorer = __anuvad_sigreturn;
 #endif
-	static const int sigs[] = {L_SIGSEGV, L_SIGBUS, L_SIGILL, L_SIGFPE, L_SIGTRAP};
+	__sys4(SYS_rt_sigaction, lsig, &sa, 0, 8);
+}
+
+int __anuvad_crash_restore(int lsig)
+{
 	for (unsigned i = 0; i < sizeof sigs / sizeof *sigs; i++)
-		__sys4(SYS_rt_sigaction, sigs[i], &sa, 0, 8);
+		if (sigs[i] == lsig) {
+			report_on(lsig);
+			return 1;
+		}
+	return 0;
+}
+
+void __anuvad_crash_init(void)
+{
+	struct l_stack st = {alt_stack, 0, sizeof alt_stack};
+	__sys2(L_SYS_sigaltstack, &st, 0);
+	for (unsigned i = 0; i < sizeof sigs / sizeof *sigs; i++)
+		report_on(sigs[i]);
 }

@@ -3,6 +3,8 @@
 #include "internal.h"
 #include <dlfcn.h>
 
+void libdispatch_init(void);
+
 const struct anuvad_api *__anuvad;
 
 API int NXArgc;
@@ -34,13 +36,9 @@ API void __anuvad_libsystem_init(const struct anuvad_api *api)
 	}
 	__anuvad_stdio_init();
 	__anuvad_tlv_init();
-	/* Start the Objective-C runtime, if the program has one, as libdispatch's
-	 * initializer does on a Mac (_os_object_init calls _objc_init). */
-	void (*objc_init)(void) = (void (*)(void))__anuvad->dlsym(RTLD_DEFAULT, "_objc_init");
-	if (objc_init)
-		objc_init();
-	else
-		__anuvad->dlerror(); /* the program's first dlerror() isn't about this */
+	/* libdispatch's initializer, last, as a Mac's libSystem calls it. It
+	 * starts the Objective-C runtime (_os_object_init calls _objc_init). */
+	libdispatch_init();
 }
 
 API int *_NSGetArgc(void) { return &NXArgc; }

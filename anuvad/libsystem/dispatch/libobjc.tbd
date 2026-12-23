@@ -1,0 +1,19 @@
+--- !tapi-tbd
+# The part of Anuvad's libobjc.A.dylib (anuvad/objc) that libdispatch's
+# Objective-C classes use. libSystem links libobjc upward with this, as a
+# Mac's libdispatch does: libobjc itself links libSystem, so it can't be
+# built first.
+tbd-version:     4
+targets:         [ x86_64-macos, arm64-macos ]
+install-name:    '/usr/lib/libobjc.A.dylib'
+current-version: 228
+exports:
+  - targets:         [ x86_64-macos, arm64-macos ]
+    symbols:         [ ___objc_personality_v0, __objc_atfork_child, __objc_atfork_parent,
+                       __objc_atfork_prepare, __objc_empty_cache, __objc_init,
+                       _class_createInstance, _objc_autoreleasePoolPop, _objc_autoreleasePoolPush,
+                       _objc_destructInstance, _objc_exception_throw, _objc_lookUpClass,
+                       _objc_msgSend, _objc_msgSendSuper2, _objc_release, _objc_retain,
+                       _objc_terminate, _object_getClassName ]
+    objc-classes:    [ NSObject ]
+...

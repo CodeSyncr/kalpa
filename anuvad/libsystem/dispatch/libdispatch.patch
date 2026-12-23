@@ -1,0 +1,422 @@
+diff --git a/config/config.h b/config/config.h
+index c4d3eab..addfa3d 100644
+--- a/config/config.h
++++ b/config/config.h
+@@ -43,7 +43,7 @@
+ 
+ /* Define to 1 if you have the declaration of `POSIX_SPAWN_START_SUSPENDED',
+    and to 0 if you don't. */
+-#define HAVE_DECL_POSIX_SPAWN_START_SUSPENDED 1
++#define HAVE_DECL_POSIX_SPAWN_START_SUSPENDED 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the declaration of `program_invocation_short_name',
+    and to 0 if you don't. */
+@@ -102,7 +102,7 @@
+ #define HAVE_INTTYPES_H 1
+ 
+ /* Define if Apple leaks program is present */
+-#define HAVE_LEAKS 1
++#define HAVE_LEAKS 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <libkern/OSAtomic.h> header file. */
+ #define HAVE_LIBKERN_OSATOMIC_H 1
+@@ -111,7 +111,7 @@
+ #define HAVE_LIBKERN_OSCROSSENDIAN_H 1
+ 
+ /* Define to 1 if you have the <libproc_internal.h> header file. */
+-#define HAVE_LIBPROC_INTERNAL_H 1
++#define HAVE_LIBPROC_INTERNAL_H 0 /* Anuvad */
+ 
+ /* Define if mach is present */
+ #define HAVE_MACH 1
+@@ -123,7 +123,7 @@
+ #define HAVE_MACH_APPROXIMATE_TIME 1
+ 
+ /* Define to 1 if you have the `malloc_create_zone' function. */
+-#define HAVE_MALLOC_CREATE_ZONE 1
++#define HAVE_MALLOC_CREATE_ZONE 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <malloc/malloc.h> header file. */
+ #define HAVE_MALLOC_MALLOC_H 1
+@@ -147,13 +147,13 @@
+ #define HAVE_PTHREAD_KEY_INIT_NP 1
+ 
+ /* Define to 1 if you have the `pthread_attr_setcpupercent_np' function. */
+-#define HAVE_PTHREAD_ATTR_SETCPUPERCENT_NP 1
++#define HAVE_PTHREAD_ATTR_SETCPUPERCENT_NP 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the `_pthread_workqueue_allow_send_signals' function. */
+-#define HAVE__PTHREAD_WORKQUEUE_ALLOW_SEND_SIGNALS 1
++#define HAVE__PTHREAD_WORKQUEUE_ALLOW_SEND_SIGNALS 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <pthread_machdep.h> header file. */
+-#define HAVE_PTHREAD_MACHDEP_H 1
++#define HAVE_PTHREAD_MACHDEP_H 0 /* Anuvad: pthread/private.h has the keys */
+ 
+ /* Define to 1 if you have the `pthread_main_np' function. */
+ #define HAVE_PTHREAD_MAIN_NP 1
+@@ -168,13 +168,13 @@
+ #define HAVE_PTHREAD_QOS_H 1
+ 
+ /* Define if pthread work queues are present */
+-#define HAVE_PTHREAD_WORKQUEUES 1
++#define HAVE_PTHREAD_WORKQUEUES 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <pthread_workqueue.h> header file. */
+-#define HAVE_PTHREAD_WORKQUEUE_H 1
++#define HAVE_PTHREAD_WORKQUEUE_H 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <pthread/workqueue_private.h> header file. */
+-#define HAVE_PTHREAD_WORKQUEUE_PRIVATE_H 1
++#define HAVE_PTHREAD_WORKQUEUE_PRIVATE_H 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <stdint.h> header file. */
+ #define HAVE_STDINT_H 1
+@@ -195,7 +195,7 @@
+ #define HAVE_SYS_CDEFS_H 1
+ 
+ /* Define to 1 if you have the <sys/guarded.h> header file. */
+-#define HAVE_SYS_GUARDED_H 1
++#define HAVE_SYS_GUARDED_H 0 /* Anuvad */
+ 
+ /* Define to 1 if you have the <sys/stat.h> header file. */
+ #define HAVE_SYS_STAT_H 1
+@@ -210,7 +210,7 @@
+ #define HAVE_UNISTD_H 1
+ 
+ /* Define to 1 if you have the `_pthread_workqueue_init' function. */
+-#define HAVE__PTHREAD_WORKQUEUE_INIT 1
++#define HAVE__PTHREAD_WORKQUEUE_INIT 0 /* Anuvad */
+ 
+ /* Define to the sub-directory where libtool stores uninstalled libraries. */
+ #define LT_OBJDIR ".libs/"
+diff --git a/src/event/event_config.h b/src/event/event_config.h
+index 4a12b88..2013989 100644
+--- a/src/event/event_config.h
++++ b/src/event/event_config.h
+@@ -21,7 +21,7 @@
+ #ifndef __DISPATCH_EVENT_EVENT_CONFIG__
+ #define __DISPATCH_EVENT_EVENT_CONFIG__
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || DISPATCH_ANUVAD
+ #	include <sys/eventfd.h>
+ #	define DISPATCH_EVENT_BACKEND_EPOLL 1
+ #	define DISPATCH_EVENT_BACKEND_KEVENT 0
+diff --git a/src/event/event_epoll.c b/src/event/event_epoll.c
+index 2cd5379..572b205 100644
+--- a/src/event/event_epoll.c
++++ b/src/event/event_epoll.c
+@@ -160,6 +160,10 @@ _dispatch_muxnote_create(dispatch_unote_t du, uint32_t events)
+ 	case EVFILT_SIGNAL: {
+ 		int signo = (int)du._du->du_ident;
+ 		if (!sigismember(&signals_with_unotes, signo)) {
++#if DISPATCH_ANUVAD
++			// Until the event loop's thread waits (_dispatch_event_loop_drain).
++			if (!manager_thread)
++#endif
+ 			manager_thread = pthread_self();
+ 			sigaddset(&signals_with_unotes, signo);
+ 			sigaction(signo, &sa, NULL);
+@@ -529,7 +533,12 @@ _dispatch_get_buffer_size(dispatch_muxnote_t dmn, bool writer)
+ 		return 1;
+ 	}
+ 
++#if DISPATCH_ANUVAD
++	// Linux's request numbers, which the Mac's ioctl() would translate.
++	if (__anuvad_linux_ioctl((int)dmn->dmn_ident, writer ? SIOCOUTQ : SIOCINQ, &n) != 0) {
++#else
+ 	if (ioctl((int)dmn->dmn_ident, writer ? SIOCOUTQ : SIOCINQ, &n) != 0) {
++#endif
+ 		switch (errno) {
+ 		case EINVAL:
+ 		case ENOTTY:
+@@ -624,6 +633,13 @@ _dispatch_event_loop_drain(uint32_t flags)
+ 	int i, r;
+ 	int timeout = (flags & KEVENT_FLAG_IMMEDIATE) ? 0 : -1;
+ 
++#if DISPATCH_ANUVAD
++	// Only the manager thread waits here, and it keeps every signal blocked,
++	// so a signal sent to it stays pending where this thread's signalfd
++	// reads it. A source is installed on whichever thread resumes it; a
++	// signal sent back to that thread is never seen here.
++	if (timeout < 0) manager_thread = pthread_self();
++#endif
+ retry:
+ 	r = epoll_wait(_dispatch_epfd, ev, countof(ev), timeout);
+ 	if (unlikely(r == -1)) {
+diff --git a/src/init.c b/src/init.c
+index 6bc3a16..8f8f013 100644
+--- a/src/init.c
++++ b/src/init.c
+@@ -26,8 +26,10 @@
+ #include "internal.h"
+ 
+ #if HAVE_MACH
++#if !DISPATCH_ANUVAD
+ #include "protocolServer.h"
+ #endif
++#endif
+ 
+ #ifdef __linux__
+ // The clang compiler in Ubuntu 18.04 has a bug that causes it to crash
+@@ -477,6 +479,11 @@ dispatch_get_current_queue(void)
+ 
+ // DISPATCH_QUEUE_CONCURRENT resp. _dispatch_queue_attr_concurrent is aliased
+ // to array member [0] and their properties must match!
++#if DISPATCH_ANUVAD
++// ld64.lld gives an -alias the visibility of the symbol it names, so the
++// array is exported for its alias _dispatch_queue_attr_concurrent to be.
++__attribute__((visibility("default")))
++#endif
+ const struct dispatch_queue_attr_s _dispatch_queue_attrs[] = {
+ 	[0 ... DISPATCH_QUEUE_ATTR_COUNT - 1] = {
+ 		DISPATCH_GLOBAL_OBJECT_HEADER(queue_attr),
+@@ -688,7 +695,7 @@ DISPATCH_VTABLE_INSTANCE(queue_attr,
+ 	.do_invoke      = _dispatch_object_no_invoke,
+ );
+ 
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ DISPATCH_VTABLE_INSTANCE(mach_msg,
+ 	.do_type        = DISPATCH_MACH_MSG_TYPE,
+ 	.do_dispose     = _dispatch_mach_msg_dispose,
+@@ -896,7 +903,7 @@ DISPATCH_VTABLE_INSTANCE(channel,
+ 	.dq_push        = _dispatch_lane_push,
+ );
+ 
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ DISPATCH_VTABLE_INSTANCE(mach,
+ 	.do_type        = DISPATCH_MACH_CHANNEL_TYPE,
+ 	.do_dispose     = _dispatch_mach_dispose,
+diff --git a/src/internal.h b/src/internal.h
+index 102828b..cd8e217 100644
+--- a/src/internal.h
++++ b/src/internal.h
+@@ -978,7 +978,9 @@ _dispatch_ktrace_impl(uint32_t code, uint64_t a, uint64_t b,
+ 		uint64_t c, uint64_t d)
+ {
+ 	if (!code) return;
+-#ifdef _COMM_PAGE_KDEBUG_ENABLE
++#if DISPATCH_ANUVAD
++	return; // no kdebug, and no commpage, on Linux
++#elif defined(_COMM_PAGE_KDEBUG_ENABLE)
+ 	if (likely(*(volatile uint32_t *)_COMM_PAGE_KDEBUG_ENABLE == 0)) return;
+ #endif
+ 	kdebug_trace(code, a, b, c, d);
+@@ -1070,7 +1072,6 @@ _dispatch_ktrace_impl(uint32_t code, uint64_t a, uint64_t b,
+ #endif // OS_EVENTLINK_USE_MACH_EVENTLINK
+ 
+ #ifndef DISPATCH_SEND_ACTIVITY_IN_MSGV
+-#error __OPEN_SOURCE__ unhandled OS version check
+ #if DISPATCH_MIN_REQUIRED_OSX_AT_LEAST(130000) && (defined(__arm64__) || defined(__LP64__))
+ #define DISPATCH_SEND_ACTIVITY_IN_MSGV 1
+ #else
+diff --git a/src/object.m b/src/object.m
+index 4a3f1a8..817ab5d 100644
+--- a/src/object.m
++++ b/src/object.m
+@@ -500,11 +500,18 @@ @implementation OS_OBJECT_CLASS(voucher)
+ DISPATCH_UNAVAILABLE_INIT()
+ 
+ -(id)retain {
++#if VOUCHER_USE_MACH_VOUCHER
+ 	return (id)_voucher_retain_inline((struct voucher_s *)self);
++#else
++	// Without Mach vouchers (Anuvad), libdispatch makes no voucher objects.
++	return self;
++#endif
+ }
+ 
+ -(oneway void)release {
++#if VOUCHER_USE_MACH_VOUCHER
+ 	return _voucher_release_inline((struct voucher_s *)self);
++#endif
+ }
+ 
+ - (void)dealloc {
+diff --git a/src/queue.c b/src/queue.c
+index 1dba770..816d2b6 100644
+--- a/src/queue.c
++++ b/src/queue.c
+@@ -19,7 +19,7 @@
+  */
+ 
+ #include "internal.h"
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ #include "protocol.h" // _dispatch_send_wakeup_runloop_thread
+ #endif
+ 
+@@ -269,7 +269,7 @@ static void _dispatch_workloop_stealer_invoke(dispatch_continuation_t dc,
+ const struct dispatch_continuation_vtable_s _dispatch_continuation_vtables[] = {
+ 	DC_VTABLE_ENTRY(ASYNC_REDIRECT,
+ 		.do_invoke = _dispatch_async_redirect_invoke),
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ 	DC_VTABLE_ENTRY(MACH_SEND_BARRRIER_DRAIN,
+ 		.do_invoke = _dispatch_mach_send_barrier_drain_invoke),
+ 	DC_VTABLE_ENTRY(MACH_SEND_BARRIER,
+@@ -287,7 +287,7 @@ const struct dispatch_continuation_vtable_s _dispatch_continuation_vtables[] = {
+ 	DC_VTABLE_ENTRY(OVERRIDE_OWNING,
+ 		.do_invoke = _dispatch_queue_override_invoke),
+ #endif
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ 	DC_VTABLE_ENTRY(MACH_IPC_HANDOFF,
+ 		.do_invoke = _dispatch_mach_ipc_handoff_invoke),
+ #endif
+@@ -7862,10 +7862,10 @@ DISPATCH_ALWAYS_INLINE
+ static inline bool
+ _dispatch_runloop_handle_is_valid(dispatch_runloop_handle_t handle)
+ {
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !DISPATCH_ANUVAD
+ 	return MACH_PORT_VALID(handle);
+-#elif defined(__linux__)
+-	return handle >= 0;
++#elif defined(__linux__) || DISPATCH_ANUVAD
++	return (int)handle >= 0;
+ #elif defined(_WIN32)
+ 	return handle != NULL;
+ #else
+@@ -7877,9 +7877,9 @@ DISPATCH_ALWAYS_INLINE
+ static inline dispatch_runloop_handle_t
+ _dispatch_runloop_queue_get_handle(dispatch_lane_t dq)
+ {
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !DISPATCH_ANUVAD
+ 	return ((dispatch_runloop_handle_t)(uintptr_t)dq->do_ctxt);
+-#elif defined(__linux__)
++#elif defined(__linux__) || DISPATCH_ANUVAD
+ 	// decode: 0 is a valid fd, so offset by 1 to distinguish from NULL
+ 	return ((dispatch_runloop_handle_t)(uintptr_t)dq->do_ctxt) - 1;
+ #elif defined(_WIN32)
+@@ -7894,9 +7894,9 @@ static inline void
+ _dispatch_runloop_queue_set_handle(dispatch_lane_t dq,
+ 		dispatch_runloop_handle_t handle)
+ {
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !DISPATCH_ANUVAD
+ 	dq->do_ctxt = (void *)(uintptr_t)handle;
+-#elif defined(__linux__)
++#elif defined(__linux__) || DISPATCH_ANUVAD
+ 	// encode: 0 is a valid fd, so offset by 1 to distinguish from NULL
+ 	dq->do_ctxt = (void *)(uintptr_t)(handle + 1);
+ #elif defined(_WIN32)
+@@ -7914,7 +7914,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+ 
+ 	_dispatch_fork_becomes_unsafe();
+ 
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !DISPATCH_ANUVAD
+ 	mach_port_options_t opts = {
+ 		.flags = MPO_CONTEXT_AS_GUARD | MPO_STRICT | MPO_INSERT_SEND_RIGHT,
+ 	};
+@@ -7932,7 +7932,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+ 	(void)dispatch_assume_zero(kr);
+ 
+ 	handle = mp;
+-#elif defined(__linux__)
++#elif defined(__linux__) || DISPATCH_ANUVAD
+ 	int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+ 	if (fd == -1) {
+ 		int err = errno;
+@@ -7979,14 +7979,14 @@ _dispatch_runloop_queue_handle_dispose(dispatch_lane_t dq)
+ 		return;
+ 	}
+ 	dq->do_ctxt = NULL;
+-#if TARGET_OS_MAC
++#if TARGET_OS_MAC && !DISPATCH_ANUVAD
+ 	mach_port_t mp = (mach_port_t)handle;
+ 	mach_port_context_t guard = (uintptr_t)dq;
+ 	kern_return_t kr;
+ 	kr = mach_port_destruct(mach_task_self(), mp, -1, guard);
+ 	DISPATCH_VERIFY_MIG(kr);
+ 	(void)dispatch_assume_zero(kr);
+-#elif defined(__linux__)
++#elif defined(__linux__) || DISPATCH_ANUVAD
+ 	int rc = close(handle);
+ 	(void)dispatch_assume_zero(rc);
+ #elif defined(_WIN32)
+@@ -8007,7 +8007,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
+ 	}
+ 
+ 	_dispatch_trace_runtime_event(worker_request, dq, 1);
+-#if HAVE_MACH
++#if HAVE_MACH && !DISPATCH_ANUVAD
+ 	mach_port_t mp = handle;
+ 	kern_return_t kr = _dispatch_send_wakeup_runloop_thread(mp, 0);
+ 	switch (kr) {
+@@ -8019,7 +8019,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
+ 		(void)dispatch_assume_zero(kr);
+ 		break;
+ 	}
+-#elif defined(__linux__)
++#elif defined(__linux__) || DISPATCH_ANUVAD
+ 	int result;
+ 	do {
+ 		result = eventfd_write(handle, 1);
+@@ -8663,6 +8663,14 @@ _dispatch_root_queues_init_once(void *context DISPATCH_UNUSED)
+ #if DISPATCH_USE_INTERNAL_WORKQUEUE
+ 	size_t i;
+ 	for (i = 0; i < DISPATCH_ROOT_QUEUE_COUNT; i++) {
++#if DISPATCH_ANUVAD
++		// No kernel cooperative pool: Swift's cooperative queues are
++		// concurrent queues on the global ones, as on a Mac without it.
++		if (_dispatch_queue_is_cooperative(&_dispatch_root_queues[i])) {
++			_dispatch_cooperative_root_queue_init_fallback(&_dispatch_root_queues[i]);
++			continue;
++		}
++#endif
+ 		_dispatch_root_queue_init_pthread_pool(&_dispatch_root_queues[i], 0,
+ 				_dispatch_root_queues[i].dq_priority);
+ 	}
+diff --git a/src/shims/lock.h b/src/shims/lock.h
+index a5639ee..9dce189 100644
+--- a/src/shims/lock.h
++++ b/src/shims/lock.h
+@@ -176,7 +176,7 @@ _dispatch_lock_has_failed_trylock(dispatch_lock lock_value)
+ 
+ #if defined(__x86_64__) || defined(__i386__) || defined(__s390x__)
+ #define DISPATCH_ONCE_USE_QUIESCENT_COUNTER 0
+-#elif __APPLE__
++#elif __APPLE__ && !DISPATCH_ANUVAD
+ #define DISPATCH_ONCE_USE_QUIESCENT_COUNTER 1
+ #else
+ #define DISPATCH_ONCE_USE_QUIESCENT_COUNTER 0
+diff --git a/src/trace.h b/src/trace.h
+index e4303df..1808b3c 100644
+--- a/src/trace.h
++++ b/src/trace.h
+@@ -86,7 +86,7 @@ _dispatch_trace_client_callout3_a(void *ctxt, size_t i, size_t w, void (*f)(void
+ #define _dispatch_client_callout3_a		_dispatch_trace_client_callout3_a
+ #endif // DISPATCH_USE_DTRACE_INTROSPECTION || DISPATCH_INTROSPECTION
+ 
+-#ifdef _COMM_PAGE_KDEBUG_ENABLE
++#if defined(_COMM_PAGE_KDEBUG_ENABLE) && !DISPATCH_ANUVAD
+ #define DISPATCH_KTRACE_ENABLED \
+ 		(*(volatile uint32_t *)_COMM_PAGE_KDEBUG_ENABLE != 0)
+ 
+diff --git a/src/voucher.c b/src/voucher.c
+index 20b0c30..c97a905 100644
+--- a/src/voucher.c
++++ b/src/voucher.c
+@@ -2087,6 +2087,16 @@ _voucher_activity_debug_channel_init(void)
+ {
+ }
+ 
++void
++_voucher_atfork_prepare(void)
++{
++}
++
++void
++_voucher_atfork_parent(void)
++{
++}
++
+ void
+ _voucher_atfork_child(void)
+ {

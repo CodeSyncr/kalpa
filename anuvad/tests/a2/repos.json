@@ -1,0 +1,6 @@
+[
+  {"name": "kalpa", "stars": 1200, "tags": ["os", "linux"], "updated": "2026-12-23T10:15:00Z"},
+  {"name": "anuvad", "stars": 3400, "tags": ["macos", "compat", "mach-o"], "updated": "2026-12-22T08:00:00Z"},
+  {"name": "jharokha", "stars": 87, "tags": ["browser"], "updated": "2026-11-30T23:59:59Z"},
+  {"name": "café ☕", "stars": 5, "tags": [], "updated": "2025-01-01T00:00:00Z"}
+]

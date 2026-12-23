@@ -33,6 +33,19 @@ int __anuvad_open_flags(int mac)
 	return l;
 }
 
+int __anuvad_open_flags_from_linux(int l)
+{
+	int mac = l & 3;
+	if (l & 04000) mac |= 0x4;        /* O_NONBLOCK */
+	if (l & 02000) mac |= 0x8;        /* O_APPEND */
+	if (l & 020000) mac |= 0x40;      /* O_ASYNC */
+	if ((l & 04010000) == 04010000) mac |= 0x80; /* O_SYNC */
+	else if (l & 010000) mac |= 0x400000;       /* O_DSYNC */
+	if (l & 0400) mac |= 0x20000;     /* O_NOCTTY */
+	if (l & 02000000) mac |= 0x1000000; /* O_CLOEXEC */
+	return mac;
+}
+
 static long dirfd_of(int fd) { return fd == MAC_AT_FDCWD ? LINUX_AT_FDCWD : fd; }
 
 API int openat(int dirfd, const char *path, int flags, ...)
@@ -156,42 +169,123 @@ API long sysconf(int name)
 	return -1;
 }
 
-/* sysctlbyname: the hardware questions programs ask most; the rest say
- * there's no such name. */
-API int sysctlbyname(const char *name, void *old, size_t *oldlen, void *new, size_t newlen)
+/* sysctl and sysctlbyname: the questions programs ask most, about the
+ * hardware and the system, as a Mac answers them for macOS 13.0 (the
+ * release Anuvad says it is, dyld.c); the rest say there's no such name. */
+enum { INT32, INT64, TEXT };
+static const struct sysctl_name {
+	const char *name;
+	int mib[2];
+	int kind;
+	const char *text; /* TEXT's value */
+} sysctls[] = {
+	{"hw.ncpu", {CTL_HW, HW_NCPU}, INT32, 0},
+	{"hw.activecpu", {CTL_HW, HW_AVAILCPU}, INT32, 0},
+	{"hw.logicalcpu", {0, 0}, INT32, 0},
+	{"hw.logicalcpu_max", {0, 0}, INT32, 0},
+	{"hw.physicalcpu", {0, 0}, INT32, 0},
+	{"hw.physicalcpu_max", {0, 0}, INT32, 0},
+	{"hw.pagesize", {CTL_HW, HW_PAGESIZE}, INT64, 0},
+	{"kern.ostype", {CTL_KERN, KERN_OSTYPE}, TEXT, "Darwin"},
+	{"kern.osrelease", {CTL_KERN, KERN_OSRELEASE}, TEXT, "22.1.0"},
+	{"kern.osversion", {CTL_KERN, KERN_OSVERSION}, TEXT, "22A380"},
+	{"kern.osproductversion", {0, 0}, TEXT, "13.0"},
+};
+
+static int answer(const struct sysctl_name *n, void *old, size_t *oldlen, void *new)
 {
-	int64_t v;
-	if (!strcmp(name, "hw.ncpu") || !strcmp(name, "hw.activecpu") || !strcmp(name, "hw.logicalcpu") ||
-	    !strcmp(name, "hw.physicalcpu") || !strcmp(name, "hw.logicalcpu_max") || !strcmp(name, "hw.physicalcpu_max"))
-		v = ncpu();
-	else if (!strcmp(name, "hw.pagesize"))
-		v = MAC_PAGE;
-	else {
-		errno = ENOENT;
-		return -1;
-	}
 	if (new) {
 		errno = EPERM;
 		return -1;
 	}
+	int32_t i32 = 0;
+	int64_t i64 = 0;
+	const void *v;
+	size_t len;
+	switch (n->kind) {
+	case INT32:
+		i32 = n->mib[1] == HW_PAGESIZE ? MAC_PAGE : ncpu();
+		v = &i32, len = sizeof i32;
+		break;
+	case INT64:
+		i64 = MAC_PAGE;
+		v = &i64, len = sizeof i64;
+		break;
+	default:
+		v = n->text, len = strlen(n->text) + 1;
+	}
 	if (!oldlen)
 		return 0;
 	if (!old) {
-		*oldlen = sizeof(int);
+		*oldlen = len;
 		return 0;
 	}
-	if (*oldlen >= sizeof(int64_t) && !strcmp(name, "hw.pagesize")) {
-		memcpy(old, &v, sizeof v);
-		*oldlen = sizeof v;
-	} else if (*oldlen >= sizeof(int)) {
-		int i = (int)v;
-		memcpy(old, &i, sizeof i);
-		*oldlen = sizeof i;
-	} else {
+	/* hw.pagesize also answers as an int, as a Mac's does, given one. */
+	if (n->kind == INT64 && *oldlen == sizeof(int32_t)) {
+		i32 = (int32_t)i64;
+		v = &i32, len = sizeof i32;
+	}
+	if (*oldlen < len) {
+		if (n->kind != TEXT) {
+			errno = ENOMEM;
+			return -1;
+		}
+		memcpy(old, v, *oldlen);
 		errno = ENOMEM;
 		return -1;
 	}
+	memcpy(old, v, len);
+	*oldlen = len;
 	return 0;
+}
+
+API int sysctlbyname(const char *name, void *old, size_t *oldlen, void *new, size_t newlen)
+{
+	(void)newlen;
+	for (unsigned i = 0; i < sizeof sysctls / sizeof *sysctls; i++)
+		if (!strcmp(name, sysctls[i].name))
+			return answer(&sysctls[i], old, oldlen, new);
+	errno = ENOENT;
+	return -1;
+}
+
+API int sysctl(int *mib, u_int n, void *old, size_t *oldlen, void *new, size_t newlen)
+{
+	(void)newlen;
+	if (n == 2)
+		for (unsigned i = 0; i < sizeof sysctls / sizeof *sysctls; i++)
+			if (sysctls[i].mib[0] && sysctls[i].mib[0] == mib[0] && sysctls[i].mib[1] == mib[1])
+				return answer(&sysctls[i], old, oldlen, new);
+	errno = ENOENT;
+	return -1;
+}
+
+/* rand, as a Mac's libc has it (FreeBSD's): Park and Miller's minimal
+ * standard generator, so a seeded program draws the same numbers. */
+static int park_miller(unsigned long *ctx)
+{
+	long hi, lo, x;
+	if (*ctx == 0)
+		*ctx = 123459876;
+	hi = (long)(*ctx / 127773);
+	lo = (long)(*ctx % 127773);
+	x = 16807 * lo - 2836 * hi;
+	if (x < 0)
+		x += 0x7fffffff;
+	return (int)((*ctx = (unsigned long)x) % ((unsigned long)RAND_MAX + 1));
+}
+
+static unsigned long rand_next = 1;
+
+API int rand(void) { return park_miller(&rand_next); }
+API void srand(unsigned seed) { rand_next = seed; }
+
+API int rand_r(unsigned *ctx)
+{
+	unsigned long v = *ctx;
+	int r = park_miller(&v);
+	*ctx = (unsigned)v;
+	return r;
 }
 
 /* ---- Memory mappings ---- */

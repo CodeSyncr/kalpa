@@ -40,6 +40,10 @@ enum {
 	SYS_getuid = 174, SYS_geteuid = 175, SYS_getgid = 176, SYS_getegid = 177, SYS_gettid = 178,
 	SYS_sched_getaffinity = 123, SYS_prctl = 167, SYS_clone = 220, SYS_munmap = 215, SYS_mmap = 222, SYS_mprotect = 226, SYS_madvise = 233, SYS_getrandom = 278,
 	SYS_membarrier = 283,
+	SYS_eventfd2 = 19, SYS_epoll_create1 = 20, SYS_epoll_ctl = 21, SYS_epoll_pwait = 22,
+	SYS_signalfd4 = 74, SYS_timerfd_create = 85, SYS_timerfd_settime = 86,
+	SYS_sigaltstack = 132, SYS_rt_sigsuspend = 133, SYS_rt_sigpending = 136,
+	SYS_rt_sigtimedwait = 137, SYS_setsockopt = 208, SYS_getsockopt = 209, SYS_fsync = 82, SYS_fdatasync = 83,
 };
 #elif defined(__x86_64__)
 enum {
@@ -54,6 +58,10 @@ enum {
 	SYS_mkdirat = 258, SYS_newfstatat = 262, SYS_unlinkat = 263, SYS_readlinkat = 267,
 	SYS_getrandom = 318, SYS_exit = 60, SYS_sched_getaffinity = 204, SYS_clone = 56, SYS_prctl = 157,
 	SYS_membarrier = 324,
+	SYS_eventfd2 = 290, SYS_epoll_create1 = 291, SYS_epoll_ctl = 233, SYS_epoll_pwait = 281,
+	SYS_signalfd4 = 289, SYS_timerfd_create = 283, SYS_timerfd_settime = 286,
+	SYS_sigaltstack = 131, SYS_rt_sigsuspend = 130, SYS_rt_sigpending = 127,
+	SYS_rt_sigtimedwait = 128, SYS_setsockopt = 54, SYS_getsockopt = 55, SYS_fsync = 74, SYS_fdatasync = 75,
 };
 #else
 #error "Anuvad's libSystem is for arm64 and x86_64"
@@ -150,6 +158,12 @@ static inline struct anuvad_thread *__anuvad_self(void)
 #define ANUVAD_UC_FP (40 + 80)
 #endif
 
+/* A thread's Mach port name, as mach_thread_self() gives it: its Linux
+ * thread id, with the low two bits set as a Mac's port names have them
+ * (libdispatch's locks keep those bits for flags). */
+static inline uint32_t __anuvad_thread_port(int tid) { return ((uint32_t)tid << 2) | 3; }
+static inline int __anuvad_port_thread(uint32_t port) { return (int)(port >> 2); }
+
 /* Threads running now, the main one included. */
 int __anuvad_live_threads(void);
 
@@ -169,6 +183,21 @@ void __anuvad_tlv_init(void);
 
 /* Reports a crash on stderr before the program dies of it (crash.c). */
 void __anuvad_crash_init(void);
+/* Puts the crash report back on a Linux signal, for sigaction's SIG_DFL;
+ * 0 if the signal isn't one it reports. */
+int __anuvad_crash_restore(int linux_sig);
+
+/* ---- Signals (signal.c) ---- */
+
+/* A Mac signal number as Linux numbers it, and back; 0 for none. */
+int __anuvad_sig_to_linux(int mac_sig);
+int __anuvad_sig_from_linux(int linux_sig);
+/* A Mac signal set (sigset_t, bit n-1 for signal n) as a Linux one, and back. */
+uint64_t __anuvad_sigset_to_linux(uint32_t mac_set);
+uint32_t __anuvad_sigset_from_linux(uint64_t linux_set);
+/* open's and fcntl's file status flags, Mac to Linux and back (posix.c). */
+int __anuvad_open_flags(int mac_flags);
+int __anuvad_open_flags_from_linux(int linux_flags);
 void __anuvad_tlv_thread_exit(void);
 
 /* ---- Inside the library ---- */

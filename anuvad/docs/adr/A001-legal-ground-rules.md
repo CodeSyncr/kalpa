@@ -14,7 +14,10 @@
   `libplatform`, `libmalloc` and `libclosure` (APSL 2.0), and LLVM's libc++, libc++abi, libunwind
   and compiler-rt (Apache-2.0 with the LLVM exception). ADR-A006 adds LLVM's libc (Apache-2.0
   with the LLVM exception) and, for Intel's 80-bit math functions only, musl's math code
-  (`src/math`, MIT, with the permissive notices its files carry).
+  (`src/math`, MIT, with the permissive notices its files carry). ADR-A007 adds `swift-foundation`,
+  `swift-foundation-icu` (Apache-2.0; ICU's Unicode licence) and `swift-collections`
+  (Apache-2.0), and curl (curl licence) as a Kalpa package. The macOS SDK's symbol lists may be read
+  on the build Mac to check Anuvad's exports; nothing from the SDK is copied or shipped.
 - GNUstep (LGPL) and Darling (GPLv3) may be reused only by a further ADR. That ADR must record the
   licence impact on Kalpa first.
 - Users are told, in the first-run sheet, that Apple's Xcode and macOS SDK licence agreement limits

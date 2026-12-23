@@ -213,7 +213,7 @@ void __anuvad_threads_init(void)
 	set_thread_pointer(t);
 	t->tid = (int)__sys0(SYS_gettid);
 	t->state = DETACHED;
-	t->tsd[3] = (void *)(uintptr_t)t->tid; /* __TSD_MACH_THREAD_SELF */
+	t->tsd[3] = (void *)(uintptr_t)__anuvad_thread_port(t->tid); /* __TSD_MACH_THREAD_SELF */
 	/* The main thread's stack: its top is above the arguments; macOS's is 8 MiB. */
 	t->stack_top = (char *)(((uintptr_t)__anuvad->argv + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
 	t->stack_size = 8 << 20;
@@ -253,7 +253,7 @@ static void thread_start(void *p)
 #if defined(__x86_64__)
 	set_thread_pointer(t);
 #endif
-	t->tsd[3] = (void *)(uintptr_t)t->tid;
+	t->tsd[3] = (void *)(uintptr_t)__anuvad_thread_port(t->tid);
 	set_sigmask(2 /* SIG_SETMASK */, &t->sigmask, 0);
 	pthread_exit(t->start(t->arg));
 }
@@ -412,7 +412,7 @@ API int pthread_main_np(void) { return __anuvad_self() == &main_thread; }
 API int sched_yield(void) { return (int)__anuvad_ret(__sys0(SYS_sched_yield)); }
 API void pthread_yield_np(void) { __sys0(SYS_sched_yield); }
 
-API mach_port_t pthread_mach_thread_np(pthread_t th) { return (mach_port_t)((struct anuvad_thread *)th)->tid; }
+API mach_port_t pthread_mach_thread_np(pthread_t th) { return __anuvad_thread_port(((struct anuvad_thread *)th)->tid); }
 
 API int pthread_threadid_np(pthread_t th, uint64_t *id)
 {
@@ -1144,29 +1144,39 @@ API int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value)
 	return r > 0 ? 0 : ulock_result(op, ENOENT);
 }
 
-/* ---- os_unfair_lock: holds the owner's thread id; the top bit says others wait ---- */
+/* ---- os_unfair_lock, encoded as a Mac's libplatform encodes it: the word
+ * holds the owner's Mach thread port (what mach_thread_self() and the
+ * thread's TSD slot give), and bit 0 is cleared while others wait. Apple's
+ * inline lock code (os/lock_private.h, which objc4 uses) takes and drops an
+ * uncontended lock itself, writing the port, and calls these functions
+ * only when it finds the lock contended; both sides must agree. ---- */
 
-#define UNFAIR_WAITERS 0x80000000u
+#define UNFAIR_NOWAITERS 1u
+
+static uint32_t unfair_self(void) { return __anuvad_thread_port(__anuvad_self()->tid); }
+
+/* The owner's port, whether or not others wait; 0 if unlocked. */
+static uint32_t unfair_owner_of(uint32_t v) { return v ? v | UNFAIR_NOWAITERS : 0; }
 
 API void os_unfair_lock_lock(os_unfair_lock_t l)
 {
 	uint32_t *w = &l->_os_unfair_lock_opaque;
-	uint32_t me = (uint32_t)__anuvad_self()->tid, c = 0;
+	uint32_t me = unfair_self(), c = 0;
 	if (__atomic_compare_exchange_n(w, &c, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 		return;
 	for (;;) {
 		if (c == 0) {
-			/* Others may still be waiting: keep the bit so the unlock wakes one. */
-			if (__atomic_compare_exchange_n(w, &c, me | UNFAIR_WAITERS, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+			/* Others may still be waiting: mark it so the unlock wakes one. */
+			if (__atomic_compare_exchange_n(w, &c, me & ~UNFAIR_NOWAITERS, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 				return;
 			continue;
 		}
-		if ((c & ~UNFAIR_WAITERS) == me)
+		if (unfair_owner_of(c) == me)
 			crash("BUG IN CLIENT OF LIBPLATFORM: Trying to recursively lock an os_unfair_lock");
-		if (!(c & UNFAIR_WAITERS)) {
-			if (!__atomic_compare_exchange_n(w, &c, c | UNFAIR_WAITERS, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		if (c & UNFAIR_NOWAITERS) {
+			if (!__atomic_compare_exchange_n(w, &c, c & ~UNFAIR_NOWAITERS, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
 				continue;
-			c |= UNFAIR_WAITERS;
+			c &= ~UNFAIR_NOWAITERS;
 		}
 		__anuvad_futex_wait((int *)w, (int)c, 0, 0);
 		c = __atomic_load_n(w, __ATOMIC_RELAXED);
@@ -1178,44 +1188,37 @@ API void os_unfair_lock_lock_with_options(os_unfair_lock_t l, os_unfair_lock_opt
 API bool os_unfair_lock_trylock(os_unfair_lock_t l)
 {
 	uint32_t c = 0;
-	return __atomic_compare_exchange_n(&l->_os_unfair_lock_opaque, &c, (uint32_t)__anuvad_self()->tid, 0,
+	return __atomic_compare_exchange_n(&l->_os_unfair_lock_opaque, &c, unfair_self(), 0,
 					   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
 API void os_unfair_lock_unlock(os_unfair_lock_t l)
 {
 	uint32_t c = __atomic_exchange_n(&l->_os_unfair_lock_opaque, 0, __ATOMIC_RELEASE);
-	if ((c & ~UNFAIR_WAITERS) != (uint32_t)__anuvad_self()->tid)
+	if (unfair_owner_of(c) != unfair_self())
 		crash("BUG IN CLIENT OF LIBPLATFORM: Unlock of an os_unfair_lock not owned by current thread");
-	if (c & UNFAIR_WAITERS)
+	if (!(c & UNFAIR_NOWAITERS))
 		__anuvad_futex_wake((int *)&l->_os_unfair_lock_opaque, 1, 0);
 }
 
 API void os_unfair_lock_assert_owner(const os_unfair_lock *l)
 {
-	if ((__atomic_load_n(&l->_os_unfair_lock_opaque, __ATOMIC_RELAXED) & ~UNFAIR_WAITERS) !=
-	    (uint32_t)__anuvad_self()->tid)
+	if (unfair_owner_of(__atomic_load_n(&l->_os_unfair_lock_opaque, __ATOMIC_RELAXED)) != unfair_self())
 		crash("BUG IN CLIENT OF LIBPLATFORM: os_unfair_lock is not owned by current thread");
 }
 
 API void os_unfair_lock_assert_not_owner(const os_unfair_lock *l)
 {
-	if ((__atomic_load_n(&l->_os_unfair_lock_opaque, __ATOMIC_RELAXED) & ~UNFAIR_WAITERS) ==
-	    (uint32_t)__anuvad_self()->tid)
+	if (unfair_owner_of(__atomic_load_n(&l->_os_unfair_lock_opaque, __ATOMIC_RELAXED)) == unfair_self())
 		crash("BUG IN CLIENT OF LIBPLATFORM: os_unfair_lock is owned by current thread");
 }
 
 /* ---- os_unfair_recursive_lock, as libplatform's (os/lock.c): the lock,
  * and how many more times its owner holds it ---- */
 
-static uint32_t unfair_owner(const os_unfair_lock *l)
-{
-	return __atomic_load_n(&l->_os_unfair_lock_opaque, __ATOMIC_RELAXED) & ~UNFAIR_WAITERS;
-}
-
 API bool os_unfair_recursive_lock_owned(os_unfair_recursive_lock_t l)
 {
-	return unfair_owner(&l->ourl_lock) == (uint32_t)__anuvad_self()->tid;
+	return unfair_owner_of(__atomic_load_n(&l->ourl_lock._os_unfair_lock_opaque, __ATOMIC_RELAXED)) == unfair_self();
 }
 
 API void os_unfair_recursive_lock_lock_with_options(os_unfair_recursive_lock_t l, os_unfair_lock_options_t o)
@@ -1266,7 +1269,7 @@ API void os_unfair_recursive_lock_unlock_forked_child(os_unfair_recursive_lock_t
 		crash("BUG IN CLIENT OF LIBPLATFORM: Lock was not held");
 	if (l->ourl_count) {
 		l->ourl_count--;
-		__atomic_store_n(w, (uint32_t)__anuvad_self()->tid, __ATOMIC_RELAXED);
+		__atomic_store_n(w, unfair_self(), __ATOMIC_RELAXED);
 	} else {
 		__atomic_store_n(w, 0, __ATOMIC_RELAXED);
 	}

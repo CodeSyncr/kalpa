@@ -1,6 +1,5 @@
-/* The parts of libdispatch libobjc and the Swift runtime need before
- * libdispatch is here. On a Mac, libSystem re-exports libdispatch, so a
- * program finds these through libSystem either way. */
+/* dispatch_once, in place of libdispatch's once.c (build.sh), which keeps
+ * a Mac's commpage counter to publish the predicate on arm64. */
 #include "internal.h"
 #include <dispatch/dispatch.h>
 #include <limits.h>
@@ -86,13 +85,3 @@ API void dispatch_once_f(dispatch_once_t *pred, void *ctx, dispatch_function_t f
 static void call_block(void *block) { ((dispatch_block_t)block)(); }
 
 API void dispatch_once(dispatch_once_t *pred, dispatch_block_t block) { dispatch_once_f(pred, (void *)block, call_block); }
-
-/* There are no queues yet, so the current one is what libdispatch makes
- * current for a thread outside any queue: the main queue on the main
- * thread, the default global queue elsewhere. */
-API const char *dispatch_queue_get_label(dispatch_queue_t dq)
-{
-	if (dq == DISPATCH_CURRENT_QUEUE_LABEL)
-		return pthread_main_np() ? "com.apple.main-thread" : "com.apple.root.default-qos";
-	return "";
-}

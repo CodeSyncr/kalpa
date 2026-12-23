@@ -57,19 +57,29 @@ gate: `docs/gates/anuvad-a1.md` at the repository root).
   errno (macOS's numbers), `malloc`, strings, stdio with macOS's own `FILE` layout, a `printf`
   family that matches macOS's output byte for byte, files, time, threads, locales, Mach error
   messages, Blocks, and math from LLVM's libc plus musl's Intel 80-bit functions (ADR-A006).
+  Apple's libdispatch is built in, as on a Mac (ADR-A007; `libsystem/dispatch/`).
 - **`cxx/`** builds LLVM's libc++, libc++abi and libunwind as Mac libraries.
 - **`objc/`** builds Apple's Objective-C runtime (objc4) for Anuvad.
 - **`swift/`** builds the Swift runtime (`libswiftCore`) as a Mac library, with Kalpa's own Swift
   compiler (ADR-A005).
 
-What runs today: Mac programs that use only libSystem, libc++, the Objective-C runtime and the
-Swift standard library. Mac apps also need Apple's frameworks (Foundation, AppKit and the rest),
-which start in A2.
+What runs today: Mac programs that use only libSystem (with Grand Central Dispatch), libc++, the
+Objective-C runtime and the Swift standard library. Mac apps also need Apple's frameworks
+(Foundation, AppKit and the rest).
+
+## Foundation and friends (phase A2, in progress)
+
+ADR-A007 decides how: Objective-C classes on CoreFoundation, as Apple's are, with Apple's
+swift-foundation as the Swift half, and `NSURLSession` on curl. Progress and evidence:
+`docs/gates/anuvad-a2.md` at the repository root. The test programs are in `tests/a2/`, built on a
+Mac by `tests/a2/build-on-mac.sh`.
+
+## Building
 
 Build `dyld` with `cargo build --release --target aarch64-unknown-linux-gnu` (or x86_64). Build
-`libsystem` with `libsystem/build.sh arm64|x86_64 OUTDIR`; it needs clang, with `ld64.lld` on
-PATH. Kalpa builds the packages `anuvad-dyld`, `anuvad-sdk`, `anuvad-libsystem`, `anuvad-cxx`,
-`anuvad-libobjc`, `anuvad-swift`, `swift` and `lld`. `kalpa anuvadrun` runs Mac programs on Kalpa
-in QEMU and compares their output with the Mac's.
+`libsystem` with `libsystem/build.sh arm64|x86_64 OUTDIR`; it needs clang, with `ld64.lld` and
+`llvm-nm` on PATH. Kalpa builds the packages `anuvad-dyld`, `anuvad-sdk`, `anuvad-libsystem`,
+`anuvad-cxx`, `anuvad-libobjc`, `anuvad-swift`, `swift` and `lld`. `kalpa anuvadrun` runs Mac
+programs on Kalpa in QEMU and compares their output with the Mac's.
 
 Tested apps and what each still needs: `docs/compat.md`.

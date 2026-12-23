@@ -5,6 +5,7 @@
 #include "internal.h"
 #include <kern/restartable.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mach/vm_statistics.h>
 
 /* The task's port name, as a Mac's bootstrap gives it. Anuvad's Mach calls
@@ -43,8 +44,9 @@ static long l_mmap(uintptr_t at, size_t len, int prot, int flags)
 static int failed(long r) { return r < 0 && r > -4096; }
 
 /* Zero-filled read-write pages, at *addr (VM_FLAGS_FIXED, replacing what's
- * there with VM_FLAGS_OVERWRITE) or wherever there's room (VM_FLAGS_ANYWHERE). */
-static kern_return_t allocate(uintptr_t *addr, size_t size, int flags)
+ * there with VM_FLAGS_OVERWRITE) or wherever there's room (VM_FLAGS_ANYWHERE),
+ * there at a multiple of align: a Mac page or more, a power of two. */
+static kern_return_t allocate_aligned(uintptr_t *addr, size_t size, size_t align, int flags)
 {
 	if (size == 0) {
 		if (flags & VM_FLAGS_ANYWHERE)
@@ -56,19 +58,21 @@ static kern_return_t allocate(uintptr_t *addr, size_t size, int flags)
 		return KERN_INVALID_ARGUMENT;
 	long r;
 	if (flags & VM_FLAGS_ANYWHERE) {
-		/* A Mac page's alignment: map a page more and trim. */
-		r = l_mmap(0, len + vm_page_size, L_PROT_READ | L_PROT_WRITE, L_MAP_PRIVATE | L_MAP_ANONYMOUS);
+		/* Linux's pages are 4 KiB: map align more and trim. */
+		if (len + align < len)
+			return KERN_NO_SPACE;
+		r = l_mmap(0, len + align, L_PROT_READ | L_PROT_WRITE, L_MAP_PRIVATE | L_MAP_ANONYMOUS);
 		if (failed(r))
 			return KERN_NO_SPACE;
-		uintptr_t a = (uintptr_t)r, at = (a + vm_page_mask) & ~vm_page_mask;
+		uintptr_t a = (uintptr_t)r, at = (a + align - 1) & ~(uintptr_t)(align - 1);
 		if (at > a)
 			__sys2(SYS_munmap, a, at - a);
-		if (a + vm_page_size > at)
-			__sys2(SYS_munmap, at + len, a + vm_page_size - at);
+		if (a + align > at)
+			__sys2(SYS_munmap, at + len, a + align - at);
 		*addr = at;
 		return KERN_SUCCESS;
 	}
-	if (*addr & vm_page_mask)
+	if (*addr & (align - 1))
 		return KERN_INVALID_ADDRESS;
 	int f = L_MAP_PRIVATE | L_MAP_ANONYMOUS | ((flags & VM_FLAGS_OVERWRITE) ? L_MAP_FIXED : L_MAP_FIXED_NOREPLACE);
 	r = l_mmap(*addr, len, L_PROT_READ | L_PROT_WRITE, f);
@@ -77,6 +81,11 @@ static kern_return_t allocate(uintptr_t *addr, size_t size, int flags)
 	if (failed(r))
 		return r == -L_ENOMEM ? KERN_RESOURCE_SHORTAGE : KERN_INVALID_ADDRESS;
 	return KERN_SUCCESS;
+}
+
+static kern_return_t allocate(uintptr_t *addr, size_t size, int flags)
+{
+	return allocate_aligned(addr, size, vm_page_size, flags);
 }
 
 API kern_return_t vm_allocate(vm_map_t task, vm_address_t *addr, vm_size_t size, int flags)
@@ -99,6 +108,44 @@ API kern_return_t mach_vm_allocate(vm_map_t task, mach_vm_address_t *addr, mach_
 	if (kr == KERN_SUCCESS)
 		*addr = a;
 	return kr;
+}
+
+static int l_prot(vm_prot_t p);
+
+/* mach_vm_map for fresh zero-filled memory, with no memory object, as
+ * libdispatch's allocator asks for it: the address has mask's bits clear. */
+API kern_return_t mach_vm_map(vm_map_t task, mach_vm_address_t *addr, mach_vm_size_t size, mach_vm_offset_t mask,
+			      int flags, mem_entry_name_port_t object, memory_object_offset_t offset, boolean_t copy,
+			      vm_prot_t cur, vm_prot_t max, vm_inherit_t inherit)
+{
+	(void)offset, (void)copy, (void)max, (void)inherit;
+	if (!own(task))
+		return KERN_INVALID_ARGUMENT;
+	if (object != MACH_PORT_NULL)
+		return KERN_NOT_SUPPORTED;
+	size_t align = vm_page_size;
+	while (align - 1 < (size_t)mask && align)
+		align <<= 1;
+	if (!align)
+		return KERN_INVALID_ARGUMENT;
+	uintptr_t a = (uintptr_t)*addr;
+	kern_return_t kr = allocate_aligned(&a, (size_t)size, align, flags);
+	if (kr != KERN_SUCCESS)
+		return kr;
+	if ((cur & VM_PROT_ALL) != (VM_PROT_READ | VM_PROT_WRITE) && size)
+		__sys3(SYS_mprotect, a, ((size_t)size + vm_page_mask) & ~vm_page_mask, l_prot(cur));
+	*addr = a;
+	return KERN_SUCCESS;
+}
+
+/* Memory entries are Mach ports a task hands others to share memory with
+ * them: none yet. */
+API kern_return_t mach_make_memory_entry_64(vm_map_t task, memory_object_size_t *size, memory_object_offset_t offset,
+					    vm_prot_t permission, mach_port_t *object_handle, mem_entry_name_port_t parent)
+{
+	(void)task, (void)size, (void)offset, (void)permission, (void)parent;
+	*object_handle = MACH_PORT_NULL;
+	return KERN_NOT_SUPPORTED;
 }
 
 static kern_return_t deallocate(uintptr_t addr, size_t size)

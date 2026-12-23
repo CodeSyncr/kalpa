@@ -72,6 +72,11 @@ for d in sys machine arm i386 uuid bsm net netinet netinet6 miscfs/devfs miscfs/
 done
 tree "$src/xnu/osfmk/mach" mach
 tree "$src/xnu/osfmk/mach_debug" mach_debug
+# The pthread-priority voucher types, which libdispatch's vouchers use.
+some xnu/osfmk/voucher voucher ipc_pthread_priority_types.h
+# xnu's private pthread headers (bsd/pthread, PRIVATE_DATAFILES), which
+# libpthread and libdispatch include: QoS encoding, thread and workqueue calls.
+some xnu/bsd/pthread pthread bsdthread_private.h priority_private.h workqueue_syscalls.h
 some xnu/osfmk/kern kern restartable.h
 # The machine headers osfmk's Makefiles install (INSTALL_MD_LIST, and the
 # private INSTALL_MD_LCL_LIST).
@@ -85,6 +90,8 @@ some xnu/osfmk/machine machine cpu_capabilities.h
 some xnu/iokit/IOKit IOKit IOReturn.h
 tree "$src/xnu/libkern/libkern" libkern
 tree "$src/xnu/libkern/os" os
+# The firehose (os_log) buffer types, which libdispatch's voucher headers use.
+tree "$src/xnu/libkern/firehose" firehose
 tree "$src/xnu/libsyscall/mach/mach" mach
 # The MIG headers: the calls of xnu's Mach interfaces, which Apple's MIG
 # writes from xnu's .defs files (libsyscall/xcodescripts/
