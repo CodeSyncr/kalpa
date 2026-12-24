@@ -37,3 +37,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0030](0030-games.md) | Games, a library of installed games and Kalpa's own Chess | Accepted |
 | [0031](0031-anuvad-disk-images.md) | Mac disk images open in Files, through Anuvad and FUSE | Accepted |
 | [0032](0032-go-toolchain.md) | Go as a Kalpa package | Accepted |
+| [0034](0034-kalpa-glass-and-app-icons.md) | Kalpa Glass, and an icon drawn for each of Kalpa's apps | Accepted |

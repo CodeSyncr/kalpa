@@ -337,16 +337,23 @@ pub(crate) fn window_elements(
             Uniform::new("scale", s),
             Uniform::new("fade", alpha),
         ];
+        // Updating the uniforms marks the whole shadow damaged, window and
+        // all, so only do it when they change: on every frame it had each
+        // window redrawn whole whenever anything moved, even the dock.
+        let key = vec![frame.size.w as f32, frame.size.h as f32, focused as u8 as f32, alpha, s];
         let el = win_data(w, |d| {
             match d.shadow.as_mut() {
                 Some(e) => {
                     e.resize(area, None);
-                    e.update_uniforms(uniforms);
+                    if d.shadow_key != key {
+                        e.update_uniforms(uniforms);
+                    }
                 }
                 None => {
                     d.shadow = Some(PixelShaderElement::new(shaders.shadow.clone(), area, None, 1.0, uniforms, Kind::Unspecified));
                 }
             }
+            d.shadow_key = key.clone();
             d.shadow.clone()
         });
         if let Some(el) = el {

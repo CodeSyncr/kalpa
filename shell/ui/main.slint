@@ -2,13 +2,15 @@
 // Each shell component is one wlr-layer-shell surface (see src/platform.rs);
 // the apps' windows, re-exported below, are ordinary ones (Slint's winit
 // backend).
-// Colours, radii and type sizes come from design-system/tokens.json.
+// Colours, radii and type sizes come from design-system/tokens.json; the
+// glass and the app icons are ADR-0034.
 
 import { Tokens } from "tokens.slint";
 import { Icons } from "icons.slint";
-import { Glyph } from "common.slint";
+import { Glyph, GlassPanel, GlassChip, Keycap, Rim } from "common.slint";
+import { AppIcon, IconTime, IconPaths } from "appicons.slint";
 
-export { Icons }
+export { Icons, IconTime }
 
 // The control centre popup and Kalpa's own apps (ordinary windows).
 export { ControlCentre, ControlMetrics } from "control.slint";
@@ -27,6 +29,9 @@ export { SettingsWindow, SettingRow, SettingAction, SettingGroup, Section } from
 export struct DockItem {
     name: string,
     hint: string,
+    // Kalpa's own drawing (appicons.slint), or "" for a tile in `tile`
+    // with `icon` or `letter`.
+    kind: string,
     tile: color,
     glyph: color,
     icon: string,
@@ -34,29 +39,33 @@ export struct DockItem {
     letter: string,
     running: bool,
     installed: bool,
+    // Always in the dock; the others are open windows of other apps.
+    pinned: bool,
 }
 
 export struct LaunchResult {
     title: string,
     subtitle: string,
+    kind: string,
     tile: color,
     glyph: color,
     icon: string,
     letter: string,
 }
 
-
-
 // ------------------------------------------------------------------ menu bar
 
+// A status item that can be clicked: a pill of light under the pointer.
 component BarButton inherits Rectangle {
     in property <string> icon;
     callback clicked();
-    width: 28px;
+    width: 30px;
     height: 24px;
-    border-radius: 6px;
-    background: ta.pressed ? Tokens.control-hover : ta.has-hover ? Tokens.selection : transparent;
-    Glyph {
+    border-radius: 7px;
+    background: ta.pressed ? #1C1B191F : ta.has-hover ? #FFFFFF99 : #FFFFFF00;
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    @children
+    if root.icon != "": Glyph {
         width: 16px;
         height: 16px;
         icon: root.icon;
@@ -67,29 +76,108 @@ component BarButton inherits Rectangle {
     }
 }
 
+// The control centre's button: two switches, one on and one off.
+component ControlsGlyph inherits Rectangle {
+    width: 16px;
+    height: 16px;
+    for s[i] in [{ y: 2px, on: true }, { y: 9px, on: false }]: Rectangle {
+        x: 0;
+        y: s.y;
+        width: 16px;
+        height: 6px;
+        border-radius: 3px;
+        border-width: 1.2px;
+        border-color: Tokens.text;
+        background: s.on ? Tokens.text : transparent;
+        Rectangle {
+            x: s.on ? parent.width - 5px : 1px;
+            y: 1px;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: s.on ? #FBF9F4 : Tokens.text;
+        }
+    }
+}
+
+// The battery: its outline, filled to its level; clay when low, green
+// while charging.
+component BatteryGlyph inherits Rectangle {
+    in property <int> level;
+    in property <bool> charging;
+    width: 25px;
+    height: 12px;
+    Rectangle {
+        x: 0;
+        width: 22px;
+        height: 12px;
+        border-radius: 3.5px;
+        border-width: 1px;
+        border-color: #1C1B1999;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: Math.max(2px, (parent.width - 4px) * Math.max(0, Math.min(100, root.level)) / 100);
+            height: parent.height - 4px;
+            border-radius: 1.8px;
+            background: root.charging ? Tokens.success : root.level <= 20 ? Tokens.warning : Tokens.text;
+        }
+        if root.charging: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 22;
+            viewbox-height: 12;
+            commands: "M 12 1.5 L 8 6.6 L 10.8 6.6 L 9.8 10.5 L 14 5.2 L 11.2 5.2 Z";
+            fill: #FFFFFF;
+            stroke: #1C1B1966;
+            stroke-width: 0.6px;
+        }
+    }
+    Rectangle {
+        x: 23px;
+        y: 4px;
+        width: 1.6px;
+        height: 4px;
+        border-radius: 0.8px;
+        background: #1C1B1980;
+    }
+}
+
 export component MenuBar inherits Window {
     in property <string> app-name: "Desktop";
     in property <string> clock;
     in property <string> battery;
+    in property <int> battery-level: 100;
+    in property <bool> charging;
     in property <string> network: "wired";
     callback search();
     callback control();
     background: transparent;
     default-font-family: Tokens.font-ui;
 
+    // Thin glass: the compositor blurs what is behind (ext-background-effect).
+    GlassPanel {
+        radius: 0;
+        material: 0;
+        elevation: 0;
+        edge: false;
+    }
+    // An engraved line along the bottom: shade, with light above it.
     Rectangle {
-        background: Tokens.menubar;
+        y: parent.height - 2px;
+        height: 1px;
+        background: #FFFFFF59;
     }
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
-        background: Tokens.hairline;
+        background: Tokens.glass-edge;
     }
 
     HorizontalLayout {
         padding-left: 18px;
-        padding-right: 14px;
-        spacing: 22px;
+        padding-right: 12px;
+        spacing: 20px;
         Text {
             text: "कल्प";
             font-family: Tokens.font-devanagari;
@@ -110,7 +198,7 @@ export component MenuBar inherits Window {
             horizontal-stretch: 1;
         }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 4px;
             alignment: end;
             Glyph {
                 y: (parent.height - self.height) / 2;
@@ -119,7 +207,7 @@ export component MenuBar inherits Window {
                 icon: Icons.bridge;
                 tint: Tokens.text;
             }
-            Rectangle { width: 4px; }
+            Rectangle { width: 8px; }
             if root.network != "": Glyph {
                 y: (parent.height - self.height) / 2;
                 width: 16px;
@@ -127,24 +215,23 @@ export component MenuBar inherits Window {
                 icon: root.network == "wifi" ? Icons.wifi : Icons.wired;
                 tint: Tokens.text;
             }
-            Rectangle { width: 4px; }
+            Rectangle { width: 8px; }
             if root.battery != "": HorizontalLayout {
                 spacing: 6px;
                 Text {
                     text: root.battery;
-                    font-size: 13px;
+                    font-size: 12.5px;
+                    font-weight: 500;
                     color: Tokens.text;
                     vertical-alignment: center;
                 }
-                Rectangle {
-                    y: (parent.height - 11px) / 2;
-                    width: 22px;
-                    height: 11px;
-                    border-radius: 3px;
-                    border-width: 1.2px;
-                    border-color: Tokens.text;
+                BatteryGlyph {
+                    y: (parent.height - self.height) / 2;
+                    level: root.battery-level;
+                    charging: root.charging;
                 }
             }
+            Rectangle { width: 4px; }
             BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.search;
@@ -152,9 +239,10 @@ export component MenuBar inherits Window {
             }
             BarButton {
                 y: (parent.height - self.height) / 2;
-                icon: Icons.toggles;
                 clicked => { root.control(); }
+                ControlsGlyph { }
             }
+            Rectangle { width: 6px; }
             Text {
                 text: root.clock;
                 font-size: 13.5px;
@@ -170,83 +258,126 @@ export component MenuBar inherits Window {
 
 export global DockMetrics {
     out property <length> tile: 56px;
-    out property <length> gap: 9px;
-    out property <length> pad: 9px;
-    // Room above the pill for the name tooltip, and around it for the shadow.
-    out property <length> above: 44px;
+    out property <length> gap: 8px;
+    out property <length> pad: 7px;
+    // How much the tile under the pointer grows. Its neighbours grow less,
+    // and no two tiles ever touch: at most 7.5 px of a gap of 8 is taken.
+    out property <length> swell: 10px;
+    // Room above the pill for the name tag, a swollen tile and a launch hop.
+    out property <length> above: 50px;
     out property <length> margin: 16px;
 }
 
+// The name of the tile under the pointer, on a small tag of frosted glass.
+// The dock has one: it fades in when the pointer comes onto the dock, then
+// jumps from tile to tile as the pointer moves along, the way the Mac's does.
+component NameTag inherits Rectangle {
+    in property <string> text;
+    in property <bool> shown;
+    width: label.preferred-width + 20px;
+    height: 26px;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: root.shown ? 90ms : Tokens.quick; easing: ease-out; }
+    border-radius: 7px;
+    background: Tokens.glass-strong;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Tokens.shadow-ambient;
+    Rectangle {
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Tokens.glass-edge;
+    }
+    label := Text {
+        text: root.text;
+        font-size: 12.5px;
+        font-weight: 500;
+        letter-spacing: 0.1px;
+        color: Tokens.text;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+// One tile of the dock. Its cell takes in half the gap on each side and the
+// pill's padding, so the pointer is always over some tile while it is on the
+// dock.
 component DockTile {
     in property <DockItem> item;
+    // A divider to the left: the first of the windows that are not pinned.
+    in property <bool> divider;
+    in property <bool> hover;
+    // How much the tile swells, 0 to 1: the dock works it out from where the
+    // pointer is.
+    in property <float> swell;
     callback clicked();
-    width: DockMetrics.tile;
-    height: DockMetrics.tile;
+    callback launched();
+    width: DockMetrics.tile + DockMetrics.gap;
+    height: DockMetrics.tile + 2 * DockMetrics.pad + 4px;
 
-    tile := Rectangle {
-        y: ta.pressed ? 1px : ta.has-hover ? -4px : 0px;
-        animate y { duration: 160ms; easing: ease-out; }
-        width: parent.width;
-        height: parent.height;
-        border-radius: Tokens.radius-tile;
-        background: root.item.tile;
-        drop-shadow-blur: 6px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: #1C1B1922;
-        if root.item.icon != "": Glyph {
-            width: 26px;
-            height: 26px;
-            icon: root.item.icon;
-            tint: root.item.glyph;
-            filled: root.item.filled;
-        }
-        if root.item.icon == "": Text {
-            text: root.item.letter;
-            font-size: 24px;
-            font-weight: 600;
-            color: root.item.glyph;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        // A light top edge, as on the reference tiles.
-        Rectangle {
-            border-radius: Tokens.radius-tile;
-            border-width: 1px;
-            border-color: #FFFFFF26;
-        }
+    // A launch hops the tile up and lets it fall back: the rise and the fall
+    // are two properties with their own easing, and the tile sits at their
+    // difference.
+    property <length> up;
+    property <length> fall;
+    property <length> hop: root.up - root.fall;
+    animate up { duration: 200ms; easing: ease-out-quad; }
+    animate fall { duration: 540ms; easing: ease-out-bounce; }
+    property <length> size: DockMetrics.tile + DockMetrics.swell * root.swell;
+
+    if root.divider: Rectangle {
+        x: -0.5px;
+        y: DockMetrics.pad + 10px;
+        width: 1px;
+        height: DockMetrics.tile - 20px;
+        background: Tokens.hairline-strong;
     }
+    AppIcon {
+        // Grows from the dock's floor, about its own centre.
+        x: (parent.width - self.width) / 2;
+        y: DockMetrics.pad + DockMetrics.tile - self.height - root.hop;
+        width: root.size;
+        height: root.size;
+        kind: root.item.kind;
+        hover: root.hover;
+        pressed: ta.pressed;
+        // The shadow deepens as the tile swells or leaves the floor.
+        raise: Math.max(root.swell, root.hop / 16px);
+        tile: root.item.tile;
+        glyph: root.item.glyph;
+        icon: root.item.icon;
+        letter: root.item.letter;
+        filled: root.item.filled;
+    }
+    // Running: a small dot under the tile.
     Rectangle {
-        y: parent.height + 5px;
+        y: DockMetrics.pad + DockMetrics.tile + 4px;
         x: (parent.width - self.width) / 2;
         width: 4px;
         height: 4px;
         border-radius: 2px;
-        background: Tokens.text;
-        visible: root.item.running;
-    }
-    if ta.has-hover: Rectangle {
-        y: -DockMetrics.pad - 38px;
-        x: (parent.width - self.width) / 2;
-        width: label.preferred-width + 20px;
-        height: 26px;
-        border-radius: 8px;
-        background: Tokens.glass-strong;
-        border-width: 1px;
-        border-color: Tokens.hairline-strong;
-        drop-shadow-blur: 8px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: #1C1B1926;
-        label := Text {
-            text: root.item.installed ? root.item.name : root.item.name + " · " + root.item.hint;
-            font-size: 12.5px;
-            font-weight: 500;
-            color: Tokens.text;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-        }
+        background: #1C1B19B3;
+        opacity: root.item.running ? 1 : 0;
+        animate opacity { duration: Tokens.fade; }
     }
     ta := TouchArea {
-        clicked => { root.clicked(); }
+        clicked => {
+            // Only a launch hops; a click on a running app brings it forward.
+            if (root.item.installed && !root.item.running && root.hop < 1px) {
+                root.up += 16px;
+                fall-later.running = true;
+                root.launched();
+            }
+            root.clicked();
+        }
+    }
+    fall-later := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            root.fall += 16px;
+            self.running = false;
+        }
     }
 }
 
@@ -256,28 +387,142 @@ export component Dock inherits Window {
     background: transparent;
     default-font-family: Tokens.font-ui;
 
-    pill := Rectangle {
+    property <length> pitch: DockMetrics.tile + DockMetrics.gap;
+    // The pointer's place along the pill; it stays put when the pointer
+    // leaves, so the tiles settle back where they were.
+    property <bool> on: track.has-hover;
+    property <length> px: track.mouse-x;
+    // How far the dock is swollen: it eases in when the pointer comes onto
+    // the dock and out when it leaves, and in between the tiles follow the
+    // pointer directly, with no lag.
+    property <float> mag: root.on ? 1 : 0;
+    animate mag { duration: root.on ? 160ms : 240ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    // The tile under the pointer, or -1.
+    property <int> pointed: !root.on || root.items.length == 0 ? -1
+        : Math.clamp(Math.floor((root.px - DockMetrics.pad + DockMetrics.gap / 2) / root.pitch), 0, root.items.length - 1);
+    // The tile the name tag is over. It keeps its last tile while it fades.
+    property <int> tagged: 0;
+    property <bool> tag-shown;
+
+    // How far tile i is from the pointer, in reaches of a tile and a half.
+    pure function reach(i: int) -> float {
+        Math.abs(root.px - (DockMetrics.pad + i * root.pitch + DockMetrics.tile / 2)) / (1.5 * root.pitch)
+    }
+    // A raised cosine: 1 right under the pointer, 0 a tile and a half away.
+    pure function swell(i: int) -> float {
+        root.mag * (root.reach(i) >= 1 ? 0 : (1 + Math.cos(root.reach(i) * 180deg)) / 2)
+    }
+
+    changed pointed => {
+        if (root.pointed >= 0) {
+            root.tagged = root.pointed;
+            root.tag-shown = true;
+        } else {
+            hide-later.running = true;
+        }
+    }
+    hide-later := Timer {
+        interval: 90ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.pointed < 0) {
+                root.tag-shown = false;
+            }
+        }
+    }
+
+    pill := GlassPanel {
         x: DockMetrics.margin;
         y: DockMetrics.above;
         width: parent.width - 2 * DockMetrics.margin;
         height: DockMetrics.tile + 2 * DockMetrics.pad + 4px;
-        border-radius: Tokens.radius-dock;
-        background: Tokens.glass;
-        border-width: 1px;
-        border-color: Tokens.glass-border;
-        drop-shadow-blur: 22px;
-        drop-shadow-offset-y: 6px;
-        drop-shadow-color: #1C1B1930;
-        for item[i] in root.items: DockTile {
-            x: DockMetrics.pad + i * (DockMetrics.tile + DockMetrics.gap);
-            y: DockMetrics.pad;
-            item: item;
-            clicked => { root.activate(i); }
+        radius: Tokens.radius-dock;
+        material: 1;
+        elevation: 1;
+        // Follows the pointer over the whole pill, tiles and all.
+        track := TouchArea {
+            for item[i] in root.items: DockTile {
+                x: DockMetrics.pad - DockMetrics.gap / 2 + i * root.pitch;
+                y: 0;
+                item: item;
+                hover: root.pointed == i;
+                swell: root.swell(i);
+                divider: i > 0 && !item.pinned && root.items[i - 1].pinned;
+                // The tag steps aside while the tile hops, until the pointer
+                // moves to another tile.
+                launched => { root.tag-shown = false; }
+                clicked => { root.activate(i); }
+            }
         }
+    }
+
+    property <DockItem> named: root.items[root.tagged];
+    property <length> centre: DockMetrics.margin + DockMetrics.pad + root.tagged * root.pitch + DockMetrics.tile / 2;
+    NameTag {
+        x: Math.max(4px, Math.min(root.width - self.width - 4px, root.centre - self.width / 2));
+        y: DockMetrics.above + DockMetrics.pad - DockMetrics.swell - self.height - 8px;
+        text: root.named.installed ? root.named.name : root.named.name + " · " + root.named.hint;
+        shown: root.tag-shown;
     }
 }
 
 // ------------------------------------------------------------------ desktop widgets
+
+// A small dial with the live time, for the clock widget.
+component Dial inherits Rectangle {
+    property <angle> ha: (Math.mod(IconTime.hour, 12) + IconTime.minute / 60) * 30deg - 90deg;
+    property <angle> ma: (IconTime.minute + IconTime.second / 60) * 6deg - 90deg;
+    property <angle> sa: IconTime.second * 6deg - 90deg;
+    width: 68px;
+    height: 68px;
+    border-radius: self.width / 2;
+    background: @radial-gradient(circle, #FFFFFFE6 0%, #FBF9F4CC 70%, #F1ECE3B3 100%);
+    border-width: 1px;
+    border-color: #FFFFFFCC;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #1C1B1921;
+    for h in 12: Rectangle {
+        property <float> r: 27.5;
+        x: (34 + self.r * Math.sin(h * 30deg)) * 1px - self.width / 2;
+        y: (34 - self.r * Math.cos(h * 30deg)) * 1px - self.height / 2;
+        width: Math.mod(h, 3) == 0 ? 3.4px : 2px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Math.mod(h, 3) == 0 ? Tokens.text : Tokens.tertiary;
+    }
+    Path {
+        viewbox-width: 68;
+        viewbox-height: 68;
+        commands: IconPaths.hand(34, 34, 2, 14, root.ha);
+        stroke: Tokens.text;
+        stroke-width: 3px;
+        stroke-line-cap: round;
+    }
+    Path {
+        viewbox-width: 68;
+        viewbox-height: 68;
+        commands: IconPaths.hand(34, 34, 2, 22, root.ma);
+        stroke: Tokens.text;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+    }
+    Path {
+        viewbox-width: 68;
+        viewbox-height: 68;
+        commands: IconPaths.hand(34, 34, 5, 25, root.sa);
+        stroke: Tokens.clay;
+        stroke-width: 1px;
+        stroke-line-cap: round;
+    }
+    Rectangle {
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: Tokens.clay;
+    }
+}
 
 export component Widgets inherits Window {
     in property <string> time;
@@ -294,6 +539,13 @@ export component Widgets inherits Window {
     property <length> row-h: 28px;
     // Sized for six weeks, so the layer surface's size is known up front.
     out property <length> wanted-height: 2 * 16px + 116px + 14px + (16px + 22px + 10px + 18px + 6 * 28px + 14px) + 14px + 52px;
+    // Where the two glass cards are, for the compositor's blur.
+    out property <length> clock-y: clock-card.y;
+    out property <length> clock-h: clock-card.height;
+    out property <length> month-y: month-card.y;
+    out property <length> month-h: month-card.height;
+    out property <length> card-x: clock-card.x;
+    out property <length> card-w: clock-card.width;
     background: transparent;
     default-font-family: Tokens.font-ui;
 
@@ -301,47 +553,41 @@ export component Widgets inherits Window {
         padding: 16px;
         spacing: 14px;
         alignment: start;
-        // The time, as large as the design has it.
-        Rectangle {
+        // The time, as large as the design has it, beside a dial.
+        clock-card := GlassPanel {
             height: 116px;
-            border-radius: Tokens.radius-panel;
-            background: Tokens.glass;
-            border-width: 1px;
-            border-color: Tokens.glass-border;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: #1C1B191C;
-            VerticalLayout {
+            HorizontalLayout {
                 padding-left: 22px;
-                padding-right: 22px;
+                padding-right: 16px;
                 padding-top: 12px;
                 padding-bottom: 16px;
-                spacing: 2px;
-                Text {
-                    text: root.time;
-                    font-family: Tokens.font-display;
-                    font-size: 54px;
-                    font-weight: 500;
-                    color: Tokens.text;
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.time;
+                        font-family: Tokens.font-display;
+                        font-size: 54px;
+                        font-weight: 500;
+                        color: Tokens.text;
+                    }
+                    Text {
+                        text: root.date;
+                        font-size: 13px;
+                        color: Tokens.secondary;
+                        overflow: elide;
+                    }
                 }
-                Text {
-                    text: root.date;
-                    font-size: 14px;
-                    color: Tokens.secondary;
-                    overflow: elide;
+                VerticalLayout {
+                    alignment: center;
+                    Dial { }
                 }
             }
         }
         // This month.
-        Rectangle {
+        month-card := GlassPanel {
             height: 16px + 22px + 10px + 18px + root.weeks * root.row-h + 14px;
-            border-radius: Tokens.radius-panel;
-            background: Tokens.glass;
-            border-width: 1px;
-            border-color: Tokens.glass-border;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: #1C1B191C;
             Text {
                 x: 20px;
                 y: 16px;
@@ -361,44 +607,81 @@ export component Widgets inherits Window {
                 text: d;
                 font-size: 11.5px;
                 font-weight: 700;
-                color: i >= 5 ? Tokens.tertiary : Tokens.secondary;
+                color: i >= 5 ? Tokens.clay : Tokens.secondary;
                 horizontal-alignment: center;
             }
             for n[i] in root.days: Rectangle {
                 property <int> slot: root.first-weekday + i;
+                property <bool> is-today: i + 1 == root.today;
                 x: (parent.width - 7 * root.cell) / 2 + Math.mod(self.slot, 7) * root.cell + (root.cell - 26px) / 2;
                 y: 16px + 22px + 10px + 18px + Math.floor(self.slot / 7) * root.row-h + (root.row-h - 26px) / 2;
                 width: 26px;
                 height: 26px;
                 border-radius: 13px;
-                background: i + 1 == root.today ? Tokens.accent : transparent;
+                background: self.is-today ? @linear-gradient(180deg, Tokens.accent-light 0%, Tokens.accent 100%)
+                    : day-ta.has-hover ? #FFFFFFB3 : #FFFFFF00;
+                drop-shadow-blur: self.is-today ? 8px : 0px;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-color: self.is-today ? Tokens.accent-glow : transparent;
+                if i + 1 == root.today: Rim {
+                    width: parent.width;
+                    height: parent.height;
+                    radius: 13px;
+                    stroke: @linear-gradient(180deg, #FFFFFF80 0%, #FFFFFF00 60%);
+                }
                 Text {
                     text: i + 1;
                     font-size: 13px;
-                    font-weight: i + 1 == root.today ? 700 : 400;
-                    color: i + 1 == root.today ? #FFFFFF : Math.mod(parent.slot, 7) >= 5 ? Tokens.secondary : Tokens.text;
+                    font-weight: parent.is-today ? 700 : 500;
+                    color: parent.is-today ? #FFFFFF : Math.mod(parent.slot, 7) >= 5 ? Tokens.secondary : Tokens.text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+                day-ta := TouchArea { }
             }
         }
+        // Ask Kalpa: green glass with an aurora, and a glint that crosses it
+        // under the pointer.
         ask := Rectangle {
             height: 52px;
             border-radius: Tokens.radius-panel;
-            background: ask-ta.has-hover ? Tokens.accent-hover : Tokens.accent;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-color: #2F6B4F40;
+            background: @linear-gradient(115deg, #46936D 0%, #2F6B4F 48%, #1F5547 100%);
+            drop-shadow-blur: ask-ta.has-hover ? 24px : 16px;
+            drop-shadow-offset-y: ask-ta.has-hover ? 8px : 5px;
+            drop-shadow-color: Tokens.accent-glow;
+            clip: true;
+            Rectangle {
+                x: parent.width - 150px;
+                y: -60px;
+                width: 220px;
+                height: 170px;
+                border-radius: 85px;
+                background: @radial-gradient(circle, #7CF0D466 0%, #7CF0D400 70%);
+            }
+            Rectangle {
+                x: ask-ta.has-hover ? parent.width + 40px : -120px;
+                animate x { duration: ask-ta.has-hover ? 900ms : 0ms; easing: ease-in-out-quad; }
+                width: 80px;
+                background: @linear-gradient(90deg, #FFFFFF00 0%, #FFFFFF2E 50%, #FFFFFF00 100%);
+            }
+            Rim {
+                width: parent.width;
+                height: parent.height;
+                radius: Tokens.radius-panel;
+                stroke: @linear-gradient(180deg, #FFFFFF80 0%, #FFFFFF14 50%, #FFFFFF26 100%);
+            }
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
+                padding-left: 18px;
+                padding-right: 14px;
                 spacing: 12px;
-                Glyph {
+                Path {
                     y: (parent.height - self.height) / 2;
-                    width: 18px;
-                    height: 18px;
-                    icon: Icons.sparkle;
-                    tint: white;
+                    width: 22px;
+                    height: 22px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: IconPaths.star(12, 12, ask-ta.has-hover ? 11 : 9.5) + " " + IconPaths.star(19.5, 4.5, ask-ta.has-hover ? 3.4 : 2.4);
+                    fill: @linear-gradient(140deg, #FFFFFF 0%, #C9FAEC 100%);
                 }
                 Text {
                     text: "Ask Kalpa…";
@@ -409,15 +692,26 @@ export component Widgets inherits Window {
                     horizontal-stretch: 1;
                 }
                 // Alt + Space works everywhere, Macs running Kalpa in a VM too.
-                Text {
-                    text: "Alt + Space";
-                    font-family: Tokens.font-mono;
-                    font-size: 12px;
-                    color: #FFFFFFC0;
-                    vertical-alignment: center;
+                for k in ["Alt", "Space"]: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: key.preferred-width + 12px;
+                    height: 22px;
+                    border-radius: 6px;
+                    background: #FFFFFF26;
+                    border-width: 1px;
+                    border-color: #FFFFFF33;
+                    key := Text {
+                        text: k;
+                        font-family: Tokens.font-mono;
+                        font-size: 11.5px;
+                        color: #FFFFFFE6;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
             ask-ta := TouchArea {
+                mouse-cursor: pointer;
                 clicked => { root.ask(); }
             }
         }
@@ -432,33 +726,21 @@ component ResultRow inherits Rectangle {
     in property <int> index;
     callback clicked();
     callback hovered();
-    height: 52px;
-    border-radius: 12px;
-    background: root.selected ? Tokens.selection : transparent;
+    height: 50px;
     HorizontalLayout {
-        padding-left: 12px;
+        padding-left: 10px;
         padding-right: 14px;
         spacing: 14px;
-        Rectangle {
+        AppIcon {
             y: (parent.height - self.height) / 2;
             width: 36px;
             height: 36px;
-            border-radius: 9px;
-            background: root.item.tile;
-            if root.item.icon != "": Glyph {
-                width: 20px;
-                height: 20px;
-                icon: root.item.icon;
-                tint: root.item.glyph;
-            }
-            if root.item.icon == "": Text {
-                text: root.item.letter;
-                font-size: 17px;
-                font-weight: 600;
-                color: root.item.glyph;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            kind: root.item.kind;
+            hover: root.selected;
+            tile: root.item.tile;
+            glyph: root.item.glyph;
+            icon: root.item.icon;
+            letter: root.item.letter;
         }
         VerticalLayout {
             alignment: center;
@@ -466,7 +748,7 @@ component ResultRow inherits Rectangle {
             Text {
                 text: root.item.title;
                 font-size: 15.5px;
-                font-weight: 500;
+                font-weight: root.selected ? 600 : 500;
                 color: Tokens.text;
                 overflow: elide;
             }
@@ -477,11 +759,26 @@ component ResultRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        Text {
-            text: root.index < 9 ? "Ctrl " + (root.index + 1) : "";
+        if root.selected: HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            Keycap {
+                y: (parent.height - self.height) / 2;
+                text: "↩";
+            }
+            Text {
+                text: "Open";
+                font-size: 12.5px;
+                font-weight: 500;
+                color: Tokens.secondary;
+                vertical-alignment: center;
+            }
+        }
+        if !root.selected && root.index < 9: Text {
+            text: "Ctrl " + (root.index + 1);
             font-family: Tokens.font-mono;
-            font-size: 12px;
-            color: Tokens.secondary;
+            font-size: 11.5px;
+            color: Tokens.tertiary;
             vertical-alignment: center;
         }
     }
@@ -494,17 +791,14 @@ component ResultRow inherits Rectangle {
 component Hint inherits HorizontalLayout {
     in property <string> key;
     in property <string> label;
-    spacing: 5px;
-    Text {
+    spacing: 6px;
+    Keycap {
+        y: (parent.height - self.height) / 2;
         text: root.key;
-        font-size: 13px;
-        font-weight: 600;
-        color: Tokens.secondary;
-        vertical-alignment: center;
     }
     Text {
         text: root.label;
-        font-size: 13px;
+        font-size: 12.5px;
         color: Tokens.secondary;
         vertical-alignment: center;
     }
@@ -523,11 +817,14 @@ export component Launcher inherits Window {
     callback edited(string);
     callback run(int);
     callback dismiss();
+    // Set when it opens, so it settles in from a little above.
+    property <bool> shown;
     background: transparent;
     default-font-family: Tokens.font-ui;
 
     init => {
         input.focus();
+        root.shown = true;
     }
 
     FocusScope {
@@ -555,33 +852,34 @@ export component Launcher inherits Window {
             return reject;
         }
 
-        Rectangle {
+        GlassPanel {
             x: LauncherMetrics.margin;
-            y: 8px;
+            y: root.shown ? 8px : 0px;
+            animate y { duration: Tokens.glide; easing: ease-out-quart; }
+            opacity: root.shown ? 1 : 0.4;
+            animate opacity { duration: Tokens.fade; easing: ease-out; }
             width: parent.width - 2 * LauncherMetrics.margin;
             height: parent.height - 8px - LauncherMetrics.margin - 8px;
-            border-radius: Tokens.radius-panel;
+            radius: Tokens.radius-panel;
             // Glass: the compositor blurs what is behind (ext-background-effect).
-            background: Tokens.glass;
-            border-width: 1px;
-            border-color: Tokens.glass-border;
-            drop-shadow-blur: 36px;
-            drop-shadow-offset-y: 14px;
-            drop-shadow-color: #1C1B1938;
+            material: 2;
+            elevation: 2;
             clip: true;
 
             VerticalLayout {
                 HorizontalLayout {
-                    height: 76px;
-                    padding-left: 26px;
-                    padding-right: 24px;
+                    height: 70px;
+                    padding-left: 24px;
+                    padding-right: 22px;
                     spacing: 16px;
-                    Glyph {
+                    Path {
                         y: (parent.height - self.height) / 2;
-                        width: 24px;
-                        height: 24px;
-                        icon: Icons.sparkle;
-                        tint: Tokens.accent;
+                        width: 26px;
+                        height: 26px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: IconPaths.star(11, 13, 10) + " " + IconPaths.star(20, 4.2, input.text == "" ? 2.6 : 3.4);
+                        fill: @linear-gradient(140deg, Tokens.accent-light 0%, Tokens.accent 60%, Tokens.accent-hover 100%);
                     }
                     Rectangle {
                         horizontal-stretch: 1;
@@ -598,7 +896,10 @@ export component Launcher inherits Window {
                                 root.edited(self.text);
                             }
                         }
+                        // Where typing starts, not centred.
                         Text {
+                            x: 0;
+                            width: parent.width;
                             visible: input.text == "";
                             text: "Search apps, or type a sum";
                             font-size: 22px;
@@ -606,18 +907,32 @@ export component Launcher inherits Window {
                             vertical-alignment: center;
                         }
                     }
-                    Rectangle {
+                    // Answers come from this computer.
+                    GlassChip {
                         y: (parent.height - self.height) / 2;
-                        width: badge.preferred-width + 16px;
+                        width: badge.preferred-width + 30px;
                         height: 24px;
-                        border-radius: 6px;
-                        background: Tokens.control;
-                        badge := Text {
-                            text: "LOCAL";
-                            font-family: Tokens.font-mono;
-                            font-size: 11px;
-                            letter-spacing: 0.5px;
-                            color: Tokens.secondary;
+                        radius: 12px;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 6px;
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Tokens.success;
+                                drop-shadow-blur: 4px;
+                                drop-shadow-color: #3E8E6399;
+                            }
+                            badge := Text {
+                                text: "LOCAL";
+                                font-family: Tokens.font-mono;
+                                font-size: 11px;
+                                letter-spacing: 0.5px;
+                                color: Tokens.secondary;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
@@ -629,44 +944,59 @@ export component Launcher inherits Window {
                     padding-left: 14px;
                     padding-right: 14px;
                     padding-top: 14px;
-                    spacing: 2px;
+                    spacing: 0px;
                     vertical-stretch: 1;
                     Text {
                         text: root.results.length == 0 ? "NO MATCHES" : root.section;
-                        font-size: 12px;
+                        font-size: 11.5px;
                         font-weight: 700;
-                        letter-spacing: 0.6px;
-                        color: Tokens.secondary;
+                        letter-spacing: 0.8px;
+                        color: Tokens.tertiary;
                     }
-                    Rectangle { height: 6px; }
-                    for r[i] in root.results: ResultRow {
-                        item: r;
-                        index: i;
-                        selected: i == root.selected;
-                        clicked => { root.run(i); }
-                        hovered => { root.selected = i; }
+                    Rectangle { height: 8px; }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        // The selection: a raised piece of glass that glides
+                        // from row to row.
+                        if root.results.length > 0: GlassChip {
+                            y: root.selected * 52px;
+                            animate y { duration: Tokens.glide; easing: ease-out-quart; }
+                            height: 50px;
+                            radius: 12px;
+                            lit: true;
+                        }
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for r[i] in root.results: ResultRow {
+                                item: r;
+                                index: i;
+                                selected: i == root.selected;
+                                clicked => { root.run(i); }
+                                hovered => { root.selected = i; }
+                            }
+                        }
                     }
-                    Rectangle { vertical-stretch: 1; }
                 }
                 Rectangle {
                     height: 46px;
-                    background: Tokens.sidebar;
+                    background: #EFEAE166;
                     Rectangle {
                         y: 0;
                         height: 1px;
                         background: Tokens.hairline;
                     }
                     HorizontalLayout {
-                        padding-left: 26px;
-                        padding-right: 26px;
-                        spacing: 22px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 20px;
                         Hint { key: "↩"; label: "Open"; }
                         Hint { key: "↑↓"; label: "Move"; }
                         Hint { key: "Esc"; label: "Close"; }
                         Rectangle { horizontal-stretch: 1; }
                         Text {
                             text: "English · हिन्दी · Hinglish";
-                            font-size: 13px;
+                            font-size: 12.5px;
                             color: Tokens.secondary;
                             vertical-alignment: center;
                         }

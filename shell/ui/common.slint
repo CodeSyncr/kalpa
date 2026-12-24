@@ -1,8 +1,15 @@
 // Pieces shared by the shell and Kalpa's own apps: icons drawn from
-// icons.slint, buttons, sidebar rows and cards in the Dawn style.
+// icons.slint, the Kalpa Glass material, buttons, sidebar rows and cards
+// (ADR-0034).
+//
+// The software renderer draws borders in one colour and cannot rotate or
+// scale, so light that fades along an edge is a stroked path (Rim), and
+// motion moves geometry: positions, sizes, colours, path points.
 
 import { Tokens } from "tokens.slint";
 
+// A line icon from icons.slint. The stroke follows the size, so small icons
+// stay crisp instead of heavy: 1.25 px at 15 px, 1.5 px at 18 px, 2 px at 24 px.
 export component Glyph inherits Path {
     in property <string> icon;
     in property <color> tint;
@@ -12,9 +19,124 @@ export component Glyph inherits Path {
     viewbox-height: 24;
     stroke: root.filled ? transparent : root.tint;
     fill: root.filled ? root.tint : transparent;
-    stroke-width: 2px;
+    stroke-width: Math.max(1.25px, Math.min(2px, root.width / 12));
     stroke-line-cap: round;
     stroke-line-join: round;
+}
+
+// A rounded rectangle's outline as a path, so the stroke can be a gradient:
+// light along the top edge that fades down the sides. `inset` moves it in,
+// to sit inside a border.
+export component Rim inherits Path {
+    in property <length> radius: 10px;
+    in property <length> line: 1px;
+    in property <length> inset: 0px;
+    property <float> w: root.width / 1px;
+    property <float> h: root.height / 1px;
+    property <float> i: (root.inset + root.line / 2) / 1px;
+    property <float> r: Math.max(0, Math.min(root.radius / 1px - root.i, Math.min(root.w, root.h) / 2 - root.i));
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: root.w;
+    viewbox-height: root.h;
+    fill: transparent;
+    stroke-width: root.line;
+    commands: "M " + (root.i + root.r) + " " + root.i
+        + " L " + (root.w - root.i - root.r) + " " + root.i
+        + " A " + root.r + " " + root.r + " 0 0 1 " + (root.w - root.i) + " " + (root.i + root.r)
+        + " L " + (root.w - root.i) + " " + (root.h - root.i - root.r)
+        + " A " + root.r + " " + root.r + " 0 0 1 " + (root.w - root.i - root.r) + " " + (root.h - root.i)
+        + " L " + (root.i + root.r) + " " + (root.h - root.i)
+        + " A " + root.r + " " + root.r + " 0 0 1 " + root.i + " " + (root.h - root.i - root.r)
+        + " L " + root.i + " " + (root.i + root.r)
+        + " A " + root.r + " " + root.r + " 0 0 1 " + (root.i + root.r) + " " + root.i + " Z";
+}
+
+// Kalpa Glass: a translucent panel over the compositor's blur. Back to
+// front: one soft shadow, the tint, the content, then the edge: a line of
+// light that is brightest along the top, as light catches a pane, and a
+// faint outline that keeps the edge crisp on pale backgrounds. Without a
+// compositor that blurs it stays readable.
+export component GlassPanel inherits Rectangle {
+    in property <length> radius: Tokens.radius-panel;
+    // 0 thin (menu bar), 1 regular (dock, widgets, control centre),
+    // 2 thick (Kalpa Bar: text over anything).
+    in property <int> material: 1;
+    // 0 flat, 1 resting, 2 floating.
+    in property <int> elevation: 1;
+    in property <bool> edge: true;
+    border-radius: root.radius;
+
+    // A shadow needs a fill to cast it; this one is all but clear.
+    if root.elevation > 0: Rectangle {
+        border-radius: root.radius;
+        background: #1C1B1901;
+        drop-shadow-blur: root.elevation == 2 ? 40px : 18px;
+        drop-shadow-offset-y: root.elevation == 2 ? 14px : 5px;
+        drop-shadow-color: root.elevation == 2 ? Tokens.shadow-ambient : Tokens.shadow-key;
+    }
+    Rectangle {
+        border-radius: root.radius;
+        background: root.material == 0 ? Tokens.glass-thin : root.material == 2 ? Tokens.glass-thick : Tokens.glass;
+    }
+    @children
+    if root.edge: Rim {
+        width: parent.width;
+        height: parent.height;
+        radius: root.radius;
+        stroke: @linear-gradient(180deg, Tokens.rim-top 0%, Tokens.rim-mid 40%, Tokens.rim-bottom 100%);
+    }
+    if root.edge: Rectangle {
+        x: -1px;
+        y: -1px;
+        width: parent.width + 2px;
+        height: parent.height + 2px;
+        border-radius: root.radius + 1px;
+        border-width: 1px;
+        border-color: Tokens.glass-edge;
+    }
+}
+
+// A raised piece of glass inside a panel: a control-centre tile, a keycap,
+// the selection in Kalpa Bar.
+export component GlassChip inherits Rectangle {
+    in property <length> radius: Tokens.radius-chip;
+    in property <bool> lit;
+    border-radius: root.radius;
+    background: root.lit ? Tokens.glass-chip-hover : Tokens.glass-chip;
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    drop-shadow-blur: 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: Tokens.shadow-key;
+    @children
+    Rim {
+        width: parent.width;
+        height: parent.height;
+        radius: root.radius;
+        stroke: @linear-gradient(180deg, #FFFFFFB3 0%, #FFFFFF33 60%, #FFFFFF1A 100%);
+    }
+}
+
+// A keyboard key, for hints such as "↩ Open".
+export component Keycap inherits Rectangle {
+    in property <string> text;
+    height: 20px;
+    width: Math.max(20px, label.preferred-width + 10px);
+    border-radius: 5px;
+    background: @linear-gradient(180deg, #FFFFFFE6 0%, #F3F0EAD9 100%);
+    border-width: 1px;
+    border-color: Tokens.hairline-strong;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-blur: 0px;
+    drop-shadow-color: #1C1B1921;
+    label := Text {
+        text: root.text;
+        font-size: 11px;
+        font-weight: 600;
+        color: Tokens.secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
 }
 
 // A text button, optionally with an icon. `primary` is the green one;
@@ -30,16 +152,36 @@ export component KButton inherits Rectangle {
     min-width: lay.preferred-width;
     preferred-width: lay.preferred-width;
     horizontal-stretch: 0;
-    border-radius: 8px;
+    border-radius: 9px;
     background: !root.enabled ? Tokens.control
-        : root.primary ? (ta.pressed ? Tokens.accent-hover : Tokens.accent)
-        : (ta.pressed || ta.has-hover ? Tokens.control-hover : Tokens.control);
+        : root.primary ? (ta.pressed ? Tokens.accent-hover : ta.has-hover ? Tokens.accent-light : Tokens.accent)
+        : (ta.pressed ? Tokens.control-hover : ta.has-hover ? #FFFFFF : Tokens.control-top);
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    border-width: 1px;
+    border-color: root.primary ? #1F4A3766 : Tokens.hairline-strong;
+    drop-shadow-blur: root.primary && root.enabled ? 10px : 2px;
+    drop-shadow-offset-y: root.primary && root.enabled ? 3px : 1px;
+    drop-shadow-color: root.primary && root.enabled ? Tokens.accent-glow : Tokens.shadow-key;
     opacity: root.enabled ? 1 : 0.55;
+    // Gloss: lighter at the top, as if lit from above.
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.primary ? @linear-gradient(180deg, #FFFFFF2E 0%, #FFFFFF00 100%)
+            : @linear-gradient(180deg, #FFFFFF00 0%, #1C1B190A 100%);
+    }
+    Rim {
+        width: parent.width;
+        height: parent.height;
+        radius: root.border-radius;
+        inset: 1px;
+        stroke: @linear-gradient(180deg, #FFFFFFB3 0%, #FFFFFF00 55%);
+    }
     lay := HorizontalLayout {
         padding-left: 13px;
         padding-right: 13px;
         spacing: 7px;
         alignment: center;
+        y: ta.pressed ? 0.5px : 0px;
         if root.icon != "": Glyph {
             y: (parent.height - self.height) / 2;
             width: 15px;
@@ -70,12 +212,15 @@ export component IconButton inherits Rectangle {
     callback clicked();
     width: 32px;
     height: 30px;
-    border-radius: 7px;
+    border-radius: 8px;
     background: root.active ? Tokens.accent-soft
-        : root.enabled && (ta.pressed || ta.has-hover) ? Tokens.selection : transparent;
+        : root.enabled && ta.pressed ? Tokens.hairline-strong
+        : root.enabled && ta.has-hover ? Tokens.selection : #1C1B1900;
+    animate background { duration: Tokens.quick; easing: ease-out; }
     Glyph {
         width: 17px;
         height: 17px;
+        y: (parent.height - self.height) / 2 + (ta.pressed ? 0.5px : 0px);
         icon: root.icon;
         tint: !root.enabled ? Tokens.tertiary : root.active ? Tokens.accent : Tokens.text;
     }
@@ -93,7 +238,18 @@ export component SidebarItem inherits Rectangle {
     callback clicked();
     height: 32px;
     border-radius: 8px;
-    background: root.selected ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : transparent;
+    background: root.selected ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : #1C1B1900;
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    // The current row's marker: a short green bar that grows in.
+    Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.selected ? 14px : 0px;
+        animate height { duration: Tokens.glide; easing: ease-out-back; }
+        border-radius: 1.5px;
+        background: Tokens.accent;
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 8px;
@@ -126,15 +282,19 @@ export component SectionLabel inherits Text {
     color: Tokens.tertiary;
 }
 
-// A white card with a hairline border, for grouped rows.
+// A white card with a hairline border and a whisper of shadow, for grouped rows.
 export component Card inherits Rectangle {
     background: #FFFFFF;
     border-radius: 12px;
     border-width: 1px;
     border-color: Tokens.hairline-strong;
+    drop-shadow-blur: 4px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #1C1B190D;
 }
 
-// A single-line text field with a placeholder.
+// A single-line text field with a placeholder. Focus draws a soft green
+// ring around it.
 export component Field inherits Rectangle {
     in property <string> placeholder;
     in property <string> icon;
@@ -145,10 +305,22 @@ export component Field inherits Rectangle {
     height: 30px;
     border-radius: 8px;
     background: input.has-focus ? #FFFFFF : Tokens.control;
-    border-width: input.has-focus ? 1.5px : 0px;
-    border-color: Tokens.accent;
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: input.has-focus ? Tokens.accent : Tokens.hairline;
     public function focus-input() {
         input.focus();
+    }
+    // The focus ring.
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 3px;
+        border-color: input.has-focus ? Tokens.accent-soft : #2F6B4F00;
+        animate border-color { duration: Tokens.fade; easing: ease-out; }
     }
     HorizontalLayout {
         padding-left: 9px;
@@ -159,7 +331,7 @@ export component Field inherits Rectangle {
             width: 15px;
             height: 15px;
             icon: root.icon;
-            tint: Tokens.secondary;
+            tint: input.has-focus ? Tokens.accent : Tokens.secondary;
         }
         Rectangle {
             horizontal-stretch: 1;
@@ -183,17 +355,23 @@ export component Field inherits Rectangle {
     }
 }
 
-// One of the three window buttons: a 26px circle with a minus, a rounded
-// square or a cross. Close turns clay on hover, as in the compositor's bar.
+// One of the three window buttons: a 26px circle with a minus, two wedges
+// or a cross. Close turns clay on hover, as in the compositor's bar.
 component WindowButton inherits Rectangle {
     in property <int> kind; // 0 minimise, 1 full screen, 2 close
     callback clicked();
     width: 26px;
     height: 26px;
     border-radius: 13px;
-    background: root.kind == 2 && ta.has-hover ? Tokens.warning
-        : ta.pressed ? #1C1B1926
+    background: root.kind == 2 && ta.has-hover ? (ta.pressed ? #A04F30 : Tokens.warning)
+        : ta.pressed ? #1C1B1929
         : ta.has-hover ? #1C1B191A : #1C1B190F;
+    animate background { duration: Tokens.quick; easing: ease-out; }
+    // A little light on the top of each button.
+    Rectangle {
+        border-radius: 13px;
+        background: @linear-gradient(180deg, #FFFFFF4D 0%, #FFFFFF00 60%);
+    }
     Path {
         width: 10px;
         height: 10px;
@@ -204,7 +382,7 @@ component WindowButton inherits Rectangle {
             : root.kind == 1 ? "M2.2 2.2h3.6L2.2 5.8zM7.8 7.8H4.2L7.8 4.2z"
             : "M2.5 2.5l5 5M7.5 2.5l-5 5";
         stroke: root.kind == 2 && ta.has-hover ? #FFFFFF : #4A4740;
-        stroke-width: root.kind == 1 ? 0.8px : 1.6px;
+        stroke-width: root.kind == 1 ? 0.8px : 1.5px;
         stroke-line-cap: round;
         fill: root.kind == 1 ? #4A4740 : transparent;
     }

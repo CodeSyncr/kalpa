@@ -1,0 +1,706 @@
+// Kalpa's app icons (ADR-0034): one drawing per app, made for Kalpa.
+//
+// Each icon is one bold symbol on a tile of smooth colour, lit from above,
+// drawn on a 100-unit grid that scales to the tile. Nothing else: no gloss,
+// no rims. The symbol fills about two thirds of the tile and keeps only the
+// detail that still reads at dock size. The tile rests on its own soft
+// shadow, and dims the moment it is pressed.
+//
+// Each icon has a small motion of its own on hover, eased to settle without
+// overshoot. Nothing moves while the pointer is elsewhere, so the dock costs
+// nothing at rest. The clock and calendar show the time and date in
+// IconTime, which the shell keeps current.
+//
+// The software renderer cannot rotate, so motion moves geometry: the gear's
+// teeth are path points computed from an angle, the clock's hands follow
+// the time.
+
+import { Tokens } from "tokens.slint";
+import { Glyph } from "common.slint";
+
+// The time and date the Clock and Calendar icons show.
+export global IconTime {
+    in-out property <int> hour: 10;
+    in-out property <int> minute: 9;
+    in-out property <int> second: 30;
+    in-out property <int> day: 24;
+    in-out property <string> weekday: "THU";
+}
+
+// Path builders, in grid units.
+export global IconPaths {
+    // A four-pointed star with concave sides: the Kalpa sparkle.
+    pure public function star(cx: float, cy: float, r: float) -> string {
+        return "M " + cx + " " + (cy - r)
+            + " C " + (cx + r * 0.1) + " " + (cy - r * 0.38) + " " + (cx + r * 0.38) + " " + (cy - r * 0.1) + " " + (cx + r) + " " + cy
+            + " C " + (cx + r * 0.38) + " " + (cy + r * 0.1) + " " + (cx + r * 0.1) + " " + (cy + r * 0.38) + " " + cx + " " + (cy + r)
+            + " C " + (cx - r * 0.1) + " " + (cy + r * 0.38) + " " + (cx - r * 0.38) + " " + (cy + r * 0.1) + " " + (cx - r) + " " + cy
+            + " C " + (cx - r * 0.38) + " " + (cy - r * 0.1) + " " + (cx - r * 0.1) + " " + (cy - r * 0.38) + " " + cx + " " + (cy - r) + " Z";
+    }
+    pure public function pt(cx: float, cy: float, r: float, a: angle) -> string {
+        return (cx + r * Math.cos(a)) + " " + (cy + r * Math.sin(a));
+    }
+    pure function tooth(cx: float, cy: float, ri: float, ro: float, a: angle, rh: angle, th: angle) -> string {
+        return " L " + self.pt(cx, cy, ri, a - rh) + " L " + self.pt(cx, cy, ro, a - th)
+            + " L " + self.pt(cx, cy, ro, a + th) + " L " + self.pt(cx, cy, ri, a + rh);
+    }
+    // A gear with twelve teeth, turned by `spin`.
+    pure public function gear12(cx: float, cy: float, ri: float, ro: float, spin: angle) -> string {
+        return "M " + self.pt(cx, cy, ri, spin - 10deg)
+            + self.tooth(cx, cy, ri, ro, spin, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 30deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 60deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 90deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 120deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 150deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 180deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 210deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 240deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 270deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 300deg, 10deg, 5.5deg)
+            + self.tooth(cx, cy, ri, ro, spin + 330deg, 10deg, 5.5deg) + " Z";
+    }
+    // A gear with eight teeth.
+    pure public function gear8(cx: float, cy: float, ri: float, ro: float, spin: angle) -> string {
+        return "M " + self.pt(cx, cy, ri, spin - 14deg)
+            + self.tooth(cx, cy, ri, ro, spin, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 45deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 90deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 135deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 180deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 225deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 270deg, 14deg, 8deg)
+            + self.tooth(cx, cy, ri, ro, spin + 315deg, 14deg, 8deg) + " Z";
+    }
+    // A hand of a clock, from a tail behind the centre to its tip.
+    pure public function hand(cx: float, cy: float, tail: float, len: float, a: angle) -> string {
+        return "M " + self.pt(cx, cy, -tail, a) + " L " + self.pt(cx, cy, len, a);
+    }
+}
+
+// ------------------------------------------------------------------ grid pieces
+
+// A path in the 100-unit grid, over the box (bx, by, bw, bh) of the grid,
+// so a gradient spans the shape and not the whole tile. (dx, dy) moves it.
+component Shape inherits Path {
+    in property <length> u;
+    in property <float> bx: 0;
+    in property <float> by: 0;
+    in property <float> bw: 100;
+    in property <float> bh: 100;
+    in property <float> dx;
+    in property <float> dy;
+    // Room for strokes: the renderer clips a path to its box.
+    property <float> p: 4;
+    x: (root.bx - root.p + root.dx) * root.u;
+    y: (root.by - root.p + root.dy) * root.u;
+    width: (root.bw + 2 * root.p) * root.u;
+    height: (root.bh + 2 * root.p) * root.u;
+    viewbox-x: root.bx - root.p;
+    viewbox-y: root.by - root.p;
+    viewbox-width: root.bw + 2 * root.p;
+    viewbox-height: root.bh + 2 * root.p;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// A circle at (cx, cy) with radius r, in grid units.
+component Dot inherits Rectangle {
+    in property <length> u;
+    in property <float> cx;
+    in property <float> cy;
+    in property <float> r;
+    x: (root.cx - root.r) * root.u;
+    y: (root.cy - root.r) * root.u;
+    width: 2 * root.r * root.u;
+    height: 2 * root.r * root.u;
+    border-radius: root.r * root.u;
+}
+
+// A rounded box in grid units.
+component Box inherits Rectangle {
+    in property <length> u;
+    in property <float> bx;
+    in property <float> by;
+    in property <float> bw;
+    in property <float> bh;
+    in property <float> br;
+    x: root.bx * root.u;
+    y: root.by * root.u;
+    width: root.bw * root.u;
+    height: root.bh * root.u;
+    border-radius: root.br * root.u;
+}
+
+// What every drawing knows: its grid unit, and whether the pointer is on it.
+component Art inherits Rectangle {
+    in property <length> u;
+    in property <bool> hover;
+    in property <bool> pressed;
+    // Big enough for the finest details.
+    out property <bool> fine: root.u * 100 >= 48px;
+    out property <bool> big: root.u * 100 >= 90px;
+}
+
+// ------------------------------------------------------------------ Files
+
+component FilesArt inherits Art {
+    property <string> front: "M 19 45 C 19 42.8 20.8 41 23 41 L 77 41 C 79.2 41 81 42.8 81 45 L 81 73 C 81 75.2 79.2 77 77 77 L 23 77 C 20.8 77 19 75.2 19 73 Z";
+    background: @linear-gradient(180deg, #7CC0F7 0%, #3A86E0 100%);
+    // The folder's back, with its tab.
+    Shape {
+        u: root.u; bx: 19; by: 27; bw: 62; bh: 50;
+        commands: "M 19 31 C 19 28.8 20.8 27 23 27 L 39.5 27 C 41.1 27 42.4 27.7 43.3 29 L 46 33 L 77 33 C 79.2 33 81 34.8 81 37 L 81 73 C 81 75.2 79.2 77 77 77 L 23 77 C 20.8 77 19 75.2 19 73 Z";
+        fill: #CCE3FA;
+    }
+    // A sheet in it, which rises on hover.
+    Box {
+        u: root.u; bx: 25; by: root.hover ? 30 : 36.5; bw: 50; bh: 30; br: 2.5;
+        animate by { duration: 380ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+        background: #FFFFFF;
+    }
+    // The front, on a soft line of shadow.
+    Shape { u: root.u; bx: 19; by: 41; bw: 62; bh: 36; dy: 1.2; commands: root.front; fill: #154A8A33; }
+    Shape {
+        u: root.u; bx: 19; by: 41; bw: 62; bh: 36;
+        commands: root.front;
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #E8F2FD 100%);
+    }
+}
+
+// ------------------------------------------------------------------ Ask Kalpa
+
+component AssistantArt inherits Art {
+    property <float> r: root.hover ? 30 : 27;
+    property <float> s: root.hover ? 10.5 : 8.5;
+    animate r, s { duration: 420ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    background: @linear-gradient(180deg, #4E9C76 0%, #1E5440 100%);
+    Dot { u: root.u; cx: 46; cy: 54; r: 40; background: @radial-gradient(circle, #FFFFFF29 0%, #FFFFFF00 70%); }
+    Shape {
+        u: root.u; bx: 14; by: 22; bw: 64; bh: 64;
+        commands: IconPaths.star(46, 54, root.r);
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #DDF1E5 100%);
+    }
+    Shape {
+        u: root.u; bx: 60; by: 16; bw: 24; bh: 24;
+        commands: IconPaths.star(72, 28, root.s);
+        fill: #FFFFFF;
+    }
+}
+
+// ------------------------------------------------------------------ Browser
+
+component BrowserArt inherits Art {
+    // ADR-0029's jharokha, as browser/macos/icon.swift draws it for the Mac:
+    // a sandstone arch open on a saffron sunrise over green hills, on a deep
+    // green tile. Its points are the Mac icon's, moved to this 100 grid.
+    background: @linear-gradient(180deg, #2C6449 0%, #173A2A 100%);
+    // The sun lights the wall around the window.
+    Dot { u: root.u; cx: 50; cy: 55; r: 57; background: @radial-gradient(circle, #F2B8664D 0%, #F2B86600 100%); }
+    // The sky through the window.
+    Shape {
+        u: root.u; bx: 24.3; by: 10.7; bw: 51.4; bh: 71.1;
+        commands: "M 24.3 81.8 L 24.3 44.2 C 24.3 26 41.5 25.2 50 10.7 C 58.5 25.2 75.7 26 75.7 44.2 L 75.7 81.8 Z";
+        fill: @linear-gradient(180deg, #D9774B 0%, #F4B26A 43%, #FBE3AE 78%, #FBE3AE 100%);
+    }
+    // The sun, which rises on hover.
+    Dot {
+        u: root.u; cx: 50; cy: root.hover ? 47 : 57.3; r: 19;
+        animate cy { duration: 700ms; easing: ease-out-quart; }
+        background: @radial-gradient(circle, #FFF6DFD9 0%, #FFF6DF00 70%);
+    }
+    Dot {
+        u: root.u; cx: 50; cy: root.hover ? 47 : 57.3; r: 11.65;
+        animate cy { duration: 700ms; easing: ease-out-quart; }
+        background: @linear-gradient(180deg, #FFF8E6 0%, #FFDC8A 100%);
+    }
+    // Far hills, then near ones.
+    Shape {
+        u: root.u; bx: 23; by: 51.5; bw: 54; bh: 24.2;
+        commands: "M 23.06 75.7 L 23.06 57.5 C 34 51.5 44.9 66 55.8 63.6 C 64.3 61.8 70.4 53.9 76.9 55.1 L 76.9 75.7 Z";
+        fill: #6FA27A;
+    }
+    Shape {
+        u: root.u; bx: 23; by: 61.2; bw: 54; bh: 21.8;
+        commands: "M 23.06 83 L 23.06 68.4 C 31.6 61.2 37.6 62.4 44.9 66 C 55.8 71.5 66.7 75.7 76.9 72.1 L 76.9 83 Z";
+        fill: #2F6B4F;
+    }
+    // The carved frame in sandstone, over its own soft shadow.
+    Shape {
+        u: root.u; bx: 22.3; by: 8.2; bw: 55.4; bh: 73.6; dy: 0.8;
+        commands: "M 22.3 81.8 L 22.3 44.2 C 22.3 26 41.5 22.8 50 8.25 C 58.5 22.8 77.7 26 77.7 44.2 L 77.7 81.8 Z";
+        stroke: #0B1F164D;
+        stroke-width: 5.2 * root.u;
+        fill: transparent;
+    }
+    Shape {
+        u: root.u; bx: 22.3; by: 8.2; bw: 55.4; bh: 73.6;
+        commands: "M 22.3 81.8 L 22.3 44.2 C 22.3 26 41.5 22.8 50 8.25 C 58.5 22.8 77.7 26 77.7 44.2 L 77.7 81.8 Z";
+        stroke: #F6EBD6;
+        stroke-width: 4.13 * root.u;
+        fill: transparent;
+    }
+    // The carving's inner edge.
+    Shape {
+        u: root.u; bx: 24.6; by: 11.1; bw: 50.8; bh: 70.7;
+        commands: "M 24.64 81.8 L 24.64 44.2 C 24.64 26 41.5 25.7 50 11.13 C 58.5 25.7 75.36 26 75.36 44.2 L 75.36 81.8";
+        stroke: #D9C3A0;
+        stroke-width: 0.73 * root.u;
+        fill: transparent;
+    }
+    // The finial above, and the sill below, each with a shadow under it.
+    Dot { u: root.u; cx: 50; cy: 4.7; r: 2.9; background: #0B1F1640; }
+    Dot { u: root.u; cx: 50; cy: 3.9; r: 2.67; background: #F6EBD6; }
+    Box { u: root.u; bx: 16.5; by: 83.5; bw: 67; bh: 5.6; br: 2.2; background: #0B1F1647; }
+    Box {
+        u: root.u; bx: 16.5; by: 82.8; bw: 67; bh: 5.6; br: 2.2;
+        background: @linear-gradient(180deg, #FBF4E6 0%, #F6EBD6 45%, #E6D5B6 100%);
+        if root.fine: Box { u: root.u; bx: 2; by: 0.5; bw: 63; bh: 0.9; br: 0.45; background: #FFFFFFA6; }
+    }
+    // Two brackets under the sill, where there is room for them.
+    if root.fine: Box { u: root.u; bx: 22; by: 88.4; bw: 6; bh: 3.4; br: 1.2; background: #E2D0AF; }
+    if root.fine: Box { u: root.u; bx: 72; by: 88.4; bw: 6; bh: 3.4; br: 1.2; background: #E2D0AF; }
+}
+
+// ------------------------------------------------------------------ Terminal
+
+component TerminalArt inherits Art {
+    property <bool> blink: true;
+    background: @linear-gradient(180deg, #3D3D40 0%, #19191B 100%);
+    // A prompt and its cursor, which blinks while the pointer is on it.
+    Shape {
+        u: root.u; bx: 25; by: 30; bw: 20; bh: 29;
+        commands: "M 28 33 L 41 44.5 L 28 56";
+        stroke: #FFFFFF;
+        stroke-width: 6.5 * root.u;
+        fill: transparent;
+    }
+    Box {
+        u: root.u; bx: 47; by: 51; bw: 17; bh: 5.5; br: 1.5;
+        background: #7CE0B9;
+        opacity: root.hover && !root.blink ? 0 : 1;
+    }
+    Timer {
+        interval: 530ms;
+        running: root.hover;
+        triggered => { root.blink = !root.blink; }
+    }
+}
+
+// ------------------------------------------------------------------ Text
+
+component TextArt inherits Art {
+    property <float> last: root.hover ? 38 : 22;
+    animate last { duration: 520ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    background: @linear-gradient(180deg, #FFFFFF 0%, #ECE9E3 100%);
+    // A heading, three lines, and the caret at the end of the last, which
+    // writes on while the pointer is on it.
+    Box { u: root.u; bx: 23; by: 25; bw: 32; bh: 7; br: 3.5; background: #34302B; }
+    Box { u: root.u; bx: 23; by: 41; bw: 54; bh: 5; br: 2.5; background: #CBC4B8; }
+    Box { u: root.u; bx: 23; by: 52; bw: 47; bh: 5; br: 2.5; background: #CBC4B8; }
+    Box { u: root.u; bx: 23; by: 63; bw: root.last; bh: 5; br: 2.5; background: #CBC4B8; }
+    Box { u: root.u; bx: 23 + root.last + 3; by: 59; bw: 3; bh: 13; br: 1.5; background: #2F6B4F; }
+}
+
+// ------------------------------------------------------------------ Store
+
+component StoreArt inherits Art {
+    property <float> lift: root.hover ? -3.5 : 0;
+    animate lift { duration: 380ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    property <string> bag: "M 28 39 L 72 39 C 73.6 39 74.9 40.2 75 41.8 L 77 74.5 C 77.2 77.5 75 80 72 80 L 28 80 C 25 80 22.8 77.5 23 74.5 L 25 41.8 C 25.1 40.2 26.4 39 28 39 Z";
+    background: @linear-gradient(180deg, #EE8E69 0%, #C2523A 100%);
+    // The bag's shadow stays on the ground as the bag lifts.
+    Shape { u: root.u; bx: 23; by: 39; bw: 54; bh: 41; dy: 1.6; commands: root.bag; fill: #6E241638; }
+    Shape {
+        u: root.u; bx: 36; by: 19; bw: 28; bh: 25; dy: root.lift;
+        commands: "M 39.5 42 L 39.5 34 C 39.5 27 44 22.5 50 22.5 C 56 22.5 60.5 27 60.5 34 L 60.5 42";
+        stroke: #FFFFFF;
+        stroke-width: 4.5 * root.u;
+        fill: transparent;
+    }
+    Shape {
+        u: root.u; bx: 23; by: 39; bw: 54; bh: 41; dy: root.lift;
+        commands: root.bag;
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #F6E7DF 100%);
+    }
+    // Kalpa's star on it.
+    Shape {
+        u: root.u; bx: 39; by: 49; bw: 22; bh: 22; dy: root.lift;
+        commands: IconPaths.star(50, 60, 10.5);
+        fill: #D9694A;
+    }
+}
+
+// ------------------------------------------------------------------ Games
+
+component GamesArt inherits Art {
+    property <float> lift: root.hover ? -2.5 : 0;
+    animate lift { duration: 380ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    property <string> pad: "M 31 35 L 69 35 C 78.5 35 84.5 41.5 86 51 L 87.8 62.5 C 88.9 69.6 84 75.5 78 73.5 C 74.6 72.4 72.2 69.4 69.8 65.8 L 67.2 62 L 32.8 62 L 30.2 65.8 C 27.8 69.4 25.4 72.4 22 73.5 C 16 75.5 11.1 69.6 12.2 62.5 L 14 51 C 15.5 41.5 21.5 35 31 35 Z";
+    background: @linear-gradient(180deg, #7A69BA 0%, #3E3278 100%);
+    Shape { u: root.u; bx: 12; by: 35; bw: 76; bh: 39; dy: 1.6; commands: root.pad; fill: #1B123F4D; }
+    Shape {
+        u: root.u; bx: 12; by: 35; bw: 76; bh: 39; dy: root.lift;
+        commands: root.pad;
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #E4DFF1 100%);
+    }
+    // The pad's cross, and four buttons in Kalpa's colours.
+    Box { u: root.u; bx: 24; by: 46.25 + root.lift; bw: 13; bh: 4.5; br: 1.3; background: #4B3F87; }
+    Box { u: root.u; bx: 28.25; by: 42 + root.lift; bw: 4.5; bh: 13; br: 1.3; background: #4B3F87; }
+    Dot { u: root.u; cx: 70; cy: 43 + root.lift; r: 3.2; background: #D9694A; }
+    Dot { u: root.u; cx: 76; cy: 48.5 + root.lift; r: 3.2; background: #6FA6DC; }
+    Dot { u: root.u; cx: 64; cy: 48.5 + root.lift; r: 3.2; background: #E9B949; }
+    Dot { u: root.u; cx: 70; cy: 54 + root.lift; r: 3.2; background: #5DB283; }
+}
+
+// ------------------------------------------------------------------ Setu
+
+component SetuArt inherits Art {
+    // Setu is a bridge: from phone to computer. On hover a light crosses it.
+    property <float> t: root.hover ? 1 : 0;
+    animate t { duration: root.hover ? 1100ms : 0ms; easing: ease-in-out; }
+    property <float> a: 1 - root.t;
+    property <float> sx: 18 * root.a * root.a * root.a + 90 * root.a * root.a * root.t + 210 * root.a * root.t * root.t + 82 * root.t * root.t * root.t;
+    property <float> sy: 62 * root.a * root.a * root.a + 102 * root.a * root.a * root.t + 102 * root.a * root.t * root.t + 62 * root.t * root.t * root.t;
+    background: @linear-gradient(180deg, #4DB7A9 0%, #1C6A62 100%);
+    // The piers, the deck, the hangers and the arch.
+    Box { u: root.u; bx: 16; by: 64; bw: 6; bh: 14; br: 1.5; background: #FFFFFFD9; }
+    Box { u: root.u; bx: 78; by: 64; bw: 6; bh: 14; br: 1.5; background: #FFFFFFD9; }
+    Shape {
+        u: root.u; bx: 32; by: 40; bw: 36; bh: 21;
+        commands: "M 34 45.5 L 34 60 M 50 41.5 L 50 60 M 66 45.5 L 66 60";
+        stroke: #FFFFFFC7;
+        stroke-width: 2.4 * root.u;
+        fill: transparent;
+    }
+    Box { u: root.u; bx: 12; by: 60; bw: 76; bh: 5.5; br: 2.75; background: #FFFFFF; }
+    Shape {
+        u: root.u; bx: 16; by: 38; bw: 68; bh: 26;
+        commands: "M 18 62 C 30 34 70 34 82 62";
+        stroke: #FFFFFF;
+        stroke-width: 5 * root.u;
+        fill: transparent;
+    }
+    Dot { u: root.u; cx: root.sx; cy: root.sy; r: 8; background: @radial-gradient(circle, #FFE6A6B3 0%, #FFE6A600 70%); opacity: root.hover ? 1 : 0; }
+    Dot { u: root.u; cx: root.sx; cy: root.sy; r: 3.4; background: #FFE29A; opacity: root.hover ? 1 : 0; }
+}
+
+// ------------------------------------------------------------------ Settings
+
+component SettingsArt inherits Art {
+    // A sixth of a turn each time the pointer arrives.
+    property <angle> spin: 0deg;
+    animate spin { duration: Tokens.spin; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    changed hover => {
+        if (root.hover) {
+            root.spin += 60deg;
+        }
+    }
+    background: @linear-gradient(180deg, #BEBEC3 0%, #74747A 100%);
+    Shape { u: root.u; bx: 12; by: 12; bw: 76; bh: 76; dy: 1.6; commands: IconPaths.gear12(50, 50, 29, 37, root.spin); fill: #2C2C3040; }
+    Shape {
+        u: root.u; bx: 12; by: 12; bw: 76; bh: 76;
+        commands: IconPaths.gear12(50, 50, 29, 37, root.spin);
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #D0D0D5 100%);
+    }
+    // The ring set into it, the face and the hub.
+    Dot { u: root.u; cx: 50; cy: 50; r: 20; background: @linear-gradient(180deg, #6C6C72 0%, #9C9CA2 100%); }
+    Dot { u: root.u; cx: 50; cy: 50; r: 14.5; background: @linear-gradient(180deg, #F5F5F7 0%, #CDCDD2 100%); }
+    Dot { u: root.u; cx: 50; cy: 50; r: 5; background: #7B7B81; }
+}
+
+// ------------------------------------------------------------------ Calculator
+
+component CalculatorArt inherits Art {
+    background: @linear-gradient(180deg, #4B4B4F 0%, #222224 100%);
+    // Four keys: plus, minus, times, and equals, which lights on hover.
+    Box { u: root.u; bx: 20; by: 20; bw: 27; bh: 27; br: 7.5; background: @linear-gradient(180deg, #7A7A80 0%, #5D5D62 100%); }
+    Box { u: root.u; bx: 53; by: 20; bw: 27; bh: 27; br: 7.5; background: @linear-gradient(180deg, #7A7A80 0%, #5D5D62 100%); }
+    Box { u: root.u; bx: 20; by: 53; bw: 27; bh: 27; br: 7.5; background: @linear-gradient(180deg, #7A7A80 0%, #5D5D62 100%); }
+    Box {
+        u: root.u; bx: 53; by: 53; bw: 27; bh: 27; br: 7.5;
+        background: root.hover ? @linear-gradient(180deg, #FFC76E 0%, #F59A36 100%) : @linear-gradient(180deg, #FFB547 0%, #EF8A26 100%);
+    }
+    Box { u: root.u; bx: 26; by: 31.75; bw: 15; bh: 3.5; br: 1.75; background: #FFFFFF; }
+    Box { u: root.u; bx: 31.75; by: 26; bw: 3.5; bh: 15; br: 1.75; background: #FFFFFF; }
+    Box { u: root.u; bx: 59; by: 31.75; bw: 15; bh: 3.5; br: 1.75; background: #FFFFFF; }
+    Shape {
+        u: root.u; bx: 28; by: 61; bw: 11; bh: 11;
+        commands: "M 28.5 61.5 L 38.5 71.5 M 38.5 61.5 L 28.5 71.5";
+        stroke: #FFFFFF;
+        stroke-width: 3.5 * root.u;
+        fill: transparent;
+    }
+    Box { u: root.u; bx: 59; by: 61.5; bw: 15; bh: 3.5; br: 1.75; background: #FFFFFF; }
+    Box { u: root.u; bx: 59; by: 68; bw: 15; bh: 3.5; br: 1.75; background: #FFFFFF; }
+}
+
+// ------------------------------------------------------------------ Clock
+
+component ClockArt inherits Art {
+    property <angle> ha: (Math.mod(IconTime.hour, 12) + IconTime.minute / 60) * 30deg - 90deg;
+    property <angle> ma: (IconTime.minute + IconTime.second / 60) * 6deg - 90deg;
+    property <angle> sa: IconTime.second * 6deg - 90deg;
+    background: @linear-gradient(180deg, #3B3B3E 0%, #151516 100%);
+    Dot { u: root.u; cx: 50; cy: 50; r: 41; background: @linear-gradient(180deg, #FFFFFF 0%, #EEEEF0 100%); }
+    // Hour marks, the quarters heavier.
+    Shape {
+        u: root.u;
+        commands: IconPaths.hand(50, 50, -32, 38, 0deg) + " " + IconPaths.hand(50, 50, -32, 38, 90deg) + " "
+            + IconPaths.hand(50, 50, -32, 38, 180deg) + " " + IconPaths.hand(50, 50, -32, 38, 270deg);
+        stroke: #1C1B19;
+        stroke-width: 3 * root.u;
+    }
+    Shape {
+        u: root.u;
+        commands: IconPaths.hand(50, 50, -34, 38, 30deg) + " " + IconPaths.hand(50, 50, -34, 38, 60deg) + " "
+            + IconPaths.hand(50, 50, -34, 38, 120deg) + " " + IconPaths.hand(50, 50, -34, 38, 150deg) + " "
+            + IconPaths.hand(50, 50, -34, 38, 210deg) + " " + IconPaths.hand(50, 50, -34, 38, 240deg) + " "
+            + IconPaths.hand(50, 50, -34, 38, 300deg) + " " + IconPaths.hand(50, 50, -34, 38, 330deg);
+        stroke: #8E8E93;
+        stroke-width: 1.6 * root.u;
+    }
+    Shape { u: root.u; commands: IconPaths.hand(50, 50, 4, 20, root.ha); stroke: #1C1B19; stroke-width: 4.4 * root.u; }
+    Shape { u: root.u; commands: IconPaths.hand(50, 50, 5, 30, root.ma); stroke: #1C1B19; stroke-width: 3 * root.u; }
+    Shape { u: root.u; commands: IconPaths.hand(50, 50, 7, 32, root.sa); stroke: #D9694A; stroke-width: 1.4 * root.u; }
+    Dot { u: root.u; cx: 50; cy: 50; r: 2.8; background: #1C1B19; }
+    Dot { u: root.u; cx: 50; cy: 50; r: 1.3; background: #D9694A; }
+}
+
+// ------------------------------------------------------------------ Calendar
+
+component CalendarArt inherits Art {
+    background: @linear-gradient(180deg, #FFFFFF 0%, #EEEBE5 100%);
+    Text {
+        y: 13 * root.u;
+        width: parent.width;
+        height: 17 * root.u;
+        text: IconTime.weekday;
+        font-family: Tokens.font-ui;
+        font-size: 15 * root.u;
+        font-weight: 700;
+        letter-spacing: 0.5 * root.u;
+        color: #D9694A;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Underlined on hover, as if the day were picked.
+    Box {
+        u: root.u; bx: 50 - self.w / 2; by: 31.5; bw: self.w; bh: 1.8; br: 0.9;
+        property <float> w: root.hover ? 22 : 0;
+        animate w { duration: 320ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+        background: #D9694A;
+    }
+    Text {
+        y: 29 * root.u;
+        width: parent.width;
+        height: 60 * root.u;
+        text: IconTime.day;
+        font-family: Tokens.font-ui;
+        font-size: 56 * root.u;
+        font-weight: 300;
+        // Large type, tracked in.
+        letter-spacing: -2.5 * root.u;
+        color: #1C1B19;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// ------------------------------------------------------------------ Activity
+
+component ActivityArt inherits Art {
+    property <string> trace: "M 15 54 L 31 54 L 37 45 L 44 64 L 52 29 L 59 63 L 64 49 L 69 54 L 85 54";
+    // On hover a light runs along the trace.
+    property <float> t: root.hover ? 85 : 15;
+    animate t { duration: root.hover ? 1000ms : 0ms; easing: ease-in-out; }
+    pure function wave(x: float) -> float {
+        if (x < 31) { return 54; }
+        if (x < 37) { return 54 - (x - 31) / 6 * 9; }
+        if (x < 44) { return 45 + (x - 37) / 7 * 19; }
+        if (x < 52) { return 64 - (x - 44) / 8 * 35; }
+        if (x < 59) { return 29 + (x - 52) / 7 * 34; }
+        if (x < 64) { return 63 - (x - 59) / 5 * 14; }
+        if (x < 69) { return 49 + (x - 64) / 5 * 5; }
+        return 54;
+    }
+    background: @linear-gradient(180deg, #2D3B36 0%, #0F1513 100%);
+    Shape { u: root.u; bx: 12; by: 26; bw: 76; bh: 41; commands: root.trace; stroke: #6EE7B72E; stroke-width: 11 * root.u; fill: transparent; }
+    Shape { u: root.u; bx: 12; by: 26; bw: 76; bh: 41; commands: root.trace; stroke: #6EE7B7; stroke-width: 4.2 * root.u; fill: transparent; }
+    Dot { u: root.u; cx: root.t; cy: root.wave(root.t); r: 7; background: @radial-gradient(circle, #CFFFEAB3 0%, #CFFFEA00 70%); opacity: root.hover ? 1 : 0; }
+    Dot { u: root.u; cx: root.t; cy: root.wave(root.t); r: 3; background: #E6FFF4; opacity: root.hover ? 1 : 0; }
+}
+
+// ------------------------------------------------------------------ System Info
+
+component SysinfoArt inherits Art {
+    property <color> pin: root.hover ? #FFE39A : #E3BD5E;
+    animate pin { duration: 260ms; }
+    background: @linear-gradient(180deg, #5F6B7A 0%, #2D3540 100%);
+    // A chip of gold, three pins a side, which brighten on hover.
+    for i in 3: Box { u: root.u; bx: 35.5 + i * 12; by: 21; bw: 5; bh: 11; br: 1.5; background: root.pin; }
+    for i in 3: Box { u: root.u; bx: 35.5 + i * 12; by: 68; bw: 5; bh: 11; br: 1.5; background: root.pin; }
+    for i in 3: Box { u: root.u; bx: 21; by: 35.5 + i * 12; bw: 11; bh: 5; br: 1.5; background: root.pin; }
+    for i in 3: Box { u: root.u; bx: 68; by: 35.5 + i * 12; bw: 11; bh: 5; br: 1.5; background: root.pin; }
+    Box {
+        u: root.u; bx: 29; by: 29; bw: 42; bh: 42; br: 7.5;
+        background: @linear-gradient(180deg, #F7DA8E 0%, #D3A443 100%);
+        drop-shadow-blur: 2 * root.u;
+        drop-shadow-offset-y: 1 * root.u;
+        drop-shadow-color: #10141A59;
+    }
+    Text {
+        x: 29 * root.u;
+        y: 32 * root.u;
+        width: 42 * root.u;
+        height: 42 * root.u;
+        text: "क";
+        font-family: Tokens.font-devanagari;
+        font-size: 25 * root.u;
+        font-weight: 700;
+        color: #45330D;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// ------------------------------------------------------------------ Disks
+
+component DisksArt inherits Art {
+    property <bool> blink;
+    background: @linear-gradient(180deg, #F6F6F8 0%, #D8D8DD 100%);
+    // A stack of platters, the drive everyone draws.
+    Shape { u: root.u; bx: 24; by: 22; bw: 52; bh: 58; dy: 1.6; commands: "M 24 31 L 24 71 A 26 9 0 0 0 76 71 L 76 31 Z"; fill: #1D3D6633; }
+    Shape {
+        u: root.u; bx: 24; by: 22; bw: 52; bh: 58;
+        commands: "M 24 31 L 24 71 A 26 9 0 0 0 76 71 L 76 31 Z";
+        fill: @linear-gradient(180deg, #82B6EA 0%, #3C71B2 100%);
+    }
+    Shape {
+        u: root.u; bx: 24; by: 40; bw: 52; bh: 28;
+        commands: "M 24 44.5 A 26 9 0 0 0 76 44.5 M 24 58 A 26 9 0 0 0 76 58";
+        stroke: #FFFFFF6B;
+        stroke-width: 1.8 * root.u;
+        fill: transparent;
+    }
+    Shape {
+        u: root.u; bx: 24; by: 22; bw: 52; bh: 18;
+        commands: "M 24 31 A 26 9 0 0 1 76 31 A 26 9 0 0 1 24 31 Z";
+        fill: @linear-gradient(180deg, #DCEBFB 0%, #A7CAEE 100%);
+    }
+    // Its light, which flickers on hover as if busy.
+    Dot { u: root.u; cx: 66; cy: 71.5; r: 2.1; background: root.hover && root.blink ? #8CF5B0 : #CFE3F8; }
+    Timer {
+        interval: 170ms;
+        running: root.hover;
+        triggered => { root.blink = !root.blink; }
+    }
+}
+
+// ------------------------------------------------------------------ Shortcuts
+
+component ShortcutsArt inherits Art {
+    property <float> s: root.hover ? 3.5 : 0;
+    animate s { duration: 380ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    background: @linear-gradient(180deg, #F4C963 0%, #DC7140 100%);
+    // Two steps, one after the other; they spread on hover.
+    Box { u: root.u; bx: 21 - root.s; by: 21 - root.s; bw: 38; bh: 38; br: 10; background: #FFFFFF6E; }
+    Box { u: root.u; bx: 41 + root.s; by: 42.4 + root.s; bw: 38; bh: 38; br: 10; background: #8A33163D; }
+    Box { u: root.u; bx: 41 + root.s; by: 41 + root.s; bw: 38; bh: 38; br: 10; background: #FFFFFF; }
+    Shape {
+        u: root.u; bx: 46; by: 46; bw: 32; bh: 32;
+        commands: IconPaths.star(60 + root.s, 60 + root.s, 9.5);
+        fill: #D9694A;
+    }
+}
+
+// ------------------------------------------------------------------ the icon
+
+// An app's icon: Kalpa's own drawing for `kind`, or for any other app a tile
+// of its colour with its glyph or initial.
+export component AppIcon inherits Rectangle {
+    in property <string> kind;
+    in property <bool> hover;
+    in property <bool> pressed;
+    // 0 at rest, 1 lifted: the shadow deepens.
+    in property <float> raise;
+    in property <bool> shadow: true;
+    // For other apps.
+    in property <color> tile: Tokens.tile-files;
+    in property <color> glyph: #FFFFFF;
+    in property <string> icon;
+    in property <string> letter;
+    in property <bool> filled;
+    property <length> u: root.width / 100;
+    property <length> r: root.width * 0.225;
+    width: 56px;
+    height: 56px;
+
+    // The shadow it rests on, kept inside the tile's corners.
+    if root.shadow: Rectangle {
+        x: root.width * 0.04;
+        y: root.height * 0.03;
+        width: root.width * 0.92;
+        height: root.height * 0.97;
+        border-radius: root.r;
+        background: #777777;
+        drop-shadow-blur: root.width * (0.06 + 0.06 * root.raise);
+        drop-shadow-offset-y: root.width * (0.025 + 0.03 * root.raise);
+        drop-shadow-color: #0000003D;
+    }
+    Rectangle {
+        border-radius: root.r;
+        clip: true;
+        if root.kind == "files": FilesArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "assistant": AssistantArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "browser": BrowserArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "terminal": TerminalArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "text": TextArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "store": StoreArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "games": GamesArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "setu": SetuArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "settings": SettingsArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "calculator": CalculatorArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "clock": ClockArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "calendar": CalendarArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "activity": ActivityArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "sysinfo": SysinfoArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "disks": DisksArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "shortcuts": ShortcutsArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+
+        // Any other app: its colour, lit from above, and its icon or initial.
+        if root.kind == "": Rectangle {
+            background: @linear-gradient(180deg, root.tile.brighter(0.16) 0%, root.tile.darker(0.2) 100%);
+            if root.icon != "": Glyph {
+                width: 48 * root.u;
+                height: 48 * root.u;
+                icon: root.icon;
+                tint: root.glyph;
+                filled: root.filled;
+            }
+            if root.icon == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.letter;
+                font-family: Tokens.font-ui;
+                font-size: 46 * root.u;
+                font-weight: 600;
+                letter-spacing: -1 * root.u;
+                color: root.glyph;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        // Pressed: dimmed at once, and let go gently.
+        Rectangle {
+            background: root.pressed ? #00000033 : #00000000;
+            animate background { duration: root.pressed ? 0ms : 160ms; }
+        }
+    }
+    // A hairline, so pale tiles keep their edge on pale glass.
+    Rectangle {
+        border-radius: root.r;
+        border-width: 1px;
+        border-color: #0000000F;
+    }
+}
