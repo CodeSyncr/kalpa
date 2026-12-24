@@ -7,7 +7,7 @@ use kalpa_shell::{
     apps::{self, DesktopApp},
     platform::{quote, spawn, App, LayerSpec},
     popup, shortcuts,
-    Icons, LaunchResult, Launcher,
+    IconTime, Icons, LaunchResult, Launcher,
 };
 use slint::{Color, ComponentHandle, Model, SharedString, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
@@ -50,10 +50,11 @@ fn score(app: &DesktopApp, q: &str) -> Option<u32> {
 fn app_result(icons: &Icons, app: &DesktopApp) -> LaunchResult {
     let subtitle = if !app.generic.is_empty() { app.generic.clone() } else { app.comment.clone() };
     let own = apps::own_tile(icons, &app.id);
-    if let Some((tile, glyph, icon)) = own {
+    if let Some((kind, tile, glyph, icon)) = own {
         return LaunchResult {
             title: app.name.clone().into(),
             subtitle: subtitle.into(),
+            kind: kind.into(),
             tile: hex(tile),
             glyph: hex(glyph),
             icon,
@@ -64,6 +65,7 @@ fn app_result(icons: &Icons, app: &DesktopApp) -> LaunchResult {
     LaunchResult {
         title: app.name.clone().into(),
         subtitle: subtitle.into(),
+        kind: SharedString::new(),
         tile: hex(LETTER_TILES[(h as usize) % LETTER_TILES.len()]),
         glyph: hex(0xFFFFFF),
         icon: SharedString::new(),
@@ -202,6 +204,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new()?;
     let quit = app.quit_flag();
     let ui = Launcher::new()?;
+    apps::set_icon_time(&ui.global::<IconTime>(), &chrono::Local::now());
     app.add_slint_layer(LayerSpec {
         layer: Layer::Overlay,
         anchor: Anchor::TOP,
@@ -237,6 +240,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 rows.push(LaunchResult {
                     title: format!("= {}", format_number(v)).into(),
                     subtitle: "Calculator".into(),
+                    kind: "calculator".into(),
                     tile: hex(0xECE6DA),
                     glyph: hex(0x2F6B4F),
                     icon: icons.get_calculator(),
@@ -267,6 +271,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let shortcut_row = |s: &shortcuts::Shortcut| LaunchResult {
                 title: s.name.clone().into(),
                 subtitle: "Shortcut".into(),
+                // A shortcut keeps its own colour and icon.
+                kind: SharedString::new(),
                 tile: shortcuts::color(s.color),
                 glyph: hex(0xFFFFFF),
                 icon: shortcuts::icon_path(&icons, &s.icon),

@@ -75,6 +75,8 @@ pub struct WinData {
     /// Geometry before a maximize or snap, to go back to.
     pub restore: Option<Rectangle<i32, Logical>>,
     pub shadow: Option<PixelShaderElement>,
+    /// What the shadow was last drawn for: its uniforms change only with it.
+    pub shadow_key: Vec<f32>,
     pub titlebar: Option<PixelShaderElement>,
     pub titlebar_key: Vec<f32>,
     pub title: Option<deco::TitleTexture>,

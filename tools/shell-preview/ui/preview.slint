@@ -1,0 +1,63 @@
+// The shell's own UI, plus windows that exist only to preview it.
+
+import { Tokens } from "tokens.slint";
+import { AppIcon, IconTime } from "../../../shell/ui/appicons.slint";
+
+export * from "../../../shell/ui/main.slint";
+
+export struct SheetIcon {
+    kind: string,
+    name: string,
+}
+
+// App icons in a grid, all hovered or none, on a plain ground.
+export component IconSheet inherits Window {
+    in property <[SheetIcon]> icons;
+    in property <length> size: 128px;
+    in property <int> columns: 8;
+    in property <bool> hover;
+    in property <bool> labels: true;
+    in property <color> ground: #F3EFE8;
+    in property <color> ink: Tokens.secondary;
+    property <length> cell: root.size * 1.36;
+    property <length> row-h: root.cell + (root.labels ? 22px : 0px);
+    background: root.ground;
+    default-font-family: Tokens.font-ui;
+    for ic[i] in root.icons: Rectangle {
+        x: Math.mod(i, root.columns) * root.cell;
+        y: Math.floor(i / root.columns) * root.row-h;
+        width: root.cell;
+        height: root.row-h;
+        // A soft shadow under each icon, as in the dock.
+        Rectangle {
+            x: (parent.width - root.size) / 2 + root.size * 0.05;
+            y: (root.cell - root.size) / 2 + root.size * 0.08;
+            width: root.size * 0.9;
+            height: root.size * 0.9;
+            border-radius: root.size * 0.22;
+            background: #1C1B1901;
+            drop-shadow-blur: root.size * 0.12;
+            drop-shadow-offset-y: root.size * 0.04;
+            drop-shadow-color: #1C1B1938;
+        }
+        AppIcon {
+            x: (parent.width - root.size) / 2;
+            y: (root.cell - root.size) / 2;
+            width: root.size;
+            height: root.size;
+            kind: ic.kind;
+            hover: root.hover;
+            tile: #7B57B5;
+            letter: "G";
+        }
+        if root.labels: Text {
+            y: root.cell - 6px;
+            width: parent.width;
+            text: ic.name;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.ink;
+            horizontal-alignment: center;
+        }
+    }
+}

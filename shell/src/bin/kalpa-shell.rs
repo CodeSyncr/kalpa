@@ -5,7 +5,7 @@ use kalpa_shell::{
     apps::{self, DesktopApp},
     platform::{spawn, App, AppState, LayerSpec},
     toplevels::Toplevel,
-    wallpaper, Dock, DockItem, Icons, MenuBar, Widgets,
+    wallpaper, Dock, DockItem, IconTime, Icons, MenuBar, Widgets,
 };
 use slint::{Color, ComponentHandle, SharedString, Timer, TimerMode, VecModel};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
@@ -13,9 +13,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 // Must match DockMetrics in ui/main.slint.
 const TILE: u32 = 56;
-const GAP: u32 = 9;
-const PAD: u32 = 9;
-const ABOVE: u32 = 44;
+const GAP: u32 = 8;
+const PAD: u32 = 7;
+const ABOVE: u32 = 50;
 const MARGIN: u32 = 16;
 const PILL_H: u32 = TILE + 2 * PAD + 4;
 const WIDGETS_W: u32 = 336 + 32;
@@ -27,6 +27,8 @@ fn hex(c: u32) -> Color {
 /// A dock tile that is always there.
 struct Pin {
     name: &'static str,
+    /// Its drawing in ui/appicons.slint.
+    kind: &'static str,
     ids: &'static [&'static str],
     cmds: &'static [&'static str],
     tile: u32,
@@ -36,10 +38,11 @@ struct Pin {
 }
 
 const PINS: &[Pin] = &[
-    Pin { name: "Files", ids: &["org.kalpa.files", "kalpa-files"], cmds: &["kalpa-files"], tile: 0x5B8EC4, glyph: 0xFFFFFF, icon: |i| i.get_folder(), filled: true },
-    Pin { name: "Ask Kalpa", ids: &[], cmds: &["kalpa-launcher"], tile: 0x2F6B4F, glyph: 0xFFFFFF, icon: |i| i.get_sparkle(), filled: false },
+    Pin { name: "Files", kind: "files", ids: &["org.kalpa.files", "kalpa-files"], cmds: &["kalpa-files"], tile: 0x5B8EC4, glyph: 0xFFFFFF, icon: |i| i.get_folder(), filled: true },
+    Pin { name: "Ask Kalpa", kind: "assistant", ids: &[], cmds: &["kalpa-launcher"], tile: 0x2F6B4F, glyph: 0xFFFFFF, icon: |i| i.get_sparkle(), filled: false },
     Pin {
         name: "Browser",
+        kind: "browser",
         ids: &["org.kalpa.browser", "firefox", "org.mozilla.firefox", "chromium", "org.chromium.chromium", "epiphany", "org.gnome.epiphany"],
         cmds: &["kalpa-browser", "firefox", "chromium", "epiphany"],
         tile: 0x2F6B4F,
@@ -47,12 +50,12 @@ const PINS: &[Pin] = &[
         icon: |i| i.get_browser(),
         filled: false,
     },
-    Pin { name: "Terminal", ids: &["foot", "footclient", "org.codeberg.dnkl.foot"], cmds: &["foot"], tile: 0x1C1B19, glyph: 0x7CF0D4, icon: |i| i.get_terminal(), filled: false },
-    Pin { name: "Text", ids: &["org.kalpa.text"], cmds: &["kalpa-text"], tile: 0x2E5E8C, glyph: 0xFFFFFF, icon: |i| i.get_doc_text(), filled: false },
-    Pin { name: "Store", ids: &["org.kalpa.store"], cmds: &["kalpa-store"], tile: 0xB9603D, glyph: 0xFFFFFF, icon: |i| i.get_bag(), filled: false },
-    Pin { name: "Games", ids: &["org.kalpa.games"], cmds: &["kalpa-games"], tile: 0x3B2F52, glyph: 0xEBB07A, icon: |i| i.get_gamepad(), filled: false },
-    Pin { name: "Setu", ids: &["org.kalpa.setu"], cmds: &["setu"], tile: 0xECE6DA, glyph: 0x2F5D46, icon: |i| i.get_glasses(), filled: false },
-    Pin { name: "Settings", ids: &["org.kalpa.settings"], cmds: &["kalpa-settings"], tile: 0x8E897F, glyph: 0xFFFFFF, icon: |i| i.get_gear(), filled: false },
+    Pin { name: "Terminal", kind: "terminal", ids: &["foot", "footclient", "org.codeberg.dnkl.foot"], cmds: &["foot"], tile: 0x1C1B19, glyph: 0x7CF0D4, icon: |i| i.get_terminal(), filled: false },
+    Pin { name: "Text", kind: "text", ids: &["org.kalpa.text"], cmds: &["kalpa-text"], tile: 0x2E5E8C, glyph: 0xFFFFFF, icon: |i| i.get_doc_text(), filled: false },
+    Pin { name: "Store", kind: "store", ids: &["org.kalpa.store"], cmds: &["kalpa-store"], tile: 0xB9603D, glyph: 0xFFFFFF, icon: |i| i.get_bag(), filled: false },
+    Pin { name: "Games", kind: "games", ids: &["org.kalpa.games"], cmds: &["kalpa-games"], tile: 0x3B2F52, glyph: 0xEBB07A, icon: |i| i.get_gamepad(), filled: false },
+    Pin { name: "Setu", kind: "setu", ids: &["org.kalpa.setu"], cmds: &["setu"], tile: 0xECE6DA, glyph: 0x2F5D46, icon: |i| i.get_glasses(), filled: false },
+    Pin { name: "Settings", kind: "settings", ids: &["org.kalpa.settings"], cmds: &["kalpa-settings"], tile: 0x8E897F, glyph: 0xFFFFFF, icon: |i| i.get_gear(), filled: false },
 ];
 
 fn on_path(cmd: &str) -> bool {
@@ -94,6 +97,7 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
         items.push(DockItem {
             name: p.name.into(),
             hint: "not installed yet".into(),
+            kind: p.kind.into(),
             tile: hex(p.tile),
             glyph: hex(p.glyph),
             icon: (p.icon)(icons),
@@ -101,6 +105,7 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
             letter: SharedString::new(),
             running,
             installed: cmd.is_some(),
+            pinned: true,
         });
         targets.push(target);
     }
@@ -111,9 +116,10 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
         }
         let name = apps::display_name(&t.app_id, apps);
         let item = match apps::own_tile(icons, &t.app_id) {
-            Some((tile, glyph, icon)) => DockItem {
+            Some((kind, tile, glyph, icon)) => DockItem {
                 name: name.clone().into(),
                 hint: SharedString::new(),
+                kind: kind.into(),
                 tile: hex(tile),
                 glyph: hex(glyph),
                 icon,
@@ -121,10 +127,12 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
                 letter: SharedString::new(),
                 running: true,
                 installed: true,
+                pinned: false,
             },
             None => DockItem {
                 name: name.clone().into(),
                 hint: SharedString::new(),
+                kind: SharedString::new(),
                 tile: letter_tile(&name),
                 glyph: hex(0xFFFFFF),
                 icon: SharedString::new(),
@@ -132,6 +140,7 @@ fn build_dock(icons: &Icons, list: &[Toplevel], apps: &[DesktopApp]) -> (Vec<Doc
                 letter: name.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default().into(),
                 running: true,
                 installed: true,
+                pinned: false,
             },
         };
         items.push(item);
@@ -197,17 +206,20 @@ fn network() -> &'static str {
     }
 }
 
-fn battery() -> String {
-    let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else { return String::new() };
+/// The battery's charge ("82%", empty without a battery), as a number, and
+/// whether it is charging.
+fn battery() -> (String, i32, bool) {
+    let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") else { return (String::new(), 0, false) };
     for e in rd.flatten() {
         let base = e.path();
         if read(&base.join("type").to_string_lossy()).as_deref() == Some("Battery") {
             if let Some(c) = read(&base.join("capacity").to_string_lossy()) {
-                return format!("{c}%");
+                let charging = read(&base.join("status").to_string_lossy()).as_deref() == Some("Charging");
+                return (format!("{c}%"), c.parse().unwrap_or(0), charging);
             }
         }
     }
-    String::new()
+    (String::new(), 0, false)
 }
 
 fn city() -> Option<String> {
@@ -283,7 +295,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     bar.on_search(|| spawn("kalpa-launcher"));
     bar.on_control(|| spawn("kalpa-control"));
 
-    // Desktop widgets.
+    // Desktop widgets: the clock and the month are glass (ADR-0034).
     let widgets = Widgets::new()?;
     let wh = widgets.get_wanted_height().ceil() as u32;
     app.add_slint_layer(LayerSpec {
@@ -295,13 +307,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         keyboard: KeyboardInteractivity::None,
         namespace: "kalpa-widgets",
         input: None,
-        glass: None,
+        glass: {
+            let w = widgets.as_weak();
+            Some(Box::new(move |_| {
+                let Some(w) = w.upgrade() else { return Vec::new() };
+                let r = |v: f32| v.round() as i32;
+                let (x, cw) = (r(w.get_card_x()), r(w.get_card_w()));
+                vec![(x, r(w.get_clock_y()), cw, r(w.get_clock_h())), (x, r(w.get_month_y()), cw, r(w.get_month_h()))]
+            }))
+        },
     });
     widgets.show()?;
     widgets.on_ask(|| spawn("kalpa-launcher"));
 
     // Dock.
     let dock = Dock::new()?;
+    kalpa_shell::apps::set_icon_time(&dock.global::<IconTime>(), &chrono::Local::now());
     let (items, targets) = build_dock(&dock.global::<Icons>(), &[], &apps);
     let size = dock_size(items.len());
     let dock_model = Rc::new(VecModel::from(items));
@@ -348,20 +369,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }));
     }
 
-    // Clock, calendar, network and battery.
+    // Clock, calendar, network and battery; the time the icons and the
+    // dial show.
+    let glass_actions = app.actions();
     let tick = {
         let bar = bar.as_weak();
         let widgets = widgets.as_weak();
+        let dock = dock.as_weak();
         let city = city();
         let mut n = 0u32;
+        let mut weeks = 0;
         move || {
             let now = chrono::Local::now();
             if let Some(bar) = bar.upgrade() {
                 bar.set_clock(now.format("%a %-d %b  %-I:%M %p").to_string().into());
                 if n % 5 == 0 {
                     bar.set_network(network().into());
-                    bar.set_battery(battery().into());
+                    let (text, level, charging) = battery();
+                    bar.set_battery(text.into());
+                    bar.set_battery_level(level);
+                    bar.set_charging(charging);
                 }
+            }
+            if let Some(dock) = dock.upgrade() {
+                kalpa_shell::apps::set_icon_time(&dock.global::<IconTime>(), &now);
             }
             // Alarms ring whether or not Clock is open.
             if n % 5 == 0 {
@@ -376,11 +407,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     date = format!("{date} · {c}");
                 }
                 w.set_date(date.into());
+                kalpa_shell::apps::set_icon_time(&w.global::<IconTime>(), &now);
                 let (name, first, days, today) = month(now);
                 w.set_month(name.into());
                 w.set_first_weekday(first);
                 w.set_days(days);
                 w.set_today(today);
+                // A month of more or fewer weeks: the glass follows the card.
+                let wk = (first + days + 6) / 7;
+                if wk != weeks {
+                    weeks = wk;
+                    glass_actions.push(|state| state.refresh_glass("kalpa-widgets"));
+                }
             }
             n = n.wrapping_add(1);
         }

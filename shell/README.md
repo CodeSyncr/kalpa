@@ -12,9 +12,11 @@ The desktop shell: Rust + Slint on wlr-layer-shell. Phase 5. A preview is runnin
 
 | Path | What it is |
 |---|---|
-| `design-system/tokens.json` | Colours, radii, type and motion. `build.rs` turns them into the Slint global `Tokens` |
+| `design-system/tokens.json` | Colours (the Kalpa Glass materials among them), radii, type and motion |
+| `design-system/gen.rs` | Turns the tokens into the Slint global `Tokens`, for `build.rs` and for `tools/shell-preview` |
 | `ui/main.slint`, `ui/icons.slint` | The shell's components and Kalpa's line icons |
-| `ui/common.slint` | Pieces the shell and the apps share: buttons, sidebar rows, cards, fields, the window buttons and toolbar drag area |
+| `ui/appicons.slint` | Kalpa's app icons: a drawing for each of its own apps, each with its own hover motion (ADR-0034) |
+| `ui/common.slint` | Pieces the shell and the apps share: Kalpa Glass (`GlassPanel`, `GlassChip`, `Rim`), buttons, keycaps, sidebar rows, cards, fields, the window buttons and toolbar drag area |
 | `ui/control.slint`, `ui/files.slint`, `ui/text.slint`, `ui/settings.slint` | The control centre and the apps |
 | `src/platform.rs` | A Slint platform whose windows are layer surfaces (software renderer into shared memory) |
 | `src/toplevels.rs` | The open windows, from wlr-foreign-toplevel |
@@ -23,6 +25,9 @@ The desktop shell: Rust + Slint on wlr-layer-shell. Phase 5. A preview is runnin
 | `src/chrome.rs` | The apps' own window chrome: moving, maximising and minimising through the compositor (ADR-0019) |
 | `src/popup.rs` | One popup at a time, and a second click on its button closes it |
 | `src/sysinfo.rs` | What the control centre and Settings show about the machine, and power requests |
+
+`tools/shell-preview` renders these surfaces to PNG on a Mac, without a VM, to check a change to the
+look before building Kalpa.
 
 Still to come in Phase 5: notifications, overview, lock screen and greeter, the rest of Settings,
 plus GTK and Qt themes generated from the tokens.

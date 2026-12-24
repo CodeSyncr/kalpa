@@ -1,10 +1,10 @@
 // The control centre: a popup under the menu bar's toggles button with the
 // network, Bluetooth and sound, and the power buttons. Its own process,
-// like the launcher (src/bin/kalpa-control.rs).
+// like the launcher (src/bin/kalpa-control.rs). Kalpa Glass (ADR-0034).
 
 import { Tokens } from "tokens.slint";
 import { Icons } from "icons.slint";
-import { Glyph, KButton, IconButton } from "common.slint";
+import { Glyph, KButton, IconButton, GlassPanel, GlassChip, Rim } from "common.slint";
 
 export global ControlMetrics {
     out property <length> width: 392px;
@@ -13,31 +13,57 @@ export global ControlMetrics {
     out property <length> margin: 16px;
 }
 
-component Tile inherits Rectangle {
+// A round switch: green and lit when on, frosted when off.
+component Orb inherits Rectangle {
+    in property <string> icon;
+    in property <bool> on;
+    in property <bool> hover;
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: root.on ? Tokens.accent : #FFFFFFB3;
+    animate background { duration: Tokens.fade; easing: ease-out; }
+    drop-shadow-blur: root.on ? 10px : 3px;
+    drop-shadow-offset-y: root.on ? 3px : 1px;
+    drop-shadow-color: root.on ? Tokens.accent-glow : Tokens.shadow-key;
+    Rectangle {
+        border-radius: 19px;
+        background: root.on ? @linear-gradient(180deg, #FFFFFF38 0%, #FFFFFF00 60%) : @linear-gradient(180deg, #FFFFFF00 0%, #1C1B190A 100%);
+    }
+    Rim {
+        width: parent.width;
+        height: parent.height;
+        radius: 19px;
+        stroke: @linear-gradient(180deg, #FFFFFFD9 0%, #FFFFFF1A 60%);
+    }
+    Glyph {
+        width: 18px;
+        height: 18px;
+        y: (parent.height - self.height) / 2 - (root.hover ? 1px : 0px);
+        animate y { duration: Tokens.quick; easing: ease-out; }
+        icon: root.icon;
+        tint: root.on ? #FFFFFF : Tokens.text;
+    }
+}
+
+component Tile inherits GlassChip {
     in property <string> icon;
     in property <string> title;
     in property <string> subtitle;
     in property <bool> on;
     callback clicked();
-    height: 64px;
-    border-radius: 14px;
-    background: ta.has-hover ? Tokens.control-hover : Tokens.control;
+    height: 66px;
+    radius: 16px;
+    lit: ta.has-hover;
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
         spacing: 11px;
-        Rectangle {
+        Orb {
             y: (parent.height - self.height) / 2;
-            width: 36px;
-            height: 36px;
-            border-radius: 18px;
-            background: root.on ? Tokens.accent : Tokens.control-hover;
-            Glyph {
-                width: 18px;
-                height: 18px;
-                icon: root.icon;
-                tint: root.on ? #FFFFFF : Tokens.secondary;
-            }
+            icon: root.icon;
+            on: root.on;
+            hover: ta.has-hover;
         }
         VerticalLayout {
             alignment: center;
@@ -62,21 +88,50 @@ component Tile inherits Rectangle {
     }
 }
 
-// A level from 0 to 1 that follows a drag or a click.
+// A level from 0 to 1 that follows a drag or a click: a capsule filled with
+// white glass up to the level, the speaker inside the fill.
 component Level inherits Rectangle {
     in-out property <float> value;
     in property <bool> enabled: true;
+    in property <string> icon;
     callback changed(float);
-    height: 28px;
-    border-radius: 14px;
-    background: Tokens.control;
-    Rectangle {
+    height: 30px;
+    border-radius: 15px;
+    background: #1C1B1914;
+    border-width: 1px;
+    border-color: #1C1B190D;
+    clip: true;
+    fill := Rectangle {
         x: 0;
-        width: root.enabled ? Math.max(28px, root.width * root.value) : 0;
-        border-radius: 14px;
-        background: #FFFFFF;
-        border-width: 1px;
-        border-color: Tokens.hairline-strong;
+        width: root.enabled ? Math.max(30px, root.width * root.value) : 0;
+        border-radius: 15px;
+        background: @linear-gradient(180deg, #FFFFFF 0%, #F6F3EE 100%);
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-x: 1px;
+        drop-shadow-color: #1C1B1926;
+        Rim {
+            width: parent.width;
+            height: parent.height;
+            radius: 15px;
+            stroke: @linear-gradient(180deg, #FFFFFF 0%, #FFFFFF00 70%);
+        }
+        // A grip at the end of the fill.
+        Rectangle {
+            x: parent.width - 11px;
+            y: (parent.height - self.height) / 2;
+            width: 3px;
+            height: 12px;
+            border-radius: 1.5px;
+            background: #1C1B191F;
+        }
+    }
+    Glyph {
+        x: 9px;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        icon: root.icon;
+        tint: Tokens.secondary;
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -119,11 +174,13 @@ export component ControlCentre inherits Window {
     callback power(string);
     callback arm(string);
     callback dismiss();
+    property <bool> shown;
     background: transparent;
     default-font-family: Tokens.font-ui;
 
     init => {
         keys.focus();
+        root.shown = true;
     }
 
     keys := FocusScope {
@@ -135,24 +192,24 @@ export component ControlCentre inherits Window {
             return reject;
         }
 
-        panel := Rectangle {
+        panel := GlassPanel {
             x: ControlMetrics.margin;
             y: 0;
             width: parent.width - 2 * ControlMetrics.margin;
             // As tall as what it holds: no gap when there is no sound card.
             height: min(parent.height - ControlMetrics.margin, content.preferred-height);
-            border-radius: Tokens.radius-panel;
-            // Glass: the compositor blurs what is behind (ext-background-effect).
-            background: Tokens.glass;
-            border-width: 1px;
-            border-color: Tokens.glass-border;
-            drop-shadow-blur: 30px;
-            drop-shadow-offset-y: 12px;
-            drop-shadow-color: #1C1B1933;
+            radius: Tokens.radius-panel;
+            // Thick: it opens over the widgets, and glass on glass loses its text.
+            material: 2;
+            elevation: 2;
+            opacity: root.shown ? 1 : 0.4;
+            animate opacity { duration: Tokens.fade; easing: ease-out; }
 
             content := VerticalLayout {
                 padding: 14px;
                 spacing: 10px;
+                y: root.shown ? 0px : -6px;
+                animate y { duration: Tokens.glide; easing: ease-out-quart; }
 
                 HorizontalLayout {
                     spacing: 10px;
@@ -173,22 +230,15 @@ export component ControlCentre inherits Window {
                     }
                 }
 
-                Rectangle {
-                    height: root.has-sound ? 92px : 46px;
-                    border-radius: 14px;
-                    background: Tokens.control;
+                GlassChip {
+                    height: root.has-sound ? 96px : 48px;
+                    radius: 16px;
                     VerticalLayout {
                         padding: 12px;
+                        padding-left: 14px;
                         spacing: 10px;
                         HorizontalLayout {
                             spacing: 8px;
-                            Glyph {
-                                y: (parent.height - self.height) / 2;
-                                width: 16px;
-                                height: 16px;
-                                icon: Icons.volume;
-                                tint: Tokens.secondary;
-                            }
                             Text {
                                 text: "Sound";
                                 font-size: 13.5px;
@@ -198,11 +248,13 @@ export component ControlCentre inherits Window {
                             Rectangle { horizontal-stretch: 1; }
                             Text {
                                 text: root.has-sound ? Math.round(root.volume * 100) + "%" : root.sound-detail;
+                                font-family: root.has-sound ? Tokens.font-mono : Tokens.font-ui;
                                 font-size: 12px;
                                 color: Tokens.secondary;
                             }
                         }
                         if root.has-sound: Level {
+                            icon: Icons.volume;
                             value <=> root.volume;
                             changed(v) => { root.volume-changed(v); }
                         }
@@ -210,8 +262,8 @@ export component ControlCentre inherits Window {
                 }
 
                 HorizontalLayout {
-                    padding-left: 4px;
-                    padding-right: 4px;
+                    padding-left: 6px;
+                    padding-right: 6px;
                     spacing: 8px;
                     Glyph {
                         y: (parent.height - self.height) / 2;
@@ -246,7 +298,7 @@ export component ControlCentre inherits Window {
 
                 Rectangle {
                     height: 1px;
-                    background: Tokens.hairline;
+                    background: Tokens.hairline-strong;
                 }
 
                 HorizontalLayout {
