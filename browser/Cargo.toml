@@ -33,9 +33,11 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
-# The Mac: the system's WebKit (WKWebView) in a winit window (ADR-0025).
+# The Mac: the system's WebKit (WKWebView) in a winit window (ADR-0025),
+# its toolbar drawn by Skia on the GPU (Metal); the software renderer is the
+# fallback (KALPA_BROWSER_RENDERER=software). ADR-0033.
 [target.'cfg(target_os = "macos")'.dependencies]
-slint = { version = "1.19", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+slint = { version = "1.19", default-features = false, features = ["backend-winit", "unstable-winit-030", "renderer-skia"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"

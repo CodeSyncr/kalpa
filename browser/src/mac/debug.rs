@@ -13,6 +13,9 @@
 //!                    "passkey phone" chooses the phone (phone-qr.txt)
 //!   siteinfo [N]     clicks the lock (the pop-up: shot makes NAME.siteinfo.png);
 //!                    with N, presses its button N (0 clear data, 1 settings)
+//!   pressure         as if the Mac were very short of memory (unloads tabs)
+//!   front            puts the windows in front without taking the keyboard
+//!                    (macOS doesn't let an app come forward while you use another)
 //!   quit
 
 use super::engine::MacEngine;
@@ -86,11 +89,17 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                             "tabs": w.tabs.iter().map(|t| serde_json::json!({
                                 "title": t.title, "url": t.url, "loading": t.loading,
                                 "progress": t.progress, "zoom": t.zoom, "back": t.can_back, "forward": t.can_forward,
+                                "discarded": t.discarded,
                             })).collect::<Vec<_>>(),
                         })
                     })
                     .collect();
+                let (ticks, every) = super::tick_stats();
                 let s = serde_json::json!({
+                    "ticks": ticks,
+                    "tick_ms": every,
+                    "busy": b.engine.busy(),
+                    "rules": b.engine.rules_applied(),
                     "focused": b.focused,
                     "windows": wins,
                     "bookmarks": b.profile.bookmarks.iter().map(|x| &x.url).collect::<Vec<_>>(),
@@ -110,6 +119,13 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                 Ok(n) => super::site_info::debug_press(n),
                 Err(_) => b.ui_event(win, UiEvent::SiteInfo),
             },
+            // As when the Mac is very short of memory.
+            "pressure" => {
+                let n = b.memory_pressure(kalpa_browser::browser::Pressure::Critical);
+                eprintln!("kalpa-browser: debug pressure: unloaded {n} tab(s)");
+                b.sync_all();
+            }
+            "front" => b.engine.order_front(),
             "quit" => super::act(kalpa_browser::browser::Action::Quit),
             _ => {}
         }

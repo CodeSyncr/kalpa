@@ -1,7 +1,9 @@
 //! Kalpa Browser on the Mac (ADR-0025): the same browser (kalpa_browser::browser)
 //! and toolbar (ChromeBar), with the Mac's own WebKit (WKWebView) for pages.
 //!
-//! The toolbar is a Slint window (winit, software renderer). Each window's
+//! The toolbar is a Slint window (winit), drawn by Skia on the GPU: the
+//! software renderer redrew the whole window on the CPU for every frame
+//! (ADR-0033); KALPA_BROWSER_RENDERER=software brings it back. Each window's
 //! pages are WKWebViews in a container view laid over the window's content
 //! under the toolbar. Everything WebKit and AppKit report goes through one
 //! queue (`post`), so the browser is never re-entered while it is working.
@@ -15,7 +17,7 @@ mod passkeys;
 mod phone;
 mod site_info;
 
-use kalpa_browser::browser::{Action, Browser, DownloadEvent, TabId, UiEvent, WebEvent, WinId};
+use kalpa_browser::browser::{Action, Browser, DownloadEvent, Pressure, TabId, UiEvent, WebEvent, WinId};
 use kalpa_browser::profile::{self, Profile, SavedWindow};
 use kalpa_browser::ChromeBar;
 use engine::MacEngine;
@@ -25,7 +27,7 @@ use objc2_web_kit::{WKContentRuleList, WKURLSchemeTask, WKWebView};
 use slint::ComponentHandle;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) enum Ev {
     Ui(WinId, UiEvent),
@@ -67,8 +69,82 @@ thread_local! {
 /// Hands an event to the browser, now or once it has finished what it is
 /// doing.
 pub(crate) fn post(e: Ev) {
+    if !matches!(e, Ev::Tick) {
+        wake();
+    }
     APP.with(|a| a.queue.borrow_mut().push_back(e));
     drain();
+}
+
+// How often the pages are looked at (Ev::Tick): often while something is
+// happening, seldom when nothing is, so an idle browser lets the Mac sleep
+// its CPU.
+const FAST: Duration = Duration::from_millis(60);
+const IDLE: Duration = Duration::from_millis(250);
+const AWAY: Duration = Duration::from_secs(1);
+/// After anything happens, the pages are looked at often for this long.
+const AWAKE_FOR: Duration = Duration::from_millis(1500);
+
+thread_local! {
+    static TICK: slint::Timer = slint::Timer::default();
+    static WOKEN: Cell<Option<Instant>> = const { Cell::new(None) };
+    static TICKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// For testing (debug.rs): ticks so far, and the time between them now.
+pub(crate) fn tick_stats() -> (u64, u128) {
+    (TICKS.with(|t| t.get()), TICK.with(|t| t.interval().as_millis()))
+}
+
+/// Something happened (the user, a page, AppKit): look at the pages often
+/// for a while.
+pub(crate) fn wake() {
+    WOKEN.with(|w| w.set(Some(Instant::now())));
+    pace(FAST);
+}
+
+fn pace(every: Duration) {
+    TICK.with(|t| {
+        if t.running() && t.interval() != every {
+            t.set_interval(every);
+        }
+    });
+}
+
+thread_local! {
+    /// The memory pressure last acted on, and when.
+    static PRESSURE: Cell<(Pressure, Option<Instant>)> = const { Cell::new((Pressure::Normal, None)) };
+}
+
+/// When the Mac gets short of memory, unload tabs that aren't being looked
+/// at: at once when it gets worse, then once in a while as more tabs go
+/// unused.
+fn watch_memory(b: &mut Browser<MacEngine>) {
+    let now = engine::memory_pressure();
+    let (last, at) = PRESSURE.with(|p| p.get());
+    let again = at.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+    if now > Pressure::Normal && (now > last || again) {
+        let n = b.memory_pressure(now);
+        if n > 0 {
+            eprintln!("kalpa-browser: memory {now:?}: unloaded {n} tab(s)");
+            b.sync_all();
+        }
+        PRESSURE.with(|p| p.set((now, Some(Instant::now()))));
+    } else if now == Pressure::Normal && last != Pressure::Normal {
+        PRESSURE.with(|p| p.set((now, None)));
+    }
+}
+
+/// After a tick: how soon the next one.
+fn next_pace(b: &Browser<MacEngine>) -> Duration {
+    let recent = WOKEN.with(|w| w.get().is_some_and(|t| t.elapsed() < AWAKE_FOR));
+    if recent || b.engine.busy() {
+        FAST
+    } else if b.engine.app_active() {
+        IDLE
+    } else {
+        AWAY
+    }
 }
 
 /// Runs `f` once the queue is empty, outside the browser.
@@ -135,6 +211,7 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
             }
         }
         Ev::Tick => {
+            TICKS.with(|t| t.set(t.get() + 1));
             for (tab, w) in b.engine.poll() {
                 b.web_event(tab, w);
             }
@@ -144,6 +221,8 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
             b.engine.attach_pending();
             debug::poll(b);
             b.tick();
+            watch_memory(b);
+            pace(next_pace(b));
         }
     }
 }
@@ -203,10 +282,12 @@ pub(crate) fn act(a: Action) {
 }
 
 pub fn main() {
-    // Pages, alerts and menus are AppKit's; the toolbar is winit's window.
+    // Pages, alerts and menus are AppKit's; the toolbar is winit's window,
+    // drawn on the GPU.
+    let renderer = std::env::var("KALPA_BROWSER_RENDERER").unwrap_or_else(|_| "skia".into());
     slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name("software".into())
+        .renderer_name(renderer)
         .with_winit_window_attributes_hook(|attrs| {
             use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
             attrs.with_titlebar_transparent(true).with_fullsize_content_view(true).with_title_hidden(true)
@@ -254,14 +335,13 @@ pub fn main() {
         drain();
     });
 
-    let tick = slint::Timer::default();
-    tick.start(slint::TimerMode::Repeated, Duration::from_millis(60), || post(Ev::Tick));
+    TICK.with(|t| t.start(slint::TimerMode::Repeated, FAST, || post(Ev::Tick)));
 
     slint::run_event_loop_until_quit().expect("running the browser");
     APP.with(|a| {
         if let Ok(mut b) = a.browser.try_borrow_mut() {
             if let Some(b) = b.as_mut() {
-                b.flush();
+                b.finish();
             }
         }
     });

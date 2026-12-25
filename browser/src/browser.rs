@@ -12,12 +12,27 @@ use crate::{
     profile::{self, Download, History, Profile, SavedTab, SavedWindow, Session},
     BarBookmark, ChromeBar, ChromeTab, Suggestion as UiSuggestion,
 };
-use slint::{Color, ModelRc, SharedString, VecModel};
+use slint::{Color, Model, ModelRc, SharedString, VecModel};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub type TabId = u64;
 pub type WinId = u64;
+
+/// How short of memory the system is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pressure {
+    Normal,
+    Warn,
+    Critical,
+}
+
+/// Memory saver: a tab hidden this long is unloaded...
+pub const SAVER_AFTER: Duration = Duration::from_secs(30 * 60);
+/// ...or this long, when the system is getting short of memory.
+pub const WARN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How often tabs are looked at for memory saver.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -96,6 +111,24 @@ pub trait Engine {
     /// answer with Browser::passkey_phone_done(req, ..). passkey_dismiss
     /// stops it all.
     fn passkey_phone(&mut self, _win: WinId, _v: &Self::View, _req: u64, _p: &Prompt, _phone: hybrid::Phone) {}
+    /// Puts a fresh view, which loads nothing yet, in `v`'s place for tab
+    /// `tab` and closes the old one: its page and the memory it holds go.
+    /// Keeps what `revive` needs to bring the page back (its history and
+    /// where it was scrolled). False if the engine can't; the tab keeps its
+    /// page.
+    fn replace_view(&mut self, _win: WinId, _tab: TabId, _v: &mut Self::View, _private: bool) -> bool {
+        false
+    }
+    /// Brings back in `v` the page `replace_view` kept for `tab`; false if
+    /// there is none (the browser loads the tab's address).
+    fn revive(&mut self, _tab: TabId, _v: &Self::View) -> bool {
+        false
+    }
+    /// Whether the page is doing something its user would miss if it were
+    /// unloaded: playing sound, or using the camera or microphone.
+    fn in_use(&mut self, _v: &Self::View) -> bool {
+        false
+    }
     /// A new native window holding `ui`.
     fn create_window(&mut self, win: WinId, ui: &ChromeBar, private: bool);
     fn close_window(&mut self, win: WinId);
@@ -256,6 +289,11 @@ pub struct Tab<V> {
     /// A restored tab loads its page when first shown.
     pub pending: Option<String>,
     pub find_status: String,
+    /// Its page was unloaded to free memory (it comes back when shown).
+    pub discarded: bool,
+    /// Since when the tab hasn't been its window's active tab; None while
+    /// it is.
+    pub hidden_since: Option<Instant>,
 }
 
 impl<V> Tab<V> {
@@ -293,7 +331,27 @@ pub struct Window<V> {
     pub info: Option<Info>,
     suggestions: Vec<omni::Suggestion>,
     suggesting: bool,
+    // The toolbar's lists, kept for the window's life: a new model, or a
+    // reset one, makes Slint build every row's widgets again.
     tab_model: std::rc::Rc<VecModel<ChromeTab>>,
+    bookmark_model: std::rc::Rc<VecModel<BarBookmark>>,
+    info_model: std::rc::Rc<VecModel<SharedString>>,
+}
+
+/// Puts `items` in `model`, changing only the rows that differ, so the
+/// widgets of the rest stay as they are.
+pub fn update_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
+    let len = items.len();
+    for (i, item) in items.into_iter().enumerate() {
+        match model.row_data(i) {
+            Some(old) if old == item => {}
+            Some(_) => model.set_row_data(i, item),
+            None => model.push(item),
+        }
+    }
+    while model.row_count() > len {
+        model.remove(model.row_count() - 1);
+    }
 }
 
 /// A site's letter and colour, the same as the internal pages' avatars.
@@ -321,6 +379,7 @@ pub struct Browser<E: Engine> {
     downloads_dirty: bool,
     downloads_seen: bool,
     last_save: Instant,
+    last_sweep: Instant,
     /// The last window the user acted in.
     pub focused: WinId,
     /// Site icons by host, and hosts already looked for this session.
@@ -356,6 +415,7 @@ impl<E: Engine> Browser<E> {
             downloads_dirty: false,
             downloads_seen: true,
             last_save: Instant::now(),
+            last_sweep: Instant::now(),
             focused: 0,
             icons: Default::default(),
             icon_fetched: Default::default(),
@@ -391,13 +451,11 @@ impl<E: Engine> Browser<E> {
         let host = profile::host(url).to_string();
         let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba, width, height);
         self.icons.insert(host.clone(), slint::Image::from_rgba8(buf));
-        let dir = self.profile.dir.join("icons");
-        let _ = std::fs::create_dir_all(&dir);
         let mut data = Vec::with_capacity(8 + rgba.len());
         data.extend_from_slice(&width.to_le_bytes());
         data.extend_from_slice(&height.to_le_bytes());
         data.extend_from_slice(rgba);
-        let _ = std::fs::write(dir.join(icon_file(&host)), data);
+        profile::write_file(&self.profile.dir.join("icons").join(icon_file(&host)), data);
     }
 
     // ------------------------------------------------------------ windows
@@ -420,10 +478,14 @@ impl<E: Engine> Browser<E> {
     pub fn open_window(&mut self, ui: ChromeBar, private: bool) -> WinId {
         let id = self.id();
         let tab_model = std::rc::Rc::new(VecModel::<ChromeTab>::default());
+        let bookmark_model = std::rc::Rc::new(VecModel::<BarBookmark>::default());
+        let info_model = std::rc::Rc::new(VecModel::<SharedString>::default());
         ui.set_tabs(ModelRc::from(tab_model.clone()));
+        ui.set_bookmarks(ModelRc::from(bookmark_model.clone()));
+        ui.set_info_actions(ModelRc::from(info_model.clone()));
         ui.set_private(private);
         self.engine.create_window(id, &ui, private);
-        self.windows.push(Window { id, ui, tabs: Vec::new(), active: 0, private, info: None, suggestions: Vec::new(), suggesting: false, tab_model });
+        self.windows.push(Window { id, ui, tabs: Vec::new(), active: 0, private, info: None, suggestions: Vec::new(), suggesting: false, tab_model, bookmark_model, info_model });
         self.focused = id;
         id
     }
@@ -464,7 +526,7 @@ impl<E: Engine> Browser<E> {
             self.session_dirty = true;
         }
         if self.windows.is_empty() {
-            self.flush();
+            self.finish();
             self.engine.quit();
         }
     }
@@ -505,6 +567,8 @@ impl<E: Engine> Browser<E> {
                 typed: None,
                 pending: lazy.then(|| target.clone()),
                 find_status: String::new(),
+                discarded: false,
+                hidden_since: Some(Instant::now()),
             },
         );
         if !lazy {
@@ -549,6 +613,8 @@ impl<E: Engine> Browser<E> {
                 typed: None,
                 pending: None,
                 find_status: String::new(),
+                discarded: false,
+                hidden_since: Some(Instant::now()),
             },
         );
         self.select(wi, at);
@@ -596,13 +662,22 @@ impl<E: Engine> Browser<E> {
                 let typed = w.ui.get_address().to_string();
                 old.typed = (typed != old.current_url()).then_some(typed);
             }
+            if w.active != ti {
+                old.hidden_since = Some(Instant::now());
+            }
         }
         w.active = ti;
         let win = w.id;
-        if let Some(url) = w.tabs[ti].pending.take() {
-            let v = &w.tabs[ti].view;
-            self.engine.load(v, &url);
-            w.tabs[ti].url = url;
+        let t = &mut w.tabs[ti];
+        t.hidden_since = None;
+        if let Some(url) = t.pending.take() {
+            // A discarded page comes back as it was if the engine kept it;
+            // otherwise (or a restored tab) its address loads.
+            let revived = std::mem::take(&mut t.discarded) && self.engine.revive(t.id, &t.view);
+            if !revived {
+                self.engine.load(&t.view, &url);
+            }
+            t.url = url;
         }
         let w = &mut self.windows[wi];
         self.engine.show_view(win, &w.tabs[ti].view);
@@ -675,10 +750,12 @@ impl<E: Engine> Browser<E> {
         }
     }
 
-    /// Everything the toolbar shows, from the window's state.
+    /// Everything the toolbar shows, from the window's state. Only what
+    /// changed is handed to Slint: this runs on every page event.
     pub fn sync(&mut self, wi: usize) {
         let downloads = self.downloads_indicator();
-        let urls: Vec<(String, String)> = self.profile.bookmarks.iter().take(16).map(|b| (b.url.clone(), b.title.clone())).collect();
+        let show_marks = self.profile.settings.bookmarks_bar;
+        let urls: Vec<(String, String)> = if show_marks { self.profile.bookmarks.iter().take(16).map(|b| (b.url.clone(), b.title.clone())).collect() } else { Vec::new() };
         let marks: Vec<BarBookmark> = urls
             .iter()
             .map(|(url, title)| {
@@ -688,7 +765,6 @@ impl<E: Engine> Browser<E> {
             .collect();
         let tab_urls: Vec<String> = self.windows.get(wi).map(|w| w.tabs.iter().map(|t| t.current_url().to_string()).collect()).unwrap_or_default();
         let tab_icons: Vec<slint::Image> = tab_urls.iter().map(|u| self.icon(u)).collect();
-        let show_marks = self.profile.settings.bookmarks_bar;
         let Some(w) = self.windows.get(wi) else { return };
         let items: Vec<ChromeTab> = w
             .tabs
@@ -699,15 +775,16 @@ impl<E: Engine> Browser<E> {
                 ChromeTab { title: t.display_title().into(), icon, letter, tint, loading: t.loading, crashed: t.crashed }
             })
             .collect();
-        w.tab_model.set_vec(items);
+        update_model(&w.tab_model, items);
         let ui = &w.ui;
         ui.set_active_tab(w.active as i32);
+        ui.set_spinning(w.tabs.iter().any(|t| t.loading));
         ui.set_downloads(downloads);
         ui.set_show_bookmarks(show_marks);
-        ui.set_bookmarks(ModelRc::new(VecModel::from(marks)));
+        update_model(&w.bookmark_model, marks);
         if let Some(i) = &w.info {
             ui.set_info_text(i.text.clone().into());
-            ui.set_info_actions(ModelRc::new(VecModel::from(i.actions.iter().map(SharedString::from).collect::<Vec<_>>())));
+            update_model(&w.info_model, i.actions.iter().map(SharedString::from).collect());
         } else {
             ui.set_info_text("".into());
         }
@@ -735,7 +812,7 @@ impl<E: Engine> Browser<E> {
         self.engine.set_title(w.id, &title);
     }
 
-    fn sync_all(&mut self) {
+    pub fn sync_all(&mut self) {
         for i in 0..self.windows.len() {
             self.sync(i);
         }
@@ -1057,7 +1134,7 @@ impl<E: Engine> Browser<E> {
             }
             Action::Quit => {
                 self.save_session();
-                self.flush();
+                self.finish();
                 self.engine.quit();
             }
         }
@@ -1086,6 +1163,19 @@ impl<E: Engine> Browser<E> {
         let Some((wi, ti)) = self.find_tab(tab) else { return };
         let private = self.windows[wi].private;
         let is_active = self.windows[wi].active == ti;
+        if let WebEvent::Progress(p) = e {
+            // Many a second while a page loads: only the bar moves, and in
+            // steps of 5% (it animates each step, a redraw a frame).
+            let w = &mut self.windows[wi];
+            w.tabs[ti].progress = p;
+            if is_active {
+                let shown = w.ui.get_progress() as f64;
+                if (p - shown).abs() >= 0.05 || p < shown || p >= 1.0 {
+                    w.ui.set_progress(p as f32);
+                }
+            }
+            return;
+        }
         let mut ended_page = false;
         {
             let t = &mut self.windows[wi].tabs[ti];
@@ -1123,7 +1213,10 @@ impl<E: Engine> Browser<E> {
                         self.profile.history.visit(&t.url, &t.title);
                         self.history_dirty = true;
                     }
-                    if t.url.starts_with("http") && self.icon_fetched.insert(profile::host(&t.url).to_string()) {
+                    // Not for private tabs: the fetch would go outside the
+                    // private data store (the Mac's shared NSURLSession, its
+                    // cookies and on-disk cache) and set_icon saves the icon.
+                    if !private && t.url.starts_with("http") && self.icon_fetched.insert(profile::host(&t.url).to_string()) {
                         self.engine.fetch_icon(tab, &t.view);
                     }
                 }
@@ -1170,6 +1263,8 @@ impl<E: Engine> Browser<E> {
             WebEvent::CloseRequest => self.close_tab(wi, ti),
             WebEvent::Message(m) => self.page_message(wi, ti, &m),
             WebEvent::Passkey { req, origin, json } => self.passkey_request(wi, ti, req, &origin, &json),
+            // set_icon writes the icon into the profile: none for private tabs.
+            WebEvent::Icon { .. } if private => {}
             WebEvent::Icon { width, height, rgba } => {
                 let url = self.windows[wi].tabs[ti].url.clone();
                 self.set_icon(&url, width, height, &rgba);
@@ -1234,6 +1329,7 @@ impl<E: Engine> Browser<E> {
                         self.engine.set_tracker_blocking(on);
                     }
                     "ask_where_to_save" => st.ask_where_to_save = v.as_bool().unwrap_or(false),
+                    "memory_saver" => st.memory_saver = v.as_bool().unwrap_or(true),
                     "zoom" => st.zoom = v.as_u64().unwrap_or(100).clamp(50, 300) as u32,
                     _ => {}
                 }
@@ -1403,7 +1499,8 @@ impl<E: Engine> Browser<E> {
 
     // ------------------------------------------------------------- upkeep
 
-    /// Every second or so: save what changed, update downloads.
+    /// Every second or so: save what changed, update downloads, free the
+    /// memory of tabs not used for a while.
     pub fn tick(&mut self) {
         if self.downloads_dirty {
             self.downloads_dirty = false;
@@ -1413,6 +1510,74 @@ impl<E: Engine> Browser<E> {
         if self.last_save.elapsed() > Duration::from_secs(5) {
             self.flush();
         }
+        if self.last_sweep.elapsed() > SWEEP_EVERY {
+            self.last_sweep = Instant::now();
+            if self.profile.settings.memory_saver {
+                self.discard_idle(SAVER_AFTER);
+            }
+        }
+    }
+
+    /// The system is short of memory (Pressure::Warn: getting low;
+    /// Critical: very low): unload pages that aren't being looked at.
+    /// Returns how many tabs were unloaded.
+    pub fn memory_pressure(&mut self, level: Pressure) -> usize {
+        match level {
+            Pressure::Normal => 0,
+            Pressure::Warn if self.profile.settings.memory_saver => self.discard_idle(WARN_AFTER),
+            Pressure::Warn => 0,
+            Pressure::Critical => self.discard_idle(Duration::ZERO),
+        }
+    }
+
+    /// Unloads every tab hidden for at least `after` (never a window's
+    /// active tab, one still loading, or one playing sound or using the
+    /// camera): it loads again, as it was, when shown.
+    pub fn discard_idle(&mut self, after: Duration) -> usize {
+        let mut n = 0;
+        for wi in 0..self.windows.len() {
+            for ti in 0..self.windows[wi].tabs.len() {
+                let w = &self.windows[wi];
+                let t = &w.tabs[ti];
+                let idle = t.hidden_since.is_some_and(|h| h.elapsed() >= after);
+                let asked = self.passkey_asks.iter().any(|a| a.tab == t.id);
+                if ti == w.active || !idle || t.discarded || t.pending.is_some() || t.loading || t.crashed || asked || t.current_url().is_empty() {
+                    continue;
+                }
+                if self.discard(wi, ti) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    fn discard(&mut self, wi: usize, ti: usize) -> bool {
+        let w = &mut self.windows[wi];
+        let (win, private) = (w.id, w.private);
+        let t = &mut w.tabs[ti];
+        if self.engine.in_use(&t.view) {
+            return false;
+        }
+        let url = t.current_url().to_string();
+        if !self.engine.replace_view(win, t.id, &mut t.view, private) {
+            return false;
+        }
+        if (t.zoom - 1.0).abs() > 0.001 {
+            self.engine.set_zoom(&t.view, t.zoom);
+        }
+        t.discarded = true;
+        t.pending = Some(url);
+        t.loading = false;
+        t.progress = 0.0;
+        t.find_status.clear();
+        true
+    }
+
+    /// Saves what changed and waits until it is on disk: before quitting.
+    pub fn finish(&mut self) {
+        self.flush();
+        profile::wait_saved();
     }
 
     pub fn flush(&mut self) {
@@ -1524,6 +1689,10 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         log: Rc<RefCell<Vec<String>>>,
+        /// Pages playing sound (in_use).
+        sounding: std::collections::HashSet<TabId>,
+        /// Pages replace_view kept.
+        kept: std::collections::HashSet<TabId>,
     }
 
     impl Engine for Fake {
@@ -1561,6 +1730,9 @@ mod tests {
         fn layout(&mut self, _w: WinId) {}
         fn set_tracker_blocking(&mut self, on: bool) {
             self.log.borrow_mut().push(format!("block {on}"));
+        }
+        fn fetch_icon(&mut self, tab: TabId, _v: &TabId) {
+            self.log.borrow_mut().push(format!("icon {tab}"));
         }
         fn clear_data(&mut self, what: &[String]) {
             self.log.borrow_mut().push(format!("clear {}", what.join(",")));
@@ -1603,6 +1775,19 @@ mod tests {
         fn passkey_phone(&mut self, _w: WinId, v: &TabId, req: u64, _p: &Prompt, phone: hybrid::Phone) {
             self.log.borrow_mut().push(format!("passkey-phone {v} {req} {}", &phone.qr[..6]));
         }
+        fn replace_view(&mut self, _w: WinId, tab: TabId, v: &mut TabId, _p: bool) -> bool {
+            self.log.borrow_mut().push(format!("replace {tab}"));
+            self.kept.insert(tab);
+            *v = tab;
+            true
+        }
+        fn revive(&mut self, tab: TabId, _v: &TabId) -> bool {
+            self.log.borrow_mut().push(format!("revive {tab}"));
+            self.kept.remove(&tab)
+        }
+        fn in_use(&mut self, v: &TabId) -> bool {
+            self.sounding.contains(v)
+        }
         fn create_window(&mut self, _w: WinId, _ui: &ChromeBar, _p: bool) {}
         fn close_window(&mut self, _w: WinId) {}
         fn quit(&mut self) {
@@ -1623,7 +1808,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kalpa-browser-core-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = Rc::new(RefCell::new(Vec::new()));
-        let mut b = Browser::new(Fake { log: log.clone() }, Profile::open(dir));
+        let mut b = Browser::new(Fake { log: log.clone(), ..Default::default() }, Profile::open(dir));
         let win = b.open_window(ChromeBar::new().unwrap(), false);
         (b, log, win)
     }
@@ -1741,6 +1926,36 @@ mod tests {
     }
 
     #[test]
+    fn private_tabs_neither_fetch_nor_save_site_icons() {
+        let (mut b, log, win) = browser("private-icons");
+        let icons = b.profile.dir.join("icons");
+        let px = vec![255u8; 2 * 2 * 4];
+        // A normal tab asks for the icon and keeps it.
+        let t = b.add_tab(win, Some("https://shown.test/"), false);
+        b.web_event(t, WebEvent::Url("https://shown.test/".into()));
+        b.web_event(t, WebEvent::Finished);
+        assert!(log.borrow().contains(&format!("icon {t}")));
+        b.web_event(t, WebEvent::Icon { width: 2, height: 2, rgba: px.clone() });
+        profile::wait_saved();
+        assert!(icons.join(icon_file("shown.test")).exists());
+        // A private one does neither, even if an icon comes anyway.
+        let p = b.open_window(ChromeBar::new().unwrap(), true);
+        let pt = b.add_tab(p, Some("https://secret.test/"), false);
+        b.web_event(pt, WebEvent::Url("https://secret.test/".into()));
+        b.web_event(pt, WebEvent::Finished);
+        assert!(!log.borrow().contains(&format!("icon {pt}")));
+        b.web_event(pt, WebEvent::Icon { width: 2, height: 2, rgba: px });
+        profile::wait_saved();
+        let saved: Vec<_> = std::fs::read_dir(&icons).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(saved, vec![std::ffi::OsString::from(icon_file("shown.test"))]);
+        // The private visit doesn't stop a normal tab fetching that icon later.
+        let t2 = b.add_tab(win, Some("https://secret.test/"), false);
+        b.web_event(t2, WebEvent::Url("https://secret.test/".into()));
+        b.web_event(t2, WebEvent::Finished);
+        assert!(log.borrow().contains(&format!("icon {t2}")));
+    }
+
+    #[test]
     fn suggestions_follow_typing() {
         let (mut b, log, win) = browser("suggest");
         b.add_tab(win, None, false);
@@ -1751,6 +1966,83 @@ mod tests {
         assert_eq!(b.win(win).unwrap().ui.get_suggestion(), 0);
         b.ui_event(win, UiEvent::PickSuggestion(0));
         assert!(log.borrow().iter().any(|l| l.ends_with(" https://github.com/") && l.starts_with("load")));
+    }
+
+    #[test]
+    fn toolbar_lists_change_only_the_rows_that_differ() {
+        let m = VecModel::from(vec![1, 2, 3]);
+        update_model(&m, vec![1, 5, 3, 4]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), vec![1, 5, 3, 4]);
+        update_model(&m, vec![1, 5]);
+        assert_eq!(m.iter().collect::<Vec<_>>(), vec![1, 5]);
+        update_model(&m, vec![]);
+        assert_eq!(m.row_count(), 0);
+    }
+
+    #[test]
+    fn progress_moves_only_the_bar() {
+        let (mut b, _log, win) = browser("progress");
+        let t = b.add_tab(win, Some("https://a.test/"), false);
+        b.web_event(t, WebEvent::Loading(true));
+        b.web_event(t, WebEvent::Progress(0.5));
+        let w = b.win(win).unwrap();
+        assert_eq!(w.ui.get_progress(), 0.5);
+        assert!(w.ui.get_spinning());
+        assert_eq!(w.tabs[0].progress, 0.5);
+        b.web_event(t, WebEvent::Loading(false));
+        assert!(!b.win(win).unwrap().ui.get_spinning());
+    }
+
+    #[test]
+    fn memory_saver_unloads_hidden_tabs_and_they_come_back() {
+        let (mut b, log, win) = browser("saver");
+        let open = |b: &mut Browser<Fake>, url: &str, background: bool| {
+            let t = b.add_tab(win, Some(url), background);
+            b.web_event(t, WebEvent::Url(url.into()));
+            b.web_event(t, WebEvent::Title(url.into()));
+            t
+        };
+        let a = open(&mut b, "https://a.test/", false);
+        let c = open(&mut b, "https://c.test/", true);
+        let d = open(&mut b, "https://d.test/", true);
+        b.engine.sounding.insert(d);
+        // Not hidden long enough, and memory isn't short: nothing goes.
+        assert_eq!(b.discard_idle(SAVER_AFTER), 0);
+        assert_eq!(b.memory_pressure(Pressure::Normal), 0);
+        // Short of memory: the hidden tab goes; the one in front and the
+        // one playing sound stay.
+        assert_eq!(b.memory_pressure(Pressure::Critical), 1);
+        let tab = |b: &Browser<Fake>, id: TabId| b.win(win).unwrap().tabs.iter().find(|t| t.id == id).map(|t| (t.discarded, t.pending.clone(), t.display_title())).unwrap();
+        assert_eq!(tab(&b, c), (true, Some("https://c.test/".into()), "https://c.test/".into()));
+        assert!(!tab(&b, a).0 && !tab(&b, d).0);
+        assert!(log.borrow().contains(&format!("replace {c}")));
+        // Unloaded again: nothing to do. The session still has it.
+        assert_eq!(b.memory_pressure(Pressure::Critical), 0);
+        assert!(b.session().windows[0].tabs.iter().any(|t| t.url == "https://c.test/"));
+        // Shown: it comes back as it was, rather than loading afresh.
+        log.borrow_mut().clear();
+        let ti = b.win(win).unwrap().tabs.iter().position(|t| t.id == c).unwrap();
+        b.ui_event(win, UiEvent::SelectTab(ti as i32));
+        assert!(log.borrow().contains(&format!("revive {c}")), "{:?}", log.borrow());
+        assert!(!log.borrow().iter().any(|l| l.starts_with(&format!("load {c}"))));
+        assert!(!tab(&b, c).0);
+        // Memory saver off: only a critical shortage unloads.
+        b.profile.settings.memory_saver = false;
+        assert_eq!(b.memory_pressure(Pressure::Warn), 0);
+        assert_eq!(b.discard_idle(Duration::ZERO), 1, "a.test, now hidden");
+    }
+
+    #[test]
+    fn leaving_the_new_tab_page_keeps_its_view() {
+        // The New Tab page stays up until the site arrives (a fresh view
+        // would show nothing until the site drew, ADR-0033).
+        let (mut b, log, win) = browser("keeps-view");
+        let t = b.add_tab(win, None, false);
+        b.web_event(t, WebEvent::Url(pages::NEWTAB.into()));
+        log.borrow_mut().clear();
+        b.ui_event(win, UiEvent::Navigate("example.com".into()));
+        assert!(log.borrow().iter().any(|l| l == &format!("load {t} https://example.com")), "{:?}", log.borrow());
+        assert!(!log.borrow().iter().any(|l| l.starts_with("replace")), "{:?}", log.borrow());
     }
 
     #[test]
