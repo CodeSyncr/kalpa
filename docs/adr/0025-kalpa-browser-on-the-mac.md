@@ -27,12 +27,12 @@ the browser accepts only from those pages' top frame. Tracker blocking is one li
 
 **On the Mac:**
 
-- The window is a winit window from Slint (software renderer) with a transparent, full-size title
+- The window is a winit window from Slint (drawn by Skia since ADR-0033) with a transparent, full-size title
   bar, so the tabs sit beside the traffic lights. The pages are `WKWebView`s in a view laid over the
   window under the toolbar; `ChromeBar.bar-height` says where.
 - Everything WebKit and AppKit report goes through one queue, so the browser is never re-entered
   while it is working. Page state (title, address, progress) is read every 60 ms rather than through
-  key-value observing.
+  key-value observing (how often: ADR-0033).
 - The menu bar has the usual Mac shortcuts; Edit (copy, paste) goes to whichever of the toolbar or
   the page has the keyboard. Alerts, file pickers and downloads are AppKit's and WebKit's own.
 - Pages are told the browser is Safari-compatible (`Version/26.0 Safari/605.1.15` after WebKit's

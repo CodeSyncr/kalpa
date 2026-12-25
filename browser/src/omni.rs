@@ -1,7 +1,7 @@
 //! The address field: search engines, and what it suggests as you type
 //! (pages from history and bookmarks, then a search).
 
-use crate::profile::{frecency, host, Profile};
+use crate::profile::{frecency_at, host, Profile};
 
 pub struct Engine {
     pub id: &'static str,
@@ -61,6 +61,25 @@ pub fn bare(url: &str) -> &str {
     u.strip_suffix('/').unwrap_or(u)
 }
 
+/// Whether `hay` contains `needle` (in lower case), whatever the case of
+/// `hay`; without allocating when both are ASCII, as addresses and most
+/// titles are (this runs over the whole history on every key).
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    if hay.is_ascii() && needle.is_ascii() {
+        let (h, n) = (hay.as_bytes(), needle.as_bytes());
+        return n.is_empty() || (h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)));
+    }
+    hay.to_lowercase().contains(needle)
+}
+
+/// Whether `hay` starts with `prefix` (in lower case), whatever its case.
+fn starts_ci(hay: &str, prefix: &str) -> bool {
+    if hay.is_ascii() && prefix.is_ascii() {
+        return hay.len() >= prefix.len() && hay.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes());
+    }
+    hay.to_lowercase().starts_with(prefix)
+}
+
 /// Up to `n` suggestions for `typed`: the best page whose address starts
 /// with it first (so Enter goes there), then a search, then other matches.
 pub fn suggest(p: &Profile, typed: &str, n: usize) -> Vec<Suggestion> {
@@ -69,38 +88,56 @@ pub fn suggest(p: &Profile, typed: &str, n: usize) -> Vec<Suggestion> {
         return Vec::new();
     }
     let words: Vec<&str> = t.split_whitespace().collect();
-    let mut scored: Vec<(f64, Suggestion)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for b in &p.bookmarks {
-        let hay = format!("{} {}", b.title.to_lowercase(), bare(&b.url).to_lowercase());
-        if words.iter().all(|w| hay.contains(w)) && seen.insert(b.url.clone()) {
-            let prefix = bare(&b.url).to_lowercase().starts_with(&t);
-            scored.push((if prefix { 1000.0 } else { 50.0 }, Suggestion { kind: Kind::Bookmark, title: b.title.clone(), detail: bare(&b.url).into(), url: b.url.clone() }));
+    let matches = |title: &str, url: &str| words.iter().all(|w| contains_ci(title, w) || contains_ci(bare(url), w));
+    // Scored first, by reference; only the few shown are made into
+    // suggestions (a short word matches most of a long history).
+    enum From {
+        Bookmark(usize),
+        History(usize),
+    }
+    let mut scored: Vec<(f64, From)> = Vec::new();
+    let mut marked = std::collections::HashSet::new();
+    for (i, b) in p.bookmarks.iter().enumerate() {
+        if matches(&b.title, &b.url) && marked.insert(b.url.as_str()) {
+            let prefix = starts_ci(bare(&b.url), &t);
+            scored.push((if prefix { 1000.0 } else { 50.0 }, From::Bookmark(i)));
         }
     }
-    for v in &p.history.visits {
-        if seen.contains(&v.url) {
+    let now = crate::profile::now();
+    for (i, v) in p.history.visits.iter().enumerate() {
+        if marked.contains(v.url.as_str()) || !matches(&v.title, &v.url) {
             continue;
         }
-        let b = bare(&v.url).to_lowercase();
-        let hay = format!("{} {}", v.title.to_lowercase(), b);
-        if !words.iter().all(|w| hay.contains(w)) {
-            continue;
-        }
-        let prefix = b.starts_with(&t) || host(&v.url).starts_with(&t);
+        let b = bare(&v.url);
+        let prefix = starts_ci(b, &t) || host(&v.url).starts_with(&t);
         // Prefer the site's front page among pages of a host that matched.
         let short = 1.0 / (1.0 + b.len() as f64 / 40.0);
-        let score = frecency(v) * if prefix { 20.0 } else { 1.0 } * (0.5 + short);
-        seen.insert(v.url.clone());
-        let title = if v.title.is_empty() { bare(&v.url).to_string() } else { v.title.clone() };
-        scored.push((score, Suggestion { kind: Kind::History, title, detail: bare(&v.url).into(), url: v.url.clone() }));
+        let score = frecency_at(v, now) * if prefix { 20.0 } else { 1.0 } * (0.5 + short);
+        scored.push((score, From::History(i)));
     }
+    // Stable: equal scores keep bookmarks first, then history in order.
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let url_of = |f: &From| match *f {
+        From::Bookmark(i) => p.bookmarks[i].url.as_str(),
+        From::History(i) => p.history.visits[i].url.as_str(),
+    };
+    let make = |f: &From| match *f {
+        From::Bookmark(i) => {
+            let b = &p.bookmarks[i];
+            Suggestion { kind: Kind::Bookmark, title: b.title.clone(), detail: bare(&b.url).into(), url: b.url.clone() }
+        }
+        From::History(i) => {
+            let v = &p.history.visits[i];
+            let title = if v.title.is_empty() { bare(&v.url).to_string() } else { v.title.clone() };
+            Suggestion { kind: Kind::History, title, detail: bare(&v.url).into(), url: v.url.clone() }
+        }
+    };
     let mut out: Vec<Suggestion> = Vec::new();
     let looks = crate::looks_like_address(typed);
     // A page that the typed text starts goes first, ready for Enter.
-    if let Some(pos) = scored.iter().position(|(_, s)| bare(&s.url).to_lowercase().starts_with(&t)) {
-        out.push(scored.remove(pos).1);
+    let first = scored.iter().position(|(_, f)| starts_ci(bare(url_of(f)), &t));
+    if let Some(pos) = first {
+        out.push(make(&scored[pos].1));
     } else if looks {
         if let Some(u) = crate::resolve(typed) {
             out.push(Suggestion { kind: Kind::Address, title: bare(&u).into(), detail: String::new(), url: u });
@@ -113,7 +150,8 @@ pub fn suggest(p: &Profile, typed: &str, n: usize) -> Vec<Suggestion> {
         detail: format!("Search {}", engine.name),
         url: search_url(engine.id, typed.trim()),
     });
-    out.extend(scored.into_iter().map(|(_, s)| s));
+    let room = n.saturating_sub(out.len());
+    out.extend(scored.iter().enumerate().filter(|(i, _)| Some(*i) != first).take(room).map(|(_, (_, f))| make(f)));
     out.truncate(n);
     out
 }
@@ -145,6 +183,18 @@ mod tests {
         let s = suggest(&profile(), "kalpa wiki", 6);
         assert_eq!(s[0].kind, Kind::Search);
         assert!(s[1].url.contains("Kalpa"));
+    }
+
+    #[test]
+    fn case_and_letters_beyond_ascii() {
+        let mut p = profile();
+        p.history.visit("https://münchen.example/Straße", "Über München");
+        p.history.visit("https://Example.ORG/Docs", "DOCS Home");
+        assert!(suggest(&p, "über", 6).iter().any(|x| x.url.contains("münchen")));
+        assert!(suggest(&p, "STRASSE straße", 6).iter().all(|x| !x.url.contains("münchen")), "both words must match");
+        let s = suggest(&p, "example.org/d", 6);
+        assert_eq!(s[0].url, "https://Example.ORG/Docs");
+        assert!(suggest(&p, "docs home", 6).iter().any(|x| x.url == "https://Example.ORG/Docs"));
     }
 
     #[test]

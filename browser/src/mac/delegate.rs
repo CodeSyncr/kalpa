@@ -27,6 +27,8 @@ define_class!(
     unsafe impl WKNavigationDelegate for WebDelegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_action(&self, wv: &WKWebView, action: &WKNavigationAction, handler: &DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            // A page is about to load: its progress is worth watching.
+            super::wake();
             let request = unsafe { action.request() };
             let Some(url) = request.URL() else {
                 handler.call((WKNavigationActionPolicy::Allow,));

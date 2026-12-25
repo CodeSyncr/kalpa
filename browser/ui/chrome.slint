@@ -36,6 +36,9 @@ export component Avatar inherits Rectangle {
     in property <string> letter;
     in property <color> tint;
     in property <bool> loading;
+    // The turning arc's angle: the window's one spinner clock, so every
+    // loading tab moves on the same frames.
+    in property <angle> spin;
     width: 16px;
     height: 16px;
     border-radius: self.width / 2;
@@ -64,7 +67,7 @@ export component Avatar inherits Rectangle {
         stroke-width: 2px;
         stroke-line-cap: round;
         fill: transparent;
-        transform-rotation: animation-tick() / 2.4ms * 1deg;
+        transform-rotation: root.spin;
     }
 }
 
@@ -72,6 +75,7 @@ component Tab inherits Rectangle {
     in property <ChromeTab> tab;
     in property <bool> active;
     in property <bool> dark;
+    in property <angle> spin;
     callback clicked();
     callback close();
     height: 34px;
@@ -97,6 +101,7 @@ component Tab inherits Rectangle {
             letter: root.tab.crashed ? "!" : root.tab.letter;
             tint: root.tab.crashed ? Tokens.warning : root.tab.tint;
             loading: root.tab.loading;
+            spin: root.spin;
         }
         Text {
             text: root.tab.title;
@@ -248,6 +253,12 @@ export component ChromeBar inherits Window {
     in property <bool> can-forward;
     in property <bool> loading;
     in property <float> progress;
+    // Some tab of the window is loading: its spinner turns. Stepped by a
+    // timer, 20 frames a second, not redrawn on every frame of the screen
+    // (animation-tick), which kept the whole window drawing while pages
+    // loaded.
+    in property <bool> spinning;
+    property <int> spin-step;
     // 0 the browser's own page or nothing, 1 https, 2 not secure
     in property <int> security;
     in-out property <string> address;
@@ -333,6 +344,12 @@ export component ChromeBar inherits Window {
     background: Tokens.base;
     default-font-family: root.font;
 
+    Timer {
+        interval: 50ms;
+        running: root.spinning;
+        triggered => { root.spin-step = mod(root.spin-step + 1, 18); }
+    }
+
     lay := VerticalLayout {
         alignment: start;
         // ------------------------------------------------------- tab strip
@@ -395,6 +412,7 @@ export component ChromeBar inherits Window {
                     tab: t;
                     dark: root.private;
                     active: i == root.active-tab;
+                    spin: root.spin-step * 20deg;
                     min-width: 72px;
                     max-width: 236px;
                     horizontal-stretch: 1;

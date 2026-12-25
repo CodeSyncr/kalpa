@@ -1,7 +1,9 @@
 //! What Kalpa Browser keeps between runs: history, bookmarks, settings, the
 //! open tabs, and recent downloads. Small JSON files in the profile folder
 //! ($XDG_DATA_HOME/kalpa-browser on Kalpa; ~/Library/Application
-//! Support/Kalpa Browser on macOS), each written whole and atomically.
+//! Support/Kalpa Browser on macOS), each written whole and atomically, by
+//! a thread of their own: a long history takes tens of milliseconds to
+//! write, which the browser's thread can't spare.
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -38,6 +40,44 @@ fn load<T: DeserializeOwned + Default>(p: &Path) -> T {
 
 fn save<T: Serialize>(p: &Path, v: &T) {
     let Ok(bytes) = serde_json::to_vec_pretty(v) else { return };
+    write_file(p, bytes);
+}
+
+enum Job {
+    /// Write the bytes the closure makes to the file, atomically.
+    Write(PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>),
+    /// Everything before this is on disk: say so.
+    Done(std::sync::mpsc::SyncSender<()>),
+}
+
+/// The profile's writer: one thread, so files are written in the order
+/// they were saved.
+fn writer() -> &'static std::sync::Mutex<std::sync::mpsc::Sender<Job>> {
+    static W: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+    W.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("profile writer".into())
+            .spawn(move || {
+                for job in rx {
+                    match job {
+                        Job::Write(p, make) => {
+                            if let Some(bytes) = make() {
+                                write_now(&p, &bytes);
+                            }
+                        }
+                        Job::Done(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .expect("starting the profile writer");
+        std::sync::Mutex::new(tx)
+    })
+}
+
+fn write_now(p: &Path, bytes: &[u8]) {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -45,6 +85,25 @@ fn save<T: Serialize>(p: &Path, v: &T) {
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, p);
     }
+}
+
+fn queue(job: Job) {
+    if let Ok(tx) = writer().lock() {
+        let _ = tx.send(job);
+    }
+}
+
+/// Writes `bytes` to `p` on the profile's writer.
+pub fn write_file(p: &Path, bytes: Vec<u8>) {
+    queue(Job::Write(p.to_path_buf(), Box::new(move || Some(bytes))));
+}
+
+/// Waits (a few seconds at most) until everything saved so far is on disk:
+/// before the browser quits.
+pub fn wait_saved() {
+    let (ack, done) = std::sync::mpsc::sync_channel(1);
+    queue(Job::Done(ack));
+    let _ = done.recv_timeout(std::time::Duration::from_secs(5));
 }
 
 // ------------------------------------------------------------------ history
@@ -153,7 +212,12 @@ impl History {
 
 /// How much a visit counts: often and lately.
 pub fn frecency(v: &Visit) -> f64 {
-    let days = ((now() - v.last).max(0) as f64) / 86_400.0;
+    frecency_at(v, now())
+}
+
+/// frecency, at time `now` (for scoring many visits at once).
+pub fn frecency_at(v: &Visit, now: i64) -> f64 {
+    let days = ((now - v.last).max(0) as f64) / 86_400.0;
     v.count as f64 / (1.0 + days / 7.0)
 }
 
@@ -187,6 +251,9 @@ pub struct Settings {
     /// Percent.
     pub zoom: u32,
     pub ask_where_to_save: bool,
+    /// Unload tabs not used for a while (browser::SAVER_AFTER), and sooner
+    /// when the system is short of memory.
+    pub memory_saver: bool,
 }
 
 impl Default for Settings {
@@ -198,6 +265,7 @@ impl Default for Settings {
             bookmarks_bar: true,
             zoom: 100,
             ask_where_to_save: false,
+            memory_saver: true,
         }
     }
 }
@@ -257,8 +325,11 @@ impl Profile {
         }
     }
 
+    /// The history goes to the writer as it is now; it is encoded there,
+    /// compactly (it can be megabytes).
     pub fn save_history(&self) {
-        save(&self.dir.join("history.json"), &self.history.visits);
+        let visits = self.history.visits.clone();
+        queue(Job::Write(self.dir.join("history.json"), Box::new(move || serde_json::to_vec(&visits).ok())));
     }
     pub fn save_bookmarks(&self) {
         save(&self.dir.join("bookmarks.json"), &self.bookmarks);
@@ -345,9 +416,59 @@ mod tests {
     }
 
     #[test]
+    fn saves_are_written_in_order() {
+        let d = std::env::temp_dir().join(format!("kalpa-browser-save-{}", std::process::id()));
+        let mut p = Profile::open(d.clone());
+        p.history.visit("https://a.test/", "A");
+        p.save_history();
+        p.history.visit("https://b.test/", "B");
+        p.save_history();
+        p.settings.zoom = 125;
+        p.save_settings();
+        wait_saved();
+        let q = Profile::open(d.clone());
+        assert_eq!(q.history.visits.len(), 2);
+        assert_eq!(q.settings.zoom, 125);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn settings_fill_in_missing_fields() {
         let s: Settings = serde_json::from_str(r#"{"search":"google"}"#).unwrap();
         assert_eq!(s.search, "google");
         assert!(s.block_trackers);
+    }
+}
+
+/// How long the work that grows with history takes at its largest:
+/// `cargo test --release -- --ignored --nocapture timings`.
+#[cfg(test)]
+mod timings {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn timings_with_a_full_history() {
+        let dir = std::env::temp_dir().join(format!("kalpa-probe-{}", std::process::id()));
+        let mut p = Profile::open(dir.clone());
+        for i in 0..20_000 {
+            p.history.visit(&format!("https://site{}.example.com/some/path/to/a/page/{i}?q=thing", i % 700), &format!("A page about thing number {i} on a site"));
+        }
+        let t = std::time::Instant::now();
+        p.save_history();
+        eprintln!("save_history, on the browser's thread: {:?}", t.elapsed());
+        wait_saved();
+        eprintln!("...and on disk: {:?}, {} bytes", t.elapsed(), std::fs::metadata(dir.join("history.json")).unwrap().len());
+        let t = std::time::Instant::now();
+        for q in ["s", "si", "sit", "site", "site1", "site12", "thing 5"] {
+            let _ = crate::omni::suggest(&p, q, 7);
+        }
+        eprintln!("suggest x7 keystrokes: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let _ = crate::pages::render(crate::pages::NEWTAB, &p, "x");
+        eprintln!("new tab page: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let _ = Profile::open(dir.clone());
+        eprintln!("open profile: {:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

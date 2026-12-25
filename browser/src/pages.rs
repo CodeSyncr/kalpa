@@ -151,6 +151,9 @@ function tiles(id, head, list) {
   if (!list.length) { box.remove(); document.getElementById(head).remove(); return; }
   for (const s of list) {
     const a = el("a", "tile"); a.href = s.url; a.title = s.url;
+    // A plain click goes through the browser, which opens the site in a
+    // fresh page rather than keeping this one (and its process) for Back.
+    a.onclick = (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); post({cmd: "navigate", text: s.url}); };
     a.append(avatar(s.url), el("span", "t", s.title || hostOf(s.url)));
     box.append(a);
   }
@@ -329,6 +332,10 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
       <label class="check"><input type="checkbox" id="c-cache" checked> Cached pages and images</label></div>
       <button class="danger" id="clear">Clear</button></div>
   </div>
+  <h2>Performance</h2>
+  <div class="card">
+    <div class="set"><div class="grow"><div class="title">Memory saver</div><div class="sub">Frees the memory of tabs you haven't looked at for a while, and sooner when your computer is short of memory. They load again, as they were, when you go back to them.</div></div><label class="switch"><input type="checkbox" id="memory_saver"><i></i></label></div>
+  </div>
   <h2>Downloads</h2>
   <div class="card">
     <div class="set"><div class="grow"><div class="title">Ask where to save each file</div><div class="sub" id="dl-dir"></div></div><label class="switch"><input type="checkbox" id="ask_where_to_save"><i></i></label></div>
@@ -341,7 +348,7 @@ const s = DATA.settings;
 const sel = document.getElementById("search");
 for (const e of DATA.engines) { const o = el("option", "", e.name); o.value = e.id; sel.append(o); }
 sel.value = s.search; document.getElementById("startup").value = s.startup; document.getElementById("zoom").value = String(s.zoom);
-for (const k of ["bookmarks_bar", "block_trackers", "ask_where_to_save"]) {
+for (const k of ["bookmarks_bar", "block_trackers", "ask_where_to_save", "memory_saver"]) {
   const c = document.getElementById(k); c.checked = !!s[k];
   c.onchange = () => post({cmd: "setting", key: k, value: c.checked});
 }

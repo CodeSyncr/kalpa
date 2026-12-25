@@ -33,8 +33,9 @@ pub fn fetch(tab: TabId, v: &WKWebView) {
 
 fn download(tab: TabId, href: &str) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(href)) else { return };
-    // NSURLSession answers on its own thread: hand the bytes back to the
-    // event loop, which decodes them.
+    // NSURLSession answers on its own thread. The image is decoded there
+    // (ImageIO and CoreGraphics may be used from any thread), so a large
+    // icon doesn't hold up the browser; only the pixels go to the event loop.
     let done = block2::RcBlock::new(move |data: *mut NSData, resp: *mut NSURLResponse, _err: *mut NSError| {
         let ok = unsafe { resp.as_ref() }
             .and_then(|r| r.downcast_ref::<objc2_foundation::NSHTTPURLResponse>())
@@ -43,11 +44,8 @@ fn download(tab: TabId, href: &str) {
         if !ok || bytes.is_empty() || bytes.len() > 2_000_000 {
             return;
         }
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some((w, h, rgba)) = decode(&bytes) {
-                post(Ev::Web(tab, WebEvent::Icon { width: w, height: h, rgba }));
-            }
-        });
+        let Some((width, height, rgba)) = decode(&bytes) else { return };
+        let _ = slint::invoke_from_event_loop(move || post(Ev::Web(tab, WebEvent::Icon { width, height, rgba })));
     });
     let task = unsafe { NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&url, &done) };
     task.resume();
@@ -132,5 +130,27 @@ fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
         Some((side as u32, side as u32, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A red picture, 4 wide and 2 high.
+    const PNG: [u8; 75] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0, 127, 168, 125, 99, 0, 0, 0, 18, 73,
+        68, 65, 84, 120, 218, 99, 184, 99, 163, 241, 31, 25, 51, 160, 11, 0, 0, 48, 85, 17, 249, 89, 234, 12, 96, 0, 0, 0, 0, 73, 69, 78, 68,
+        174, 66, 96, 130,
+    ];
+
+    #[test]
+    fn icons_decode_off_the_main_thread() {
+        // On another thread, as NSURLSession's: square, the picture centred.
+        let (w, h, px) = std::thread::spawn(|| super::decode(&PNG)).join().unwrap().expect("decoded");
+        assert_eq!((w, h), (4, 4));
+        let at = |x: usize, y: usize| px[(y * 4 + x) * 4..][..4].to_vec();
+        assert_eq!(at(0, 0)[3], 0, "above a wide picture is clear");
+        let mid = at(1, 1);
+        assert!(mid[3] == 255 && mid[0] > 200 && mid[1] < 90, "{mid:?}");
+        assert!(super::decode(b"not an image").is_none());
     }
 }

@@ -139,7 +139,7 @@ extern "C" fn on_wayland(_: *mut c_void) {
     with_app(|app| {
         if let Err(e) = app.read_wayland() {
             eprintln!("kalpa-browser: the Wayland connection closed: {e}");
-            app.browser.flush();
+            app.browser.finish();
             unsafe { ffi::kalpa_loop_quit() };
             return;
         }
@@ -220,7 +220,7 @@ impl App {
             }
         }
         if self.browser.windows.is_empty() {
-            self.browser.flush();
+            self.browser.finish();
             unsafe { ffi::kalpa_loop_quit() };
             return;
         }
@@ -699,7 +699,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     unsafe { ffi::kalpa_loop_run() };
     APP.with(|a| {
         if let Some(mut app) = a.borrow_mut().take() {
-            app.browser.flush();
+            app.browser.finish();
         }
     });
     let _ = std::fs::remove_file(socket_path());
