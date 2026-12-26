@@ -1,0 +1,17 @@
+// Anuvad's own C modules for building the Mac's Swift overlays (overlays.sh,
+// ADR-A007), where Apple's open-source releases have none: Darwin, the C
+// library and the kernel's interfaces, and MachO_Private.dyld, the private
+// dyld calls objc4's ObjectiveC overlay makes. overlays.sh puts this file,
+// with objc4's and libdispatch's own module maps, in one include folder.
+
+module Darwin [system] [extern_c] {
+  header "darwin.h"
+  export *
+}
+
+module MachO_Private [system] [extern_c] {
+  module dyld {
+    header "dyld-priv.h"
+    export *
+  }
+}

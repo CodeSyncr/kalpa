@@ -1,6 +1,6 @@
 # ADR-A007: Foundation, CoreFoundation and libdispatch for Mac programs (Phase A2)
 
-- Status: Accepted (2026-12-23)
+- Status: Accepted (2026-12-23); amendment accepted 2026-12-24
 - Date: 2026-12-23
 - Builds on: ANUVAD.md §3 and Phase A2, ADR-A001 (legal ground rules; amended here), A003 (how a Mac
   program runs), A004 (Darwin headers), A005 (the Swift runtime)
@@ -150,6 +150,50 @@ Not changed:
 - GNUstep and Darling stay out.
 - Nothing from the macOS SDK is shipped or built from. Checking symbol names against it on the
   build Mac is the only use.
+
+## Amendment (accepted 2026-12-24): step 2, as built
+
+Step 2 (Concurrency and the overlays) runs on arm64: A2's Concurrency, dispatch, Objective-C
+dispatch, lock, semaphore and terminal tests print what a Mac prints, and A1's 17 programs still do.
+Building it settled points the decision above left open, and found things to fix. **Decided:**
+
+1. **Where each overlay comes from.** All are from sources A001 already allows:
+   - `libswiftDarwin`: Swift **6.2.3**'s `stdlib/public/Platform`. It is the last release that has
+     Darwin's overlay; the rest of the runtime stays 6.3.3. Its module map (`Darwin` owns every
+     header `darwin.h` pulls in) and `MacTypes.h` are Anuvad's, in the SDK.
+   - `libswiftObjectiveC`: objc4's `ObjectiveC/ObjectiveC.swift`.
+   - `libswiftDispatch`: libdispatch's `src/swift`, without `Schedulers+DispatchQueue.swift`, which
+     makes queues Combine schedulers; it waits for Combine (A7).
+   - `libswift_Builtin_float` and `libswift_DarwinFoundation1`, `2` and `3`: the names macOS 26
+     splits Darwin's overlay into, which a program built for macOS 26 links. Each is a stub that
+     re-exports `libswiftDarwin`.
+2. **`libswiftCoreFoundation` moves to step 3**, with CoreFoundation itself.
+3. **Blocks are Objective-C objects**, as on a Mac. libclosure is built with `HAVE_OBJC=1`, with its
+   `data.m` classes (`__NSStackBlock__`, `__NSMallocBlock__` and the rest), linked upward to libobjc
+   as libdispatch's classes are. Swift retains a block with `objc_retain`, which sends it `-retain`;
+   without the classes the first `DispatchQueue.async` crashed. CoreFoundation will make `NSBlock`
+   their parent (step 3), as on a Mac.
+4. **Swift's dispatch executor uses nanoseconds.** It converts deadlines to Mach ticks itself, with
+   arm64 Macs' fixed timebase of 125/3, but Anuvad's Mach clock counts nanoseconds on both CPUs
+   (`mach_timebase_info` is 1/1), so `Task.sleep` ended 42 times early. Anuvad's Swift runtime takes
+   the branch Swift uses for Intel. The alternative, Mac-like 24 MHz ticks on arm64, would change
+   every clock in libSystem and libdispatch; programs that ask `mach_timebase_info` work either way.
+
+Fixed in libdispatch for Anuvad (`libdispatch.patch`); the first two are upstream bugs, to report:
+- Without kernel QoS support, `dispatch_get_global_queue` compared a `dispatch_qos_t` with
+  `qos_class_t` constants: `QOS_CLASS_MAINTENANCE` is 5, `DISPATCH_QOS_USER_INITIATED`, so
+  user-initiated work went to the background queues. Each class now has its own queues, as on a Mac.
+- Swift's cooperative queues, which a Mac's kernel provides, are concurrent queues here. Upstream
+  leaves their reference count at 0, but objects count from 1, so the first retain was taken for a
+  resurrection. They now hold one reference that is never released.
+- The Mac's `<sys/event.h>` gives signal sources `EV_DISPATCH`, which made their `signalfd`
+  one-shot, so a signal source saw only the first signal. They stay level-triggered, as on Linux.
+
+Also found: a counter in A2's Objective-C dispatch test was a plain `int` incremented from several
+threads at once, so a busy Mac could print "FAILED". It's atomic now, and waits up to 5 seconds.
+
+Still to do in step 2: the six math functions above (ADR-A006's amendment), Intel, the recipes, and
+the Kalpa VM runs.
 
 ## Consequences
 

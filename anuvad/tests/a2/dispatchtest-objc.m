@@ -10,9 +10,11 @@
 #import <objc/runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
-static int deallocs;
+/* Atomic: the 100 captured objects are freed on several threads at once. */
+static _Atomic int deallocs;
 
 @interface Tracked : NSObject
 @property int tag;
@@ -84,7 +86,8 @@ int main(void) {
 		}
 		dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
 		dispatch_barrier_sync(conc, ^{});
-		usleep(100000);
+		/* The last blocks may be freed just after the group is done: allow 5 s. */
+		for (int i = 0; i < 500 && deallocs < 100; i++) usleep(10000);
 		step("captured objects freed", deallocs == 100);
 
 		/* A source's handler under ARC. */

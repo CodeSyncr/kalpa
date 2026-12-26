@@ -104,7 +104,7 @@ index 4a12b88..2013989 100644
  #	define DISPATCH_EVENT_BACKEND_EPOLL 1
  #	define DISPATCH_EVENT_BACKEND_KEVENT 0
 diff --git a/src/event/event_epoll.c b/src/event/event_epoll.c
-index 2cd5379..572b205 100644
+index 2cd5379..958404d 100644
 --- a/src/event/event_epoll.c
 +++ b/src/event/event_epoll.c
 @@ -160,6 +160,10 @@ _dispatch_muxnote_create(dispatch_unote_t du, uint32_t events)
@@ -118,7 +118,21 @@ index 2cd5379..572b205 100644
  			manager_thread = pthread_self();
  			sigaddset(&signals_with_unotes, signo);
  			sigaction(signo, &sa, NULL);
-@@ -529,7 +533,12 @@ _dispatch_get_buffer_size(dispatch_muxnote_t dmn, bool writer)
+@@ -247,6 +251,13 @@ _dispatch_unote_required_events(dispatch_unote_t du)
+ 	}
+ 
+ 	if (dux_type(du._du)->dst_flags & EV_DISPATCH) {
++#if DISPATCH_ANUVAD
++		// The Mac's <sys/event.h> has EV_UDATA_SPECIFIC, so DISPATCH_EV_DIRECT
++		// brings signal sources EV_DISPATCH, which Linux's don't have. Nothing
++		// re-arms a signalfd (_dispatch_event_merge_signal): one-shot, it saw
++		// only the first signal.
++		if (du._du->du_filter != EVFILT_SIGNAL)
++#endif
+ 		events |= EPOLLONESHOT;
+ 	}
+ 
+@@ -529,7 +540,12 @@ _dispatch_get_buffer_size(dispatch_muxnote_t dmn, bool writer)
  		return 1;
  	}
  
@@ -131,7 +145,7 @@ index 2cd5379..572b205 100644
  		switch (errno) {
  		case EINVAL:
  		case ENOTTY:
-@@ -624,6 +633,13 @@ _dispatch_event_loop_drain(uint32_t flags)
+@@ -624,6 +640,13 @@ _dispatch_event_loop_drain(uint32_t flags)
  	int i, r;
  	int timeout = (flags & KEVENT_FLAG_IMMEDIATE) ? 0 : -1;
  
@@ -146,7 +160,7 @@ index 2cd5379..572b205 100644
  	r = epoll_wait(_dispatch_epfd, ev, countof(ev), timeout);
  	if (unlikely(r == -1)) {
 diff --git a/src/init.c b/src/init.c
-index 6bc3a16..8f8f013 100644
+index 6bc3a16..bc52363 100644
 --- a/src/init.c
 +++ b/src/init.c
 @@ -26,8 +26,10 @@
@@ -160,7 +174,23 @@ index 6bc3a16..8f8f013 100644
  
  #ifdef __linux__
  // The clang compiler in Ubuntu 18.04 has a bug that causes it to crash
-@@ -477,6 +479,11 @@ dispatch_get_current_queue(void)
+@@ -347,9 +349,15 @@ struct dispatch_queue_global_s _dispatch_root_queues[] = {
+ #else /* DISPATCH_USE_COOPERATIVE_WORKQUEUE */
+ 	/* We initialize the rest of the fields in
+ 	 * _dispatch_cooperative_root_queue_init_fallback */
++	/* Anuvad: one reference each, never released. Objects count from 1
++	 * (_os_object_alloc_realized), so at 0 the first retain was taken for a
++	 * resurrection. They can't be global objects: _dispatch_lane_push
++	 * retains its queue without the global check. */
+ #define _DISPATCH_COOPERATIVE_ROOT_QUEUE_ENTRY(n, flags, ...)  \
+ 	[_DISPATCH_ROOT_QUEUE_IDX(n, flags)] = { \
+ 		.do_vtable = DISPATCH_VTABLE(queue_concurrent), \
++		.do_ref_cnt = 1, \
++		.do_xref_cnt = 1, \
+ 		.dq_priority = flags | ((flags & DISPATCH_PRIORITY_FLAG_FALLBACK) ? \
+ 				_dispatch_priority_make_fallback(DISPATCH_QOS_##n) : \
+ 				_dispatch_priority_make(DISPATCH_QOS_##n, 0)), \
+@@ -477,6 +485,11 @@ dispatch_get_current_queue(void)
  
  // DISPATCH_QUEUE_CONCURRENT resp. _dispatch_queue_attr_concurrent is aliased
  // to array member [0] and their properties must match!
@@ -172,7 +202,7 @@ index 6bc3a16..8f8f013 100644
  const struct dispatch_queue_attr_s _dispatch_queue_attrs[] = {
  	[0 ... DISPATCH_QUEUE_ATTR_COUNT - 1] = {
  		DISPATCH_GLOBAL_OBJECT_HEADER(queue_attr),
-@@ -688,7 +695,7 @@ DISPATCH_VTABLE_INSTANCE(queue_attr,
+@@ -688,7 +701,7 @@ DISPATCH_VTABLE_INSTANCE(queue_attr,
  	.do_invoke      = _dispatch_object_no_invoke,
  );
  
@@ -181,7 +211,7 @@ index 6bc3a16..8f8f013 100644
  DISPATCH_VTABLE_INSTANCE(mach_msg,
  	.do_type        = DISPATCH_MACH_MSG_TYPE,
  	.do_dispose     = _dispatch_mach_msg_dispose,
-@@ -896,7 +903,7 @@ DISPATCH_VTABLE_INSTANCE(channel,
+@@ -896,7 +909,7 @@ DISPATCH_VTABLE_INSTANCE(channel,
  	.dq_push        = _dispatch_lane_push,
  );
  
@@ -237,7 +267,7 @@ index 4a3f1a8..817ab5d 100644
  
  - (void)dealloc {
 diff --git a/src/queue.c b/src/queue.c
-index 1dba770..816d2b6 100644
+index 1dba770..823a43d 100644
 --- a/src/queue.c
 +++ b/src/queue.c
 @@ -19,7 +19,7 @@
@@ -267,7 +297,18 @@ index 1dba770..816d2b6 100644
  	DC_VTABLE_ENTRY(MACH_IPC_HANDOFF,
  		.do_invoke = _dispatch_mach_ipc_handoff_invoke),
  #endif
-@@ -7862,10 +7862,10 @@ DISPATCH_ALWAYS_INLINE
+@@ -2867,7 +2867,9 @@ _dispatch_lane_create_with_target(const char *label, dispatch_queue_attr_t dqa,
+ 	//
+ 
+ 	dispatch_qos_t qos = dqai.dqai_qos;
+-#if !HAVE_PTHREAD_WORKQUEUE_QOS
++	// Anuvad: there are root queues for all six QoS classes, so a queue
++	// keeps the class it asked for, as on a Mac.
++#if !HAVE_PTHREAD_WORKQUEUE_QOS && !DISPATCH_ANUVAD
+ 	if (qos == DISPATCH_QOS_USER_INTERACTIVE) {
+ 		dqai.dqai_qos = qos = DISPATCH_QOS_USER_INITIATED;
+ 	}
+@@ -7862,10 +7864,10 @@ DISPATCH_ALWAYS_INLINE
  static inline bool
  _dispatch_runloop_handle_is_valid(dispatch_runloop_handle_t handle)
  {
@@ -281,7 +322,7 @@ index 1dba770..816d2b6 100644
  #elif defined(_WIN32)
  	return handle != NULL;
  #else
-@@ -7877,9 +7877,9 @@ DISPATCH_ALWAYS_INLINE
+@@ -7877,9 +7879,9 @@ DISPATCH_ALWAYS_INLINE
  static inline dispatch_runloop_handle_t
  _dispatch_runloop_queue_get_handle(dispatch_lane_t dq)
  {
@@ -293,7 +334,7 @@ index 1dba770..816d2b6 100644
  	// decode: 0 is a valid fd, so offset by 1 to distinguish from NULL
  	return ((dispatch_runloop_handle_t)(uintptr_t)dq->do_ctxt) - 1;
  #elif defined(_WIN32)
-@@ -7894,9 +7894,9 @@ static inline void
+@@ -7894,9 +7896,9 @@ static inline void
  _dispatch_runloop_queue_set_handle(dispatch_lane_t dq,
  		dispatch_runloop_handle_t handle)
  {
@@ -305,7 +346,7 @@ index 1dba770..816d2b6 100644
  	// encode: 0 is a valid fd, so offset by 1 to distinguish from NULL
  	dq->do_ctxt = (void *)(uintptr_t)(handle + 1);
  #elif defined(_WIN32)
-@@ -7914,7 +7914,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+@@ -7914,7 +7916,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
  
  	_dispatch_fork_becomes_unsafe();
  
@@ -314,7 +355,7 @@ index 1dba770..816d2b6 100644
  	mach_port_options_t opts = {
  		.flags = MPO_CONTEXT_AS_GUARD | MPO_STRICT | MPO_INSERT_SEND_RIGHT,
  	};
-@@ -7932,7 +7932,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
+@@ -7932,7 +7934,7 @@ _dispatch_runloop_queue_handle_init(void *ctxt)
  	(void)dispatch_assume_zero(kr);
  
  	handle = mp;
@@ -323,7 +364,7 @@ index 1dba770..816d2b6 100644
  	int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
  	if (fd == -1) {
  		int err = errno;
-@@ -7979,14 +7979,14 @@ _dispatch_runloop_queue_handle_dispose(dispatch_lane_t dq)
+@@ -7979,14 +7981,14 @@ _dispatch_runloop_queue_handle_dispose(dispatch_lane_t dq)
  		return;
  	}
  	dq->do_ctxt = NULL;
@@ -340,7 +381,7 @@ index 1dba770..816d2b6 100644
  	int rc = close(handle);
  	(void)dispatch_assume_zero(rc);
  #elif defined(_WIN32)
-@@ -8007,7 +8007,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
+@@ -8007,7 +8009,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
  	}
  
  	_dispatch_trace_runtime_event(worker_request, dq, 1);
@@ -349,7 +390,7 @@ index 1dba770..816d2b6 100644
  	mach_port_t mp = handle;
  	kern_return_t kr = _dispatch_send_wakeup_runloop_thread(mp, 0);
  	switch (kr) {
-@@ -8019,7 +8019,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
+@@ -8019,7 +8021,7 @@ _dispatch_runloop_queue_class_poke(dispatch_lane_t dq)
  		(void)dispatch_assume_zero(kr);
  		break;
  	}
@@ -358,7 +399,7 @@ index 1dba770..816d2b6 100644
  	int result;
  	do {
  		result = eventfd_write(handle, 1);
-@@ -8663,6 +8663,14 @@ _dispatch_root_queues_init_once(void *context DISPATCH_UNUSED)
+@@ -8663,6 +8665,14 @@ _dispatch_root_queues_init_once(void *context DISPATCH_UNUSED)
  #if DISPATCH_USE_INTERNAL_WORKQUEUE
  	size_t i;
  	for (i = 0; i < DISPATCH_ROOT_QUEUE_COUNT; i++) {
@@ -373,6 +414,18 @@ index 1dba770..816d2b6 100644
  		_dispatch_root_queue_init_pthread_pool(&_dispatch_root_queues[i], 0,
  				_dispatch_root_queues[i].dq_priority);
  	}
+@@ -8773,7 +8783,10 @@ dispatch_get_global_queue(intptr_t priority, uintptr_t flags)
+ 	}
+ 
+ 	dispatch_qos_t qos = _dispatch_qos_from_queue_priority(priority);
+-#if !HAVE_PTHREAD_WORKQUEUE_QOS
++	// Anuvad: each QoS class has its own global queues, as on a Mac. (This
++	// compares a dispatch_qos_t with qos_class_t values: QOS_CLASS_MAINTENANCE
++	// is 5, DISPATCH_QOS_USER_INITIATED, so user-initiated got background's.)
++#if !HAVE_PTHREAD_WORKQUEUE_QOS && !DISPATCH_ANUVAD
+ 	if (qos == QOS_CLASS_MAINTENANCE) {
+ 		qos = DISPATCH_QOS_BACKGROUND;
+ 	} else if (qos == QOS_CLASS_USER_INTERACTIVE) {
 diff --git a/src/shims/lock.h b/src/shims/lock.h
 index a5639ee..9dce189 100644
 --- a/src/shims/lock.h

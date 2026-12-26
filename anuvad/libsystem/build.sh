@@ -8,8 +8,8 @@
 # From Apple's releases (ADR-A004): LIBCLOSURE's Blocks runtime, and XNU's
 # Mach error strings (libsyscall/mach), as libsystem_blocks and
 # libsystem_kernel have them. The math and <fenv.h> functions are LLVM
-# libc's, from the same tree (ADR-A006), and on x86_64 MUSL, a musl source
-# tree, gives the 80-bit long double functions LLVM's libc lacks.
+# libc's, from the same tree (ADR-A006); MUSL, a musl source tree, gives
+# those LLVM's libc lacks (A006's amendment), on Intel most of the 80-bit ones.
 # LIBDISPATCH is Apple's libdispatch, built in as a Mac's libSystem
 # re-exports libsystem_dispatch (ADR-A007); OBJC4's runtime headers give its
 # Objective-C classes theirs.
@@ -27,7 +27,7 @@ CC=${CC:-clang}
 : "${XNU:?set XNU to Apple's xnu sources}"
 : "${LIBDISPATCH:?set LIBDISPATCH to Apple's libdispatch sources}"
 : "${OBJC4:?set OBJC4 to Apple's objc4 sources}"
-[ "$arch" = arm64 ] || : "${MUSL:?set MUSL to a musl source tree}"
+: "${MUSL:?set MUSL to a musl source tree}"
 resdir=$($CC -print-resource-dir)
 obj=$out/obj-$arch
 mkdir -p "$obj" "$out/usr/lib"
@@ -98,49 +98,82 @@ for c in "$here"/src/*.cpp; do
 	objs="$objs $o"
 done
 
-# Intel's 80-bit long double functions that LLVM's libc lacks, from musl
-# (ADR-A006). Its C files are built with musl's own floating-point flags
-# against the Mac SDK, with musl/ standing in for the two headers of musl's
-# that they need.
+# The math functions LLVM's libc lacks, from musl (ADR-A006 and its
+# amendment): on both CPUs the double hyperbolic functions, erf and erfc
+# (erfcf is erfc's, in libm.cpp), lgamma, and the Bessel functions (with musl's helpers,
+# which stay hidden), and pow, as LLVM's is inaccurate; on Intel, the 80-bit
+# ones too. Its C files are built with musl's own floating-point flags
+# against the SDK, with musl/ standing in for the two headers of musl's that
+# they need.
+m=$MUSL/src/math
+musl="acosh asinh atanh cosh sinh tanh __expo2 erf lgamma_r signgam j0 j1 jn __sin
+  __cos pow pow_data exp_data __math_oflow __math_uflow __math_xflow __math_invalid __math_divzero"
 if [ "$arch" = x86_64 ]; then
-	m=$MUSL/src/math
+	musl="$musl sinl cosl tanl __sinl __cosl __tanl __rem_pio2l __rem_pio2_large fmal acoshl asinhl atanhl
+  coshl sinhl tanhl powl cbrtl hypotl erfl lgammal tgammal __polevll"
 	# musl/*.patch fix musl bugs; a patched file is built from a copy.
 	cp "$m/fmal.c" "$obj/musl-fmal.c"
 	patch -s "$obj/musl-fmal.c" "$here/musl/fmal-negative-subnormal.patch"
-	for s in sinl cosl __sinl __cosl __rem_pio2l __rem_pio2_large fmal; do
-		c=$m/$s.c
-		[ -f "$obj/musl-$s.c" ] && c=$obj/musl-$s.c
-		o=$obj/musl-$s.o
-		$CC $common -std=c99 -include "$here/musl/prelude.h" -I"$here/musl" -iquote "$MUSL/src/internal" \
-			-iquote "$MUSL/arch/generic" -frounding-math -ffp-contract=off -fno-builtin -w -c "$c" -o "$o"
-		objs="$objs $o"
-	done
-	# expl, exp2l (with expm1l), logl, log2l and log10l are x87 code, written
-	# for ELF. Mach-O gives C names a leading underscore, has no .type, and
-	# calls within a library directly rather than through a PLT; the
-	# instructions are unchanged. -x assembler: for Mac targets clang would
-	# otherwise run the C preprocessor, which reads musl's "# if" comments.
-	for s in expl exp2l logl log2l log10l; do
+fi
+for s in $musl; do
+	c=$m/$s.c
+	[ -f "$obj/musl-$s.c" ] && c=$obj/musl-$s.c
+	# Functions libSystem has from elsewhere, or wraps (libm.cpp), are
+	# renamed and hidden; lgamma_r and lgammal_r are libm.cpp's.
+	only=
+	case $s in
+	j1 | asinh | atanh) only="-include $here/musl/wrapped.h" ;;
+	lgamma_r) only="-DANUVAD_NO_ALIAS" ;;
+	lgammal) only="-include $here/musl/wrapped.h -DANUVAD_NO_ALIAS" ;;
+	tgammal) only="-include $here/musl/wrapped.h" ;;
+	esac
+	o=$obj/musl-$s.o
+	$CC $common -std=c99 -include "$here/musl/prelude.h" $only -I"$here/musl" -iquote "$MUSL/src/internal" \
+		-iquote "$MUSL/arch/generic" -frounding-math -ffp-contract=off -fno-builtin -w -c "$c" -o "$o"
+	objs="$objs $o"
+done
+if [ "$arch" = x86_64 ]; then
+	# These are x87 code, written for ELF. Mach-O gives C names a leading
+	# underscore, has no .type, and calls within a library directly rather
+	# than through a PLT; the instructions are unchanged. exp2l.s has expm1l
+	# too. -x assembler: for Mac targets clang would otherwise run the C
+	# preprocessor, which reads musl's "# if" comments.
+	for s in expl exp2l logl log2l log10l acosl asinl atanl atan2l log1pl; do
 		script='/^\.type /d; s/^\.global /.globl _/; s/([A-Za-z_][A-Za-z0-9_]*)@PLT/_\1/g'
 		for g in $(sed -n 's/^\.global //p' "$m/x86_64/$s.s"); do
 			script="$script; s/^$g:/_$g:/"
 		done
 		sed -E "$script" "$m/x86_64/$s.s" > "$obj/musl-$s.s"
+		if [ $s = exp2l ]; then # expm1l is libm.cpp's, which has this one's for x < 1
+			{ echo '.private_extern ___anuvad_musl_expm1l'
+			  sed 's/_expm1l/___anuvad_musl_expm1l/g' "$obj/musl-$s.s"; } > "$obj/musl-$s.s.new"
+			mv "$obj/musl-$s.s.new" "$obj/musl-$s.s"
+		fi
 		$CC -target $arch-apple-macos13 -x assembler -c "$obj/musl-$s.s" -o "$obj/musl-$s.o"
 		objs="$objs $obj/musl-$s.o"
 	done
 fi
 
-# The Blocks runtime, built as for a Mac without Objective-C (HAVE_OBJC=0):
-# a block isn't an Objective-C object yet. On a Mac, libsystem_blocks makes
-# blocks instances of classes in data.m, linked upward to libobjc.
-for s in runtime.cpp data.c generic_helpers.c; do
-	o=$obj/blocks-${s%.*}.o
+# The Blocks runtime, built as a Mac's libsystem_blocks is (HAVE_OBJC=1):
+# a block is an Objective-C object, an instance of one of data.m's classes,
+# so objc_retain and Swift's retains work on it. Those classes are
+# NSObject's, linked upward to libobjc as libdispatch's are; CoreFoundation
+# later makes NSBlock their parent, as on a Mac. Blocks.alias names each
+# class's _NSConcrete* symbol, the one compiled blocks point to. ld64.lld
+# keeps an -alias of a hidden symbol hidden, where ld64 exports it, so the
+# aliases are set in assembly beside the classes.
+{
+	echo "#include \"$LIBCLOSURE/data.m\""
+	sed -n 's/^\([_$A-Za-z0-9]*\) *\([_$A-Za-z0-9]*\)$/__asm__(".globl \2\\n.set \2, \1");/p' "$LIBCLOSURE/Blocks.alias"
+} > "$obj/blocks-data.m"
+for s in "$LIBCLOSURE/runtime.cpp" "$obj/blocks-data.m" "$LIBCLOSURE/generic_helpers.c"; do
+	o=$obj/blocks-$(basename "${s%.*}" | sed 's/^blocks-//').o
 	case $s in
 	*.cpp) lang="-nostdinc++ -isystem $SDK/usr/include/c++/v1 -std=c++17 -fno-rtti" ;;
+	*.m) lang="-std=gnu11 -fno-objc-arc -I$obj/objc-include" ;;
 	*) lang="-std=c11" ;;
 	esac
-	$CC $lang $common -DHAVE_OBJC=0 -DHAVE_UNWIND=1 -fexceptions -w -c "$LIBCLOSURE/$s" -o "$o"
+	$CC $lang $common -DHAVE_OBJC=1 -DHAVE_UNWIND=1 -fexceptions -w -c "$s" -o "$o"
 	objs="$objs $o"
 done
 

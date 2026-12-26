@@ -54,6 +54,29 @@ API int bcmp(const void *a, const void *b, size_t n) { return memcmp(a, b, n); }
 API void bzero(void *d, size_t n) { memset(d, 0, n); }
 API void bcopy(const void *s, void *d, size_t n) { memmove(d, s, n); }
 
+/* C11's memset_s (Annex K), which Swift's Concurrency calls to clear task
+ * memory: the compiler may not drop it, since memset here isn't the
+ * compiler's builtin to it. RSIZE_MAX is SIZE_MAX >> 1, as on a Mac. */
+API int memset_s(void *s, size_t smax, int c, size_t n)
+{
+	const size_t rsize_max = SIZE_MAX >> 1;
+	int err = 0;
+	if (!s)
+		return EINVAL;
+	if (smax > rsize_max)
+		return E2BIG;
+	if (n > rsize_max) {
+		err = E2BIG;
+		n = smax;
+	}
+	if (n > smax) {
+		err = EOVERFLOW;
+		n = smax;
+	}
+	memset(s, c, n);
+	return err;
+}
+
 API void *memchr(const void *s, int c, size_t n)
 {
 	const unsigned char *p = s;

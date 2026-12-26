@@ -54,29 +54,137 @@ typedef double double_t;
 #define islessgreater(x, y) __builtin_islessgreater((x), (y))
 #define isunordered(x, y) __builtin_isunordered((x), (y))
 
-/* f(x) for double, float and long double. */
-#define __ANUVAD_M1(f) \
-	extern double f(double); \
-	extern float f##f(float); \
-	extern long double f##l(long double);
-/* f(x, y) */
-#define __ANUVAD_M2(f) \
-	extern double f(double, double); \
-	extern float f##f(float, float); \
-	extern long double f##l(long double, long double);
-
-__ANUVAD_M1(acos) __ANUVAD_M1(asin) __ANUVAD_M1(atan) __ANUVAD_M2(atan2)
-__ANUVAD_M1(cos) __ANUVAD_M1(sin) __ANUVAD_M1(tan)
-__ANUVAD_M1(acosh) __ANUVAD_M1(asinh) __ANUVAD_M1(atanh)
-__ANUVAD_M1(cosh) __ANUVAD_M1(sinh) __ANUVAD_M1(tanh)
-__ANUVAD_M1(exp) __ANUVAD_M1(exp2) __ANUVAD_M1(expm1)
-__ANUVAD_M1(log) __ANUVAD_M1(log10) __ANUVAD_M1(log2) __ANUVAD_M1(log1p) __ANUVAD_M1(logb)
-__ANUVAD_M1(fabs) __ANUVAD_M1(cbrt) __ANUVAD_M2(hypot) __ANUVAD_M2(pow) __ANUVAD_M1(sqrt)
-__ANUVAD_M1(erf) __ANUVAD_M1(erfc) __ANUVAD_M1(lgamma) __ANUVAD_M1(tgamma)
-__ANUVAD_M1(ceil) __ANUVAD_M1(floor) __ANUVAD_M1(nearbyint) __ANUVAD_M1(rint)
-__ANUVAD_M1(round) __ANUVAD_M1(trunc)
-__ANUVAD_M2(fmod) __ANUVAD_M2(remainder) __ANUVAD_M2(copysign) __ANUVAD_M2(nextafter)
-__ANUVAD_M2(fdim) __ANUVAD_M2(fmax) __ANUVAD_M2(fmin)
+/* f(x) and f(x, y) for double, float and long double, spelled out: Swift's
+ * importer leaves out what a macro pastes a name together for (anuvad/swift). */
+extern double acos(double);
+extern float acosf(float);
+extern long double acosl(long double);
+extern double asin(double);
+extern float asinf(float);
+extern long double asinl(long double);
+extern double atan(double);
+extern float atanf(float);
+extern long double atanl(long double);
+extern double atan2(double, double);
+extern float atan2f(float, float);
+extern long double atan2l(long double, long double);
+extern double cos(double);
+extern float cosf(float);
+extern long double cosl(long double);
+extern double sin(double);
+extern float sinf(float);
+extern long double sinl(long double);
+extern double tan(double);
+extern float tanf(float);
+extern long double tanl(long double);
+extern double acosh(double);
+extern float acoshf(float);
+extern long double acoshl(long double);
+extern double asinh(double);
+extern float asinhf(float);
+extern long double asinhl(long double);
+extern double atanh(double);
+extern float atanhf(float);
+extern long double atanhl(long double);
+extern double cosh(double);
+extern float coshf(float);
+extern long double coshl(long double);
+extern double sinh(double);
+extern float sinhf(float);
+extern long double sinhl(long double);
+extern double tanh(double);
+extern float tanhf(float);
+extern long double tanhl(long double);
+extern double exp(double);
+extern float expf(float);
+extern long double expl(long double);
+extern double exp2(double);
+extern float exp2f(float);
+extern long double exp2l(long double);
+extern double expm1(double);
+extern float expm1f(float);
+extern long double expm1l(long double);
+extern double log(double);
+extern float logf(float);
+extern long double logl(long double);
+extern double log10(double);
+extern float log10f(float);
+extern long double log10l(long double);
+extern double log2(double);
+extern float log2f(float);
+extern long double log2l(long double);
+extern double log1p(double);
+extern float log1pf(float);
+extern long double log1pl(long double);
+extern double logb(double);
+extern float logbf(float);
+extern long double logbl(long double);
+extern double fabs(double);
+extern float fabsf(float);
+extern long double fabsl(long double);
+extern double cbrt(double);
+extern float cbrtf(float);
+extern long double cbrtl(long double);
+extern double hypot(double, double);
+extern float hypotf(float, float);
+extern long double hypotl(long double, long double);
+extern double pow(double, double);
+extern float powf(float, float);
+extern long double powl(long double, long double);
+extern double sqrt(double);
+extern float sqrtf(float);
+extern long double sqrtl(long double);
+extern double erf(double);
+extern float erff(float);
+extern long double erfl(long double);
+extern double erfc(double);
+extern float erfcf(float);
+extern long double erfcl(long double);
+extern double lgamma(double);
+extern float lgammaf(float);
+extern long double lgammal(long double);
+extern double tgamma(double);
+extern float tgammaf(float);
+extern long double tgammal(long double);
+extern double ceil(double);
+extern float ceilf(float);
+extern long double ceill(long double);
+extern double floor(double);
+extern float floorf(float);
+extern long double floorl(long double);
+extern double nearbyint(double);
+extern float nearbyintf(float);
+extern long double nearbyintl(long double);
+extern double rint(double);
+extern float rintf(float);
+extern long double rintl(long double);
+extern double round(double);
+extern float roundf(float);
+extern long double roundl(long double);
+extern double trunc(double);
+extern float truncf(float);
+extern long double truncl(long double);
+extern double fmod(double, double);
+extern float fmodf(float, float);
+extern long double fmodl(long double, long double);
+extern double remainder(double, double);
+extern float remainderf(float, float);
+extern long double remainderl(long double, long double);
+extern double copysign(double, double);
+extern float copysignf(float, float);
+extern long double copysignl(long double, long double);
+extern double nextafter(double, double);
+extern float nextafterf(float, float);
+extern long double nextafterl(long double, long double);
+extern double fdim(double, double);
+extern float fdimf(float, float);
+extern long double fdiml(long double, long double);
+extern double fmax(double, double);
+extern float fmaxf(float, float);
+extern long double fmaxl(long double, long double);
+extern double fmin(double, double);
+extern float fminf(float, float);
+extern long double fminl(long double, long double);
 
 extern double modf(double, double *);
 extern float modff(float, float *);
@@ -195,8 +303,6 @@ extern int finite(double);
 extern double significand(double);
 #endif
 
-#undef __ANUVAD_M1
-#undef __ANUVAD_M2
 
 __END_DECLS
 

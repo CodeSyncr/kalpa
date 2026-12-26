@@ -1,6 +1,6 @@
 # Anuvad A2 progress: Foundation and friends
 
-- Status: **in progress**: step 1 of 7 (libdispatch) is done; step 2 is next.
+- Status: **in progress**: step 1 of 7 (libdispatch) is done; step 2 runs on arm64 in containers.
 - Gate (ANUVAD.md, A2, made exact in ADR-A007):
   - The two gate tools (`anuvad/tests/a2/fetchjson.swift` and `fetchjson.m`), built on a Mac for
     arm64 and x86_64, fetch JSON from a web server inside the Kalpa VM and print exactly what they
@@ -9,14 +9,15 @@
     the tests that pass on the Mac.
 - Mac: Apple M1, macOS 26.3.1, Xcode 26.2. The test programs target macOS 13.0. There is no Intel
   Mac; the Intel programs' expected output is what they print on this Mac under Rosetta 2.
-- Decision: ADR-A007 (accepted 2026-12-23).
+- Decision: ADR-A007 (accepted 2026-12-23; its amendment for step 2 accepted 2026-12-24), and ADR-A006's
+  amendment (musl for the math functions LLVM's libc lacks, accepted 2026-12-24).
 
 ## Steps
 
 | Step | State |
 |---|---|
 | 1. libdispatch, in libSystem | **Done**: passes in Linux containers and on Kalpa VMs, both CPUs. Its Swift overlay (`libswiftDispatch`) comes with step 2 |
-| 2. Swift Concurrency and the overlays | Not started |
+| 2. Swift Concurrency and the overlays | **In progress**: arm64 passes in Linux containers, and the math library on both CPUs. Next: the recipes, Intel's Swift, and the Kalpa VM runs |
 | 3. CoreFoundation | Not started |
 | 4. Foundation's core classes and swift-foundation | Not started |
 | 5. CFNetwork (the gate tools should run here) | Not started |
@@ -95,3 +96,75 @@ Three new test programs, built on the Mac (`anuvad/tests/a2/build-on-mac.sh`):
 | A1's 17 programs again, on the new libSystem (containers) | **Pass** | **Pass** |
 | The three and A1's 17 once more, on the packaged `anuvad-libsystem` 0.2.0-4 (containers) | **Pass** | **Pass** |
 | On Kalpa itself: A1's 17 programs and these 3 (`kalpa anuvadrun`, 22 checks) | **Pass** in 2m57s (QEMU on the Mac's CPU) | **Pass** in 8m5s (QEMU emulating a PC) |
+
+## Step 2: Swift Concurrency and the overlays
+
+Built from source for arm64 (Linux containers, 2026-12-24):
+- `libswift_Concurrency`, from Swift 6.3.3 with `libswiftCore` (`anuvad/swift/build.sh`).
+- `libswiftDarwin`, `libswiftObjectiveC`, `libswiftDispatch`, and the four macOS 26 names
+  that re-export Darwin (`anuvad/swift/overlays.sh`; sources in ADR-A007's amendment).
+- In libSystem: libclosure's block classes (`HAVE_OBJC=1`), named semaphores (`sem_open` and the
+  rest, as XNU's), the Mac's terminal `ioctl`s on Linux's `termios2`, `memset_s`, and the rest of
+  the `float` math functions the overlays use, from LLVM's libc.
+
+### Tests
+
+Five new test programs, built on the Mac (`anuvad/tests/a2/build-on-mac.sh`):
+- `concurrencytest.swift`: `async let`, task groups (with errors and cancellation), actors,
+  checked and unsafe continuations, async streams, `Task.sleep` and clocks, cancellation, task
+  locals, the main actor, priorities, 10,000 child tasks, and detached tasks.
+- `dispatchtest-swift.swift`: the Dispatch overlay: serial order, barriers, groups, semaphores,
+  `concurrentPerform`, `asyncAfter`, work items and their cancellation, queue-specific data,
+  `dispatchPrecondition`, labels and QoS, timer, signal and read sources, `DispatchData`, and the
+  main queue.
+- `darwintest.swift`: the Darwin overlay: `errno`, files, `stat`, math (with the tuple-returning
+  functions), `vsnprintf`, `qsort` with a Swift closure, clocks, and pthreads.
+- `semtest.c`, `ioctltest.c`, `mathtest.c`: named semaphores, terminal settings on a pty, and the
+  `float` math the overlays use, with its flags.
+
+| Check (arm64, Linux containers) | Result |
+|---|---|
+| `concurrencytest`, identical to the Mac | **Pass** (20 lines) |
+| `dispatchtest-swift`, identical to the Mac | **Pass** (19 lines) |
+| `darwintest`, identical to the Mac | **Pass** (29 lines; it had stopped at `lgamma_r` before musl's functions) |
+| `mathtest2`: every `libsystem_m` function at edge inputs, with flags | **Pass**: 57 lines differ, all reviewed (`known/README`) |
+| `mathacc.py`: 69 functions, 2,000 inputs each, against exact values (mpmath) | **Pass** (ADR-A006's amendment has the numbers) |
+| `semtest`, `ioctltest`, identical to the Mac | **Pass** |
+| `mathtest`, identical apart from 13 reviewed lines (`known/mathtest-arm64.diff`) | **Pass** |
+| `mathcheck.py SET=a2`: 24 functions, 20,000 inputs each, within one unit of the Mac | **Pass** |
+| Step 1's three tests and A1's 17 programs again, on the new libSystem | **Pass** |
+
+| Check (Intel, Linux containers; the math tests under QEMU, whose x87 is exact) | Result |
+|---|---|
+| `mathtest2`, Intel's 80-bit functions too | **Pass**: 66 lines differ, all reviewed (`known/README`) |
+| `mathacc.py`: 97 functions (28 of them 80-bit), 194,000 inputs | **Pass** (ADR-A006, "Built, Intel") |
+| `mathtest`, identical apart from 8 reviewed lines | **Pass** |
+| `semtest`, `ioctltest`, step 1's three tests, and A1's 17 programs | **Pass** |
+
+The Swift tests wait for the Intel Swift runtime and overlays (the long Rosetta build).
+
+Bugs found and fixed on the way (details in ADR-A007's amendment):
+- Swift retains blocks with `objc_retain`, so blocks need their Objective-C classes: the first
+  `DispatchQueue.async` crashed without them.
+- Swift's dispatch executor hard-codes arm64 Macs' Mach timebase, so `Task.sleep` ended 42 times
+  early on Anuvad's nanosecond clock.
+- Three in libdispatch: user-initiated work ran on the background queues (an upstream bug), the
+  cooperative queues Swift uses were freed while in use (upstream's count of 0; my first fix,
+  making them static objects, was wrong, as `_dispatch_lane_push` retains without that check),
+  and signal sources saw only the first signal.
+- LLVM's libc raised the wrong flags in seven `float` edge cases (ADR-A006's amendment).
+- LLVM's `pow` is up to 60 units off for x near 1 and large y; musl's replaces it
+  (approved 2026-12-26). `cbrt`, `cbrtf` and `hypot` cleared the caller's inexact flag, and `atan2`
+  raised false overflow and lost the sign of an underflowed zero (ADR-A006's amendment).
+- musl's `tgamma` is up to 6 units off, so `tgamma` is Anuvad's own, within 0.7 units.
+- On Intel: LLVM's `__exp10` without an FMA was up to 600 units off for |x| > 154; musl's
+  `tgammal` had the wrong sign for x < -13 with an even integer part and a fraction over a half;
+  musl's `expm1l`, and so `sinhl` and `tanhl`, were thousands of units off for large x
+  (ADR-A006, "Built, Intel").
+- Tiny answers: LLVM's `asinhf`, `atanhf`, `sinhf`, `tanhf` and `expm1f`, and musl's `asinh`,
+  didn't raise underflow for subnormal x, and musl's `atanh` no inexact for tiny x.
+- `check.sh` now runs each program under an init process: as a container's process 1 it had no
+  parent, which darwintest noticed.
+- Anuvad's crash report now prints the registers, as a Mac's does; that is how the freed
+  cooperative queue was found.
+

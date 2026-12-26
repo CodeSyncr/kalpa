@@ -1,8 +1,8 @@
 name        = "anuvad-swift"
 version     = "6.3.3"
-release     = 1
-license     = ["Apache-2.0 WITH Swift-exception"]
-description = "A Mac's Swift runtime, /usr/lib/swift/libswiftCore.dylib, built from Swift's sources for Anuvad (ADR-A005)"
+release     = 2
+license     = ["Apache-2.0 WITH Swift-exception", "Apache-2.0", "APSL-2.0"]
+description = "A Mac's Swift runtime and overlays (Swift, _Concurrency, Darwin, ObjectiveC, Dispatch), built from source for Anuvad (ADR-A005, A007)"
 arch        = ["x86_64", "aarch64"]
 
 [source]
@@ -14,6 +14,22 @@ url = "repo:anuvad/swift"
 url    = "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.3.3-RELEASE.tar.gz"
 sha256 = "a96425b6626ede8518423810450763da541fb28501e27009badb6a6f6534c411"
 name   = "swift.tar.gz"
+
+# Darwin's overlay (stdlib/public/Platform) left Swift's repository after
+# 6.2, and 6.2.3 is its last release (ADR-A007's amendment).
+[[source.extra]]
+url    = "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.2.3-RELEASE.tar.gz"
+sha256 = "f26fceb130d135ab2295a29e27a26e71695b523d1dd0210d70ff4bf3150f29ce"
+name   = "swift-6.2.3.tar.gz"
+
+# The ObjectiveC and Dispatch overlays come with objc4 and libdispatch, the
+# releases anuvad-libsystem and anuvad-libobjc build.
+[[source.extra]]
+url    = "https://github.com/apple-oss-distributions/libdispatch/archive/refs/tags/libdispatch-1542.100.32.tar.gz"
+sha256 = "b251152f46d2cc16b87be85d32880144b44aadab62eb0712c31b27ca86556718"
+[[source.extra]]
+url    = "https://github.com/apple-oss-distributions/objc4/archive/refs/tags/objc4-951.7.tar.gz"
+sha256 = "8631c473994e2d53b3baf590b46063ae06feb3532c23c004aad545b533a9cc23"
 
 [deps]
 build   = ["swift", "llvm", "lld", "cmake", "ninja", "python", "anuvad-sdk", "anuvad-libsystem", "anuvad-cxx", "anuvad-libobjc"]

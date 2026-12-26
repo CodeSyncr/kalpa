@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds a Mac's Swift runtime for one CPU from Swift's sources (ADR-A005):
-# /usr/lib/swift/libswiftCore.dylib and libswiftSwiftOnoneSupport.dylib, as
-# Swift's Runtimes/Core project builds them for macOS, with Objective-C
-# interop, against the Anuvad SDK and Anuvad's libSystem, libc++ and libobjc.
+# Builds a Mac's Swift runtime for one CPU from Swift's sources (ADR-A005,
+# ADR-A007): /usr/lib/swift/libswiftCore.dylib, libswift_Concurrency.dylib
+# and libswiftSwiftOnoneSupport.dylib, as Swift's Runtimes/Core project
+# builds them for macOS, with Objective-C interop, against the Anuvad SDK and
+# Anuvad's libSystem, libc++ and libobjc.
 #
 #   build.sh arm64|x86_64 OUTDIR
 #
@@ -23,6 +24,9 @@
 #    against, and nothing on Kalpa reads the message it leaves.
 #  - cf-types/ stands in for CoreFoundation's headers: the runtime only names
 #    CoreFoundation's types (see cf-types/CoreFoundation/CoreFoundation.h).
+#  - Concurrency's executor is libdispatch from libSystem: a Mac has it as
+#    /usr/lib/system/libdispatch.dylib, which libSystem re-exports; Anuvad
+#    builds it into libSystem (ADR-A007).
 #  - Symbols the libraries above don't have yet are left to be found when the
 #    library loads (-undefined dynamic_lookup); missing-imports.txt in OUTDIR
 #    lists them.
@@ -97,6 +101,26 @@ EOF
 # Resync.cmake puts in place (Runtimes/Readme.md); SWIFT must be writable.
 [ -f "$SWIFT/Runtimes/Core/Info.plist.in" ] || (cd "$SWIFT/Runtimes" && cmake -P Resync.cmake > /dev/null)
 
+# Swift 6.3.3's defaultActorDrain (Concurrency/Actor.cpp) jumps over a
+# variable's initialization when priority escalation is on, as it is for
+# Apple's platforms, and clang refuses that; nothing follows the label it
+# jumps to, so returning there does the same.
+actor=$SWIFT/Runtimes/Core/Concurrency/Actor.cpp
+if grep -q '^    goto done;$' "$actor"; then
+	sed 's/^    goto done;$/    return;/' "$actor" > "$actor.new" && mv "$actor.new" "$actor"
+fi
+
+# The dispatch executor (Concurrency/DispatchGlobalExecutor.cpp) turns a
+# deadline into Mach ticks itself, taking arm64 Macs' fixed timebase of 125/3.
+# Anuvad's Mach clock counts nanoseconds on both CPUs (mach_timebase_info is
+# 1/1), so it takes the nanosecond branch, as for Intel; else Task.sleep
+# ends 42 times early.
+dge=$SWIFT/Runtimes/Core/Concurrency/DispatchGlobalExecutor.cpp
+nanos='#if defined(__i386__) || defined(__x86_64__) || !defined(__APPLE__)'
+if grep -qxF "$nanos" "$dge"; then
+	sed "s/^#if defined(__i386__) || defined(__x86_64__) || !defined(__APPLE__)$/#if 1 \/* Anuvad: Mach time is nanoseconds *\//" "$dge" > "$dge.new" && mv "$dge.new" "$dge"
+fi
+
 cmake -G Ninja -S "$SWIFT/Runtimes/Core" -B "$obj/build" \
 	-DCMAKE_TOOLCHAIN_FILE="$obj/toolchain.cmake" \
 	-DCMAKE_POLICY_DEFAULT_CMP0195=NEW \
@@ -106,13 +130,17 @@ cmake -G Ninja -S "$SWIFT/Runtimes/Core" -B "$obj/build" \
 	-DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=YES \
 	-DBUILD_SHARED_LIBS=YES \
 	-DSwiftCore_ENABLE_CRASH_REPORTER_CLIENT=NO \
-	-DSwiftCore_INSTALL_NESTED_SUBDIR=NO
+	-DSwiftCore_INSTALL_NESTED_SUBDIR=NO \
+	-DSwiftCore_ENABLE_CONCURRENCY=YES \
+	-Ddispatch_IMPLIB="$lib/libSystem.B.dylib" \
+	-Ddispatch_INCLUDE_DIR="$SDK/usr/include"
 cmake --build "$obj/build" -j "${JOBS:-4}"
 DESTDIR="$obj/dest" cmake --install "$obj/build"
 
 # The libraries a Mac program loads, at the paths it names.
+swiftlibs="libswiftCore.dylib libswift_Concurrency.dylib libswiftSwiftOnoneSupport.dylib"
 mkdir -p "$out/usr/lib/swift"
-for l in libswiftCore.dylib libswiftSwiftOnoneSupport.dylib; do
+for l in $swiftlibs; do
 	cp "$obj/dest/usr/lib/swift/$l" "$out/usr/lib/swift/$l"
 done
 
@@ -120,13 +148,15 @@ done
 # -undefined dynamic_lookup the link doesn't stop on them, so this list is
 # how they're found (the Swift hello world runs only once it's empty).
 nm=${NM:-llvm-nm}
-for l in libswiftCore.dylib libswiftSwiftOnoneSupport.dylib; do
+for l in $swiftlibs; do
 	$nm -u "$out/usr/lib/swift/$l"
 done | sort -u > "$obj/imports"
 for l in libSystem.B.dylib libc++.1.dylib libc++abi.dylib libobjc.A.dylib; do
 	$nm -gU "$LIBDIR/$l" | awk '{print $3}'
 done > "$obj/exports"
-$nm -gU "$out/usr/lib/swift/libswiftCore.dylib" | awk '{print $3}' >> "$obj/exports"
+for l in $swiftlibs; do
+	$nm -gU "$out/usr/lib/swift/$l" | awk '{print $3}'
+done >> "$obj/exports"
 sort -u -o "$obj/exports" "$obj/exports"
 comm -23 "$obj/imports" "$obj/exports" > "$out/missing-imports.txt"
 echo "Swift runtime: $(wc -l < "$out/missing-imports.txt") imports not found yet"

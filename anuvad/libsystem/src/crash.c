@@ -1,6 +1,7 @@
 /* When a Mac program crashes, say where, as a much shorter macOS crash
- * report: the signal, the address it touched, and a backtrace of images,
- * offsets and symbols. The program then dies of the same signal.
+ * report: the signal, the address it touched, a backtrace of images,
+ * offsets and symbols, and the registers. The program then dies of the
+ * same signal.
  *
  * This talks to the kernel directly. A handler the program installs with
  * sigaction (signal.c) replaces this, and SIG_DFL puts it back. */
@@ -120,6 +121,42 @@ static void frame(int i, uint64_t pc)
 	flush(&l);
 }
 
+/* The registers, four to a line, as a Mac crash report's thread state. */
+static void registers(void *uc)
+{
+#if defined(__aarch64__)
+	static const char *const names[] = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
+		"x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20",
+		"x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "fp", "lr", "sp", "pc"};
+	const uint64_t *r = (const uint64_t *)((char *)uc + 184); /* x0-x30, sp, pc */
+	static const unsigned order[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+#else
+	static const char *const names[] = {"r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+		"rdi", "rsi", "rbp", "rbx", "rdx", "rax", "rcx", "rsp", "rip"};
+	const uint64_t *r = (const uint64_t *)((char *)uc + 40); /* Linux's gregs order */
+	static const unsigned order[] = {13, 11, 14, 12, 8, 9, 10, 15, 0, 1, 2, 3, 4, 5, 6, 7, 16};
+#endif
+	struct line l = {.n = 0};
+	add(&l, "Thread state:\n");
+	flush(&l);
+	unsigned n = sizeof order / sizeof *order;
+	for (unsigned i = 0; i < n; i++) {
+		const char *name = names[order[i]];
+		size_t len = 0;
+		while (name[len])
+			len++;
+		add(&l, len < 3 ? "     " : "    ");
+		add(&l, name);
+		add(&l, ": ");
+		add_hex(&l, r[order[i]], 16);
+		if (i % 4 == 3 || i == n - 1) {
+			add(&l, "\n");
+			flush(&l);
+		}
+	}
+}
+
 static void crashed(int sig, void *info, void *uc)
 {
 	const char *what = sig == L_SIGSEGV ? "EXC_BAD_ACCESS (SIGSEGV)"
@@ -150,6 +187,7 @@ static void crashed(int sig, void *info, void *uc)
 			break;
 		fp = next;
 	}
+	registers(uc);
 	/* The handler is now the default one (SA_RESETHAND): returning runs the
 	 * instruction again, and the program dies of the same signal. */
 }

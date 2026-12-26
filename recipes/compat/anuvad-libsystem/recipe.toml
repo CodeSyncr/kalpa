@@ -1,6 +1,6 @@
 name        = "anuvad-libsystem"
 version     = "0.2.0"
-release     = 4
+release     = 6
 license     = ["MIT", "Apache-2.0", "APSL-2.0"]
 description = "Anuvad's libSystem.B.dylib: the C library Mac programs link, as a Mach-O library (ADR-A003)"
 arch        = ["x86_64", "aarch64"]
@@ -10,7 +10,7 @@ url = "repo:anuvad/libsystem"
 
 # LLVM's compiler-rt builtins, libunwind and libc's math (ADR-A006), and
 # from Apple (ADR-A004) the Blocks runtime and xnu's Mach error strings, go
-# into the library; on Intel, musl's 80-bit math functions too (ADR-A006).
+# into the library, with musl's math functions LLVM's libc lacks (ADR-A006).
 # Apple's libdispatch is built in too (ADR-A007), against objc4's headers.
 [[source.extra]]
 url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
@@ -30,7 +30,6 @@ sha256 = "8631c473994e2d53b3baf590b46063ae06feb3532c23c004aad545b533a9cc23"
 [[source.extra]]
 url    = "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
 sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
-arch   = "x86_64"
 
 [deps]
 build   = ["llvm", "lld", "anuvad-sdk"]

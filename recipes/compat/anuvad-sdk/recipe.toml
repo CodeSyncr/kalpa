@@ -1,6 +1,6 @@
 name        = "anuvad-sdk"
 version     = "0.1.0"
-release     = 3
+release     = 4
 license     = ["APSL-2.0", "Apache-2.0", "MIT"]
 description = "The Anuvad SDK: the Darwin headers Anuvad's Mach-O libraries build against (ADR-A004); build-only"
 arch        = ["x86_64", "aarch64"]
