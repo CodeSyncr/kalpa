@@ -12,6 +12,8 @@ use crate::{
     config::Config,
     cursor::Cursor,
     deco::Shaders,
+    colour::Target,
+    hdr::{Metadata, Switch},
     render::{self, OutElem},
     state::Kalpa,
 };
@@ -47,7 +49,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             EventLoop, RegistrationToken,
         },
-        drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode, ModeTypeFlags},
+        drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags},
         input::Libinput,
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
@@ -80,6 +82,9 @@ pub struct Surface {
     pub queued_at: Option<Instant>,
     /// Something changed while a frame was pending: render on the vblank.
     pub again: bool,
+    pub hdr: Switch,
+    /// The colour format to go back to after HDR
+    pub usual_format: Fourcc,
 }
 
 pub struct Gpu {
@@ -159,6 +164,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     for s in &mut g.surfaces {
                         s.pending = false;
+                        // Another program had the screen.
+                        s.hdr.stale = true;
                     }
                 }
             }
@@ -192,8 +199,16 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // X11 apps: Xwayland starts now and is ready in a moment; DISPLAY is set
     // for everything started from here on.
     state.start_xwayland();
+    state.start_game_socket();
     for cmd in state.config.autostart.clone() {
         state.spawn(&cmd);
+    }
+    state.game.tells_pad = true;
+    if state.config.game_mode {
+        state.set_game_mode(true);
+    } else {
+        // The last session may have left it a gamepad.
+        state.tell_pad(false);
     }
 
     event_loop.run(None, &mut state, |state| {
@@ -287,12 +302,19 @@ impl Kalpa {
             self.dh.remove_global::<Kalpa>(s.global);
             self.lock_surfaces.retain(|(o, _)| o != &s.output);
             self.timing.forget(&s.output.name());
+            let name = s.output.name();
+            gpu.shaders.colour.forget(&name);
+            self.colour.screens.remove(&name);
+            if self.colour.shown.as_ref() == Some(&name) {
+                self.colour.shown = None;
+            }
         }
         // Still there, maybe with a new preferred mode (a VM window resized,
         // a monitor's settings changed): switch to it.
         for info in &connected {
             let Some(s) = gpu.surfaces.iter_mut().find(|s| s.connector == info.handle()) else { continue };
-            let mode = preferred_mode(info, self.config.mode_size());
+            let usual = preferred_mode(info, self.config.mode_size());
+            let mode = self.game_mode_for(info, usual);
             if mode == s.mode {
                 continue;
             }
@@ -303,7 +325,7 @@ impl Kalpa {
             s.mode = mode;
             let scale = self.choose_scale(&mode, info.size());
             let wl_mode = WlMode::from(mode);
-            s.output.set_preferred(wl_mode);
+            s.output.set_preferred(WlMode::from(usual));
             s.output.change_current_state(Some(wl_mode), None, Some(OutputScale::Fractional(scale)), None);
             smithay::desktop::layer_map_for_output(&s.output).arrange();
             if gpu.cursor.scale != scale {
@@ -330,7 +352,7 @@ impl Kalpa {
                 tracing::warn!("no free CRTC for a connector");
                 continue;
             };
-            let mode = preferred_mode(&info, self.config.mode_size());
+            let mode = self.game_mode_for(&info, preferred_mode(&info, self.config.mode_size()));
             let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
             let (pw, ph) = info.size().unwrap_or((0, 0));
             let scale = self.choose_scale(&mode, info.size());
@@ -376,7 +398,15 @@ impl Kalpa {
                 }
             };
             tracing::info!("output {name}: {}x{}@{} scale {scale} ({pw}x{ph} mm)", mode.size().0, mode.size().1, mode.vrefresh());
+            let (hdr, screen) = Switch::new(gpu.outputs.device(), info.handle());
+            if let Some(s) = screen {
+                tracing::info!("output {name}: HDR10, up to {} cd/m²", s.max);
+                self.colour.screens.insert(name.clone(), s);
+            }
+            let usual_format = drm_output.format();
             gpu.surfaces.push(Surface {
+                hdr,
+                usual_format,
                 crtc,
                 connector: info.handle(),
                 output,
@@ -398,6 +428,7 @@ impl Kalpa {
             }
             x += w;
         }
+        self.colour_changed();
         self.rehome_windows();
         if self.scale != scale_before {
             self.xwayland_scale_changed();
@@ -415,6 +446,23 @@ impl Kalpa {
     /// The configured scale, or one from the screen's pixel density: 2 for
     /// Retina-class panels, 1.5 and 1.25 in between, 1 for ordinary monitors
     /// and screens that report no (or a bogus) size.
+    /// The mode for what is in front: in Game Mode the refresh rate may be
+    /// another than `usual`'s, the size never.
+    fn game_mode_for(&mut self, info: &connector::Info, usual: DrmMode) -> DrmMode {
+        let rate = |m: &DrmMode| WlMode::from(*m).refresh;
+        let same: Vec<DrmMode> =
+            info.modes().iter().filter(|m| m.size() == usual.size() && !m.flags().contains(ModeFlags::INTERLACE)).copied().collect();
+        let mut rates: Vec<i32> = same.iter().map(rate).chain([rate(&usual)]).collect();
+        rates.sort_unstable();
+        rates.dedup();
+        let to = self.wanted_rate(&rates, rate(&usual));
+        self.game.rates = rates;
+        if to == rate(&usual) {
+            return usual;
+        }
+        same.into_iter().find(|m| rate(m) == to).unwrap_or(usual)
+    }
+
     fn choose_scale(&self, mode: &DrmMode, mm: Option<(u32, u32)>) -> f64 {
         if self.config.scale > 0.0 {
             return self.config.scale;
@@ -440,6 +488,9 @@ impl Kalpa {
             if let Some(b) = state.backend.as_mut() {
                 b.idle_queued = false;
             }
+            // A window that has just opened isn't on any screen until this, and
+            // one that then stays still would not show.
+            state.space.refresh();
             state.render_all();
         });
     }
@@ -489,7 +540,12 @@ impl Kalpa {
                             }
                         }
                     });
-                    let (elements, anim) = render::output_elements(&mut gpu.renderer, &gpu.shaders, &gpu.cursor, self, &surface.output);
+                    self.switch_hdr(surface, &gpu.outputs, &gpu.renderer);
+                    let target = if surface.hdr.shown.is_some() { Target::Hdr } else { Target::Sdr };
+                    let (elements, anim) = render::output_elements(&mut gpu.renderer, &gpu.shaders, &gpu.cursor, self, &surface.output, target);
+                    if target == Target::Sdr {
+                        gpu.shaders.colour.forget(&surface.output.name());
+                    }
                     animating = anim;
                     match surface.drm_output.render_frame(&mut gpu.renderer, &elements, render::CLEAR, FrameFlags::DEFAULT) {
                         Ok(res) => {
@@ -500,10 +556,11 @@ impl Kalpa {
                                     let _ = element.sync.wait();
                                 }
                             }
-                            self.update_primary_outputs(&surface.output, &res.states);
+                            let states = gpu.shaders.colour.with_layer(&surface.output.name(), res.states.clone());
+                            self.update_primary_outputs(&surface.output, &states);
                             if !res.is_empty {
                                 damaged = true;
-                                let feedback = self.take_presentation_feedback(&surface.output, &res.states);
+                                let feedback = self.take_presentation_feedback(&surface.output, &states);
                                 match surface.drm_output.queue_frame(Some(feedback)) {
                                     Ok(()) => {
                                         surface.pending = true;
@@ -537,6 +594,53 @@ impl Kalpa {
         if animating {
             self.queue_redraw_later();
         }
+    }
+
+    /// Put the screen in or out of HDR for what is in front. The mode and the
+    /// first frame in it are separate steps, so that one may show for a
+    /// refresh without the other.
+    fn switch_hdr(&mut self, s: &mut Surface, outputs: &Outputs, renderer: &GlesRenderer) {
+        let name = s.output.name();
+        let to = self.hdr_wanted(&s.output).and_then(|game| Some(Metadata::new(&game, self.colour.screens.get(&name)?)));
+        if to == s.hdr.shown && !s.hdr.stale {
+            return;
+        }
+        let was = s.hdr.shown.is_some();
+        let format = |code: Fourcc| {
+            let modifiers: Vec<_> = renderer.egl_context().dmabuf_render_formats().iter().filter(|f| f.code == code).map(|f| f.modifier).collect();
+            if modifiers.is_empty() {
+                return Err(format!("the GPU can't draw {code}"));
+            }
+            s.drm_output.with_compositor(|c| c.set_format(outputs.allocator().clone(), code, modifiers)).map_err(|e| e.to_string())
+        };
+        let deeper = match (was, to.is_some()) {
+            // Ten bits first: without them HDR isn't worth having.
+            (false, true) => [Fourcc::Xrgb2101010, Fourcc::Xbgr2101010].into_iter().map(&format).find(Result::is_ok).unwrap_or_else(|| Err("no 10-bit format works on this screen".into())),
+            _ => Ok(()),
+        };
+        let done = deeper.and_then(|()| s.hdr.set(outputs.device(), s.connector, to).map_err(|e| e.to_string()));
+        if let Err(e) = done {
+            tracing::warn!("output {name}: HDR {}: {e}", if to.is_some() { "on" } else { "off" });
+            // Not again for this screen: it would blink at every frame.
+            self.colour.screens.remove(&name);
+            if s.hdr.set(outputs.device(), s.connector, None).is_err() {
+                s.hdr.shown = None;
+                s.hdr.stale = false;
+            }
+        }
+        let is = s.hdr.shown.is_some();
+        if !is && s.drm_output.format() != s.usual_format {
+            if let Err(e) = format(s.usual_format) {
+                tracing::warn!("output {name}: back to {}: {e}", s.usual_format);
+            }
+        }
+        if was != is {
+            tracing::info!("output {name}: HDR {}", if is { "on" } else { "off" });
+            self.colour.shown = is.then_some(name);
+            // Every pixel means something else now, though nothing drew.
+            s.drm_output.reset_buffers();
+        }
+        self.colour_changed();
     }
 
     /// Which output each surface is mostly on (frame callbacks come from it).
@@ -735,7 +839,8 @@ impl Kalpa {
     pub(crate) fn send_frames(&mut self, output: &Output) {
         let time = self.clock.now();
         let throttle = Some(Duration::from_secs(1));
-        for w in self.space.elements() {
+        let limited = crate::state::fullscreen_on(&self.space, output).filter(|w| self.hold_frame(w, output));
+        for w in self.space.elements().filter(|w| Some(*w) != limited.as_ref()) {
             w.send_frame(output, time, throttle, surface_primary_scanout_output);
         }
         let map = smithay::desktop::layer_map_for_output(output);

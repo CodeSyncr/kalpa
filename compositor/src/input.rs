@@ -44,7 +44,7 @@ use smithay::{
 use std::time::{Duration, Instant};
 
 /// Layer-shell namespaces of Kalpa's popups, closed by a press outside them.
-const POPUPS: [&str; 2] = ["kalpa-launcher", "kalpa-control"];
+const POPUPS: [&str; 3] = ["kalpa-launcher", "kalpa-control", crate::game::QUICK];
 
 const BTN_LEFT: u32 = 0x110;
 /// Escape's xkb keycode (evdev 1, plus 8).
@@ -198,7 +198,7 @@ impl Kalpa {
                 }
                 match &*c {
                     PointerConstraint::Locked(_) => locked = true,
-                    PointerConstraint::Confined(cf) => confined = Some((surface.clone(), *origin, cf.region().cloned())),
+                    PointerConstraint::Confined(cf) => confined = Some((surface.clone(), cf.region().cloned())),
                 }
             });
         }
@@ -211,9 +211,12 @@ impl Kalpa {
         let pos = self.clamp_to_outputs(old + delta);
         self.update_peek(pos);
         let new_under = self.surface_under(pos);
-        if let Some((surface, origin, region)) = confined {
-            let left = new_under.as_ref().map(|(s, _)| s) != Some(&surface)
-                || region.is_some_and(|r| !r.contains((pos - origin).to_i32_round()));
+        if let Some((surface, region)) = confined {
+            // Its origin anew: that of a scaled game moves with the pointer.
+            let left = match &new_under {
+                Some((s, origin)) if *s == surface => region.is_some_and(|r| !r.contains((pos - *origin).to_i32_round())),
+                _ => true,
+            };
             if left {
                 ptr.frame(self);
                 return;
@@ -303,7 +306,7 @@ impl Kalpa {
         for w in self.space.elements() {
             let was = win_data(w, |d| d.peek.is_some());
             let want = match &top {
-                Some((fw, dy)) if fw == w && crate::deco::wants_ssd(w) => {
+                Some((fw, dy)) if fw == w && !self.game.on && crate::deco::wants_ssd(w) => {
                     if was {
                         *dy <= (crate::deco::TITLEBAR + 8) as f64
                     } else {
@@ -425,6 +428,9 @@ impl Kalpa {
                 tracing::info!("frame timing overlay {}", if self.timing.overlay { "on" } else { "off" });
                 self.queue_redraw();
             }
+            Action::GameMode => self.set_game_mode(!self.game.on),
+            Action::Library => self.toggle_library(),
+            Action::Quick => self.toggle_quick(),
             Action::Cycle => {
                 // Bring the bottom-most window to the front.
                 let bottom = self.space.elements().find(|w| !crate::win::is_override_redirect(w)).cloned();
@@ -442,15 +448,22 @@ impl Kalpa {
 
     /// Super+Space (or Option+Space): open the launcher, or close it if it is open.
     pub fn toggle_launcher(&mut self) {
+        if !self.close_layers("kalpa-launcher") {
+            let l = self.config.launcher.clone();
+            self.spawn(&l);
+        }
+    }
+
+    /// Ask the layer surfaces with this namespace to close. False if there are none.
+    pub fn close_layers(&self, namespace: &str) -> bool {
+        let mut any = false;
         for o in self.space.outputs() {
-            let open = layer_map_for_output(o).layers().find(|l| l.namespace() == "kalpa-launcher").cloned();
-            if let Some(l) = open {
+            for l in layer_map_for_output(o).layers().filter(|l| l.namespace() == namespace) {
                 l.layer_surface().send_close();
-                return;
+                any = true;
             }
         }
-        let l = self.config.launcher.clone();
-        self.spawn(&l);
+        any
     }
 
     /// A press outside a popup (Kalpa Bar, the control centre) closes it.
@@ -560,6 +573,10 @@ impl Kalpa {
             return None;
         }
         drop(map);
+        // A game that fills the screen from a smaller window is under all of it.
+        if let Some(w) = crate::state::fullscreen_on(&self.space, &o).filter(|w| self.scaling(w).is_some()) {
+            return Some(w);
+        }
         self.space.element_under(pos).map(|(w, _)| w.clone())
     }
 

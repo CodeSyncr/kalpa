@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Library
+Comment=Game Mode's library, for a controller
+Exec=kalpa-library
+Icon=org.kalpa.games
+Terminal=false
+NoDisplay=true
+StartupWMClass=org.kalpa.library

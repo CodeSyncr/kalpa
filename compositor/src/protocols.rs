@@ -109,11 +109,11 @@ impl PointerConstraintsHandler for Kalpa {
             .elements()
             .find_map(|w| {
                 (w.wl_surface().as_deref() == Some(surface))
-                    .then(|| self.space.element_location(w).map(|l| l - w.geometry().loc))
+                    .then(|| self.space.element_location(w).map(|l| self.from_window(w, (l - w.geometry().loc).to_f64() + location)))
                     .flatten()
             });
-        if let Some(origin) = origin {
-            self.pointer.set_location(origin.to_f64() + location);
+        if let Some(at) = origin {
+            self.pointer.set_location(at);
         }
     }
 }

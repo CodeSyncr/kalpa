@@ -81,13 +81,13 @@ impl BootScreen {
     }
 
     /// Opacity of the black and of the logo, and how lit the line is, at
-    /// `now`; None once the desktop shows.
-    fn alphas(&self, output: &Output, now: Instant) -> Option<(f32, f32, f64)> {
+    /// `now`; None once the desktop shows, or `app`: Game Mode has something to.
+    fn alphas(&self, output: &Output, app: bool, now: Instant) -> Option<(f32, f32, f64)> {
         let up = match self.shell_up.get() {
             Some(t) => t,
             None => {
                 let map = layer_map_for_output(output);
-                let drawn = SHELL.iter().all(|ns| {
+                let drawn = app || SHELL.iter().all(|ns| {
                     map.layers().any(|l| {
                         l.namespace() == *ns && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
                     })
@@ -120,10 +120,15 @@ impl BootScreen {
         Some((black as f32, logo as f32, 1.0))
     }
 
+    /// Whether it has left the screen for good.
+    pub fn over(&self, now: Instant) -> bool {
+        self.shell_up.get().is_some_and(|up| now >= up + Duration::from_secs_f64(FILL + FADE))
+    }
+
     /// The boot screen's elements, front first; none once it is over. Locks
     /// the output's layer map: call it while nothing else holds that lock.
-    pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output, scale: f64, now: Instant) -> Vec<OutElem> {
-        let Some((black, logo, fill)) = self.alphas(output, now) else { return Vec::new() };
+    pub fn elements(&self, renderer: &mut GlesRenderer, output: &Output, app: bool, scale: f64, now: Instant) -> Vec<OutElem> {
+        let Some((black, logo, fill)) = self.alphas(output, app, now) else { return Vec::new() };
         let Some(mode) = output.current_mode() else { return Vec::new() };
         let mut out = Vec::new();
         // Centred in device pixels with integer division, as systemd-stub and

@@ -180,7 +180,7 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for Kalpa {
 
 // ---------------------------------------------------------------- shaders
 
-const HEADER: &str = r#"//_DEFINES_
+pub const HEADER: &str = r#"//_DEFINES_
 #if defined(EXTERNAL)
 #extension GL_OES_EGL_image_external : require
 #endif

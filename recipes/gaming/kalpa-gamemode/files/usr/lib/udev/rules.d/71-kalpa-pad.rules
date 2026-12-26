@@ -1,0 +1,15 @@
+# kalpa-pad takes a handheld's own gamepad and gives games one of its own
+# (ADR-0038). Games must not see both, so the person at the screen gets no
+# access to the first. After 70-uaccess.rules, before 73-seat-late.rules.
+# Pads on a cable or Bluetooth are left alone.
+ACTION=="remove", GOTO="kalpa_pad_end"
+SUBSYSTEM!="input", GOTO="kalpa_pad_end"
+ENV{ID_INPUT_JOYSTICK}!="?*", GOTO="kalpa_pad_end"
+
+ATTR{[dmi/id]sys_vendor}=="Valve", ATTRS{idVendor}=="28de", ATTRS{idProduct}=="1205", TAG-="uaccess"
+# The ROG Ally's calls itself a wired Xbox 360 pad: only the one that can't be unplugged.
+ATTR{[dmi/id]sys_vendor}=="ASUS*", ATTRS{idVendor}=="045e", ATTRS{idProduct}=="028e", ATTRS{removable}!="removable", TAG-="uaccess"
+ATTR{[dmi/id]sys_vendor}=="ASUS*", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1abe|1b4c", TAG-="uaccess"
+ATTR{[dmi/id]sys_vendor}=="LENOVO", ATTRS{idVendor}=="17ef", ATTRS{idProduct}=="6182|61eb", TAG-="uaccess"
+
+LABEL="kalpa_pad_end"

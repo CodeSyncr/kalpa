@@ -1,0 +1,21 @@
+[package]
+name = "kalpa-pad"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Kalpa's handheld controller daemon: one standard gamepad, back buttons, gyro as mouse or stick, a mouse on the desktop"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+zbus = { version = "6", default-features = false, features = ["default-rt", "service"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

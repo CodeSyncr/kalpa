@@ -32,7 +32,11 @@ use smithay::{
         shell::wlr_layer::Layer as WlrLayer,
     },
 };
-use crate::win;
+use crate::{
+    colour::{self, Description, Mapping, Target},
+    upscale::{Filter, Paint, Scaled},
+    win,
+};
 use std::time::Instant;
 
 /// Kalpa Dawn's accent (saffron), for the snap preview.
@@ -57,6 +61,8 @@ smithay::backend::renderer::element::render_elements! {
     Window=RescaleRenderElement<WinElem>,
     Ghost=crate::ghost::GhostElement,
     Glass=crate::blur::GlassElement,
+    Scaled=crate::upscale::Scaled,
+    Flat=crate::colour::Flat,
 }
 
 /// A window's main surface, drawn through the corner-rounding shader.
@@ -226,6 +232,7 @@ pub(crate) fn window_elements(
     scale: f64,
     focused: bool,
     now: Instant,
+    target: Target,
 ) -> (Vec<OutElem>, bool) {
     let Some(loc) = state.space.element_location(w) else { return (Vec::new(), false) };
     let geo = w.geometry();
@@ -239,6 +246,9 @@ pub(crate) fn window_elements(
     let render_loc = loc - geo.loc - out_loc;
     let phys = render_loc.to_physical_precise_round(scale);
     let mut parts: Vec<WinElem> = Vec::new();
+    // The surfaces whose colours aren't the ordinary ones.
+    let colours = colour::of_window(w);
+    let mapping = |id: &Id| Mapping::new(colours.get(id).unwrap_or(&Description::SDR), target);
 
     // X11 menus and tooltips, and full-screen windows: just the surface, as
     // placed, at once (full screen can then go straight to the screen).
@@ -257,7 +267,31 @@ pub(crate) fn window_elements(
             }
         }
         let v: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.render_elements(renderer, phys, Scale::from(scale), 1.0);
-        out.extend(v.into_iter().map(OutElem::Surface));
+        // Colours to change need the shaders as well.
+        let plain = (None, out_loc);
+        let changes = v.iter().any(|e| mapping(e.id()) != Mapping::NONE);
+        match state.scaling(w).or(changes.then_some(plain)) {
+            Some((view, corner)) => {
+                let main = win::surface(w);
+                let id = main.as_ref().map(Id::from_wayland_resource);
+                let px = main.as_ref().and_then(|s| smithay::backend::renderer::utils::with_renderer_surface_state(s, |s| Some(s.buffer_size()?.to_buffer(s.buffer_scale(), smithay::utils::Transform::Normal)))).flatten();
+                // The window's place counts from its screen's corner.
+                let corner = (corner - out_loc).to_physical_precise_round(scale);
+                for e in v {
+                    let mut to = e.geometry(Scale::from(scale));
+                    if let Some(view) = view {
+                        to.loc -= corner;
+                        to = view.place(to, scale);
+                        to.loc += corner;
+                    }
+                    let px = px.filter(|_| Some(e.id()) == id.as_ref());
+                    let paint = Paint { map: mapping(e.id()), target };
+                    let filter = if state.game.on { state.game.filter } else { Filter::Smooth };
+                    out.push(OutElem::Scaled(Scaled::new(renderer, &shaders.upscale, e, to, filter, px, paint, shaders.colour.copy())));
+                }
+            }
+            None => out.extend(v.into_iter().map(OutElem::Surface)),
+        }
         return (out, animating);
     }
 
@@ -278,6 +312,7 @@ pub(crate) fn window_elements(
     let surface_elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.render_elements(renderer, phys, Scale::from(scale), alpha);
     let main_px = surface_elems.iter().find(|e| Some(e.id()) == main_id.as_ref()).map(|e| e.geometry(Scale::from(scale)).loc);
     for e in surface_elems {
+        let [colour, peak] = mapping(e.id()).uniforms();
         // Every window gets rounded corners: under our title bar only the
         // bottom ones; apps that draw their own (Files, Text, Settings) all four.
         if Some(e.id()) == main_id.as_ref() {
@@ -293,6 +328,8 @@ pub(crate) fn window_elements(
                 Uniform::new("radius", RADIUS),
                 Uniform::new("scale", scale as f32),
                 Uniform::new("top_round", if ssd { 0.0f32 } else { 1.0 }),
+                colour,
+                peak,
             ];
             parts.push(WinElem::Clipped(ClippedSurface { inner: e, program: shaders.clip.clone(), uniforms }));
         } else if let (true, Some(main_px)) = (tree.contains(e.id()), main_px) {
@@ -306,6 +343,8 @@ pub(crate) fn window_elements(
                 Uniform::new("radius", RADIUS),
                 Uniform::new("scale", scale as f32),
                 Uniform::new("top_round", if ssd { 0.0f32 } else { 1.0 }),
+                colour,
+                peak,
             ];
             parts.push(WinElem::Clipped(ClippedSurface { inner: e, program: shaders.clip.clone(), uniforms }));
         } else {
@@ -370,7 +409,8 @@ pub(crate) fn window_elements(
 }
 
 /// Everything on `output`, front to back, and whether anything is animating.
-pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &Cursor, state: &Kalpa, output: &Output) -> (Vec<OutElem>, bool) {
+/// `target` is Hdr only while `hdr_wanted` has a game for it.
+pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &Cursor, state: &Kalpa, output: &Output, target: Target) -> (Vec<OutElem>, bool) {
     let scale = output.current_scale().fractional_scale();
     let out_geo = state.space.output_geometry(output).unwrap_or_default();
     let now = Instant::now();
@@ -378,7 +418,8 @@ pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &
     let mut animating = false;
     // The boot screen, before the layer map is locked below: it looks at the
     // map too, and the lock isn't reentrant.
-    let boot = state.boot.as_ref().map(|b| b.elements(renderer, output, scale, now)).unwrap_or_default();
+    let app = state.game.on && crate::state::fullscreen_on(&state.space, output).is_some();
+    let boot = state.boot.as_ref().map(|b| b.elements(renderer, output, app, scale, now)).unwrap_or_default();
 
     // Pointer.
     let ptr = state.pointer.current_location() - out_geo.loc.to_f64();
@@ -440,10 +481,23 @@ pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &
     let focused = state.focused_window();
     match &fullscreen {
         Some(w) => {
-            let (v, a) = window_elements(renderer, shaders, state, w, out_geo.loc, scale, focused.as_ref() == Some(w), now);
+            let (v, a) = window_elements(renderer, shaders, state, w, out_geo.loc, scale, focused.as_ref() == Some(w), now, target);
+            if target == Target::Hdr {
+                return (hdr_elements(renderer, shaders, output, scale, elems, v), animating | a);
+            }
             elems.extend(v);
             animating |= a;
+            // Black around a game of another shape than the screen.
+            if let Some((Some(_), _)) = state.scaling(w) {
+                let full = Rectangle::from_size(out_geo.size.to_physical_precise_round(scale));
+                let id = shaders.upscale.around.clone();
+                elems.push(OutElem::Solid(SolidColorRenderElement::new(id, full, CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
+            }
+            if !state.game.on || state.game.filter != crate::upscale::Filter::Sharp {
+                shaders.upscale.forget();
+            }
         }
+        None if state.game.on => {}
         None => layer_elems(WlrLayer::Top, &mut elems, renderer, &mut spots),
     }
 
@@ -476,7 +530,7 @@ pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &
     }
 
     for w in state.space.elements_for_output(output).rev().filter(|w| Some(*w) != fullscreen.as_ref()) {
-        let (v, a) = window_elements(renderer, shaders, state, w, out_geo.loc, scale, focused.as_ref() == Some(w), now);
+        let (v, a) = window_elements(renderer, shaders, state, w, out_geo.loc, scale, focused.as_ref() == Some(w), now, target);
         elems.extend(v);
         animating |= a;
     }
@@ -495,6 +549,22 @@ pub fn output_elements(renderer: &mut GlesRenderer, shaders: &Shaders, cursor: &
         elems.splice(0..0, boot);
     }
     (elems, animating)
+}
+
+/// An HDR picture: the game's own, what is in front of it as one converted
+/// layer, and black behind. Glass has no blur here: it would be of a picture
+/// in other colours than its own.
+fn hdr_elements(renderer: &mut GlesRenderer, shaders: &Shaders, output: &Output, scale: f64, front: Vec<OutElem>, game: Vec<OutElem>) -> Vec<OutElem> {
+    let Some(size) = output.current_mode().map(|m| output.current_transform().transform_size(m.size)) else { return game };
+    let mut all = Vec::with_capacity(game.len() + 2);
+    match shaders.colour.flatten(renderer, &output.name(), size, scale, &front) {
+        Ok(flat) => all.extend(flat.map(OutElem::Flat)),
+        Err(e) => tracing::warn!("hdr layer: {e}"),
+    }
+    all.extend(game);
+    let id = shaders.upscale.around.clone();
+    all.push(OutElem::Solid(SolidColorRenderElement::new(id, Rectangle::from_size(size), CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
+    all
 }
 
 /// Super+Shift+T: frame rate, frame time, slowest draw and dropped frames,

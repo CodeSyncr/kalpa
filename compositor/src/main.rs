@@ -7,16 +7,20 @@
 mod backend;
 mod blur;
 mod boot;
+mod colour;
 mod config;
 mod cursor;
 mod dawn;
 mod deco;
 mod focus;
+mod game;
 mod ghost;
 mod foreign;
 mod grabs;
 mod handlers;
+mod hdr;
 mod input;
+mod limiter;
 mod lock;
 mod nested;
 mod protocols;
@@ -24,6 +28,7 @@ mod render;
 mod screencopy;
 mod state;
 mod timing;
+mod upscale;
 mod win;
 mod wm;
 mod xwayland;
@@ -35,14 +40,29 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("kalpa-compositor [--nested] [--protocol-log]");
+        println!("kalpa-compositor [--nested] [--game-mode] [--protocol-log]");
+        println!("kalpa-compositor --ctl COMMAND");
         println!();
         println!("  --nested        run in a window of another Wayland or X11 session, for development");
+        println!("  --game-mode     start in Game Mode, as handhelds do (Super+Shift+G switches)");
+        println!("  --ctl COMMAND   tell the running compositor: \"mode game|desktop|toggle\", \"library\",");
+        println!("                  \"quick\" (the Quick Access overlay), \"fps N\" (0: no limit), \"refresh HZ\" (0: to suit the limit),");
+        println!("                  \"height LINES\" (0: the screen's), \"filter smooth|sharp|pixel\", \"hdr on|off\", \"hud 0|1|2\", \"status\"");
         println!("  --protocol-log  log every Wayland request and event (WAYLAND_DEBUG=server)");
         println!();
         println!("Environment: KALPA_LOG (log filter), KALPA_SCALE, KALPA_MODE (WIDTHxHEIGHT),");
         println!("KALPA_FRAME_LOG (a file to write one line per presented frame to).");
         println!("Super+Shift+T shows the frame-timing overlay.");
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--ctl") {
+        match game::send(&args[i + 1..].join(" ")) {
+            Ok(answer) => println!("{answer}"),
+            Err(e) => {
+                eprintln!("kalpa-compositor: {e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if args.iter().any(|a| a == "--protocol-log") {
@@ -54,7 +74,8 @@ fn main() {
         .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
-    let config = config::Config::load();
+    let mut config = config::Config::load();
+    config.game_mode |= args.iter().any(|a| a == "--game-mode");
     let scale = if config.scale > 0.0 { config.scale.to_string() } else { "auto".into() };
     tracing::info!("kalpa-compositor {} (scale {scale})", env!("CARGO_PKG_VERSION"));
     let run = if args.iter().any(|a| a == "--nested") { nested::run } else { backend::run };

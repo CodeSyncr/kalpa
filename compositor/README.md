@@ -17,6 +17,11 @@ Kalpa's Wayland compositor: Rust, on Smithay. Phase 4. A preview is running now 
 | `src/ghost.rs` | The close and minimise animations: a snapshot of the window that shrinks and fades, or slides to the dock |
 | `src/blur.rs` | Glass: ext-background-effect-v1 and the dual Kawase blur behind it (ADR-0022) |
 | `src/screencopy.rs` | wlr-screencopy, for screenshot and recording tools (ADR-0022) |
+| `src/game.rs` | Game Mode, and the socket that controls it (ADR-0036) |
+| `src/limiter.rs` | The frame limit for games |
+| `src/upscale.rs` | Upscaling for games: FSR 1 and whole pixels (ADR-0042) |
+| `src/colour.rs` | The colour-management protocol, and converting HDR and SDR pictures (ADR-0043) |
+| `src/hdr.rs` | A screen's HDR: its EDID, and the switch (ADR-0043) |
 | `src/nested.rs` | `--nested`: the compositor in a window of another session, for development (ADR-0023) |
 | `src/config.rs` | `compositor.toml`: scale, autostart, keyboard, bindings |
 

@@ -1,0 +1,26 @@
+[Unit]
+Description=Kalpa handheld hardware (power limit, fans, charging, lights)
+After=dbus.service
+Requires=dbus.service
+
+[Service]
+Type=dbus
+BusName=in.kalpa.Hardware1
+ExecStart=/usr/bin/kalpa-hw daemon
+Restart=on-failure
+RestartSec=2
+StateDirectory=kalpa-hw
+# Root, because sysfs is root's; everything else is closed to it.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

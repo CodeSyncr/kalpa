@@ -298,7 +298,7 @@ float sdRoundRect(vec2 p, vec2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 void main() {
-    vec4 color = texture2D(tex, v_coords);
+    vec4 color = mapped(texture2D(tex, v_coords));
 #if defined(NO_ALPHA)
     color = vec4(color.rgb, 1.0);
 #endif
@@ -322,6 +322,8 @@ pub struct Shaders {
     pub titlebar: GlesPixelProgram,
     pub clip: GlesTexProgram,
     pub blur: crate::blur::Programs,
+    pub upscale: crate::upscale::Programs,
+    pub colour: crate::colour::Programs,
 }
 
 impl Shaders {
@@ -347,9 +349,12 @@ impl Shaders {
                 UniformName::new("fade", UniformType::_1f),
             ],
         )?;
+        let [colour, peak] = crate::colour::uniform_names();
         let clip = r.compile_custom_texture_shader(
-            CLIP_FRAG,
+            CLIP_FRAG.replacen("void main", &format!("{}void main", crate::colour::GLSL), 1),
             &[
+                colour,
+                peak,
                 UniformName::new("surf_size", UniformType::_2f),
                 UniformName::new("geo", UniformType::_4f),
                 UniformName::new("radius", UniformType::_1f),
@@ -358,7 +363,9 @@ impl Shaders {
             ],
         )?;
         let blur = crate::blur::Programs::compile(r)?;
-        Ok(Shaders { shadow, titlebar, clip, blur })
+        let upscale = crate::upscale::Programs::compile(r)?;
+        let colour = crate::colour::Programs::compile(r)?;
+        Ok(Shaders { shadow, titlebar, clip, blur, upscale, colour })
     }
 }
 

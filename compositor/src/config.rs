@@ -22,6 +22,12 @@ pub struct Config {
     pub autostart: Vec<String>,
     pub terminal: String,
     pub launcher: String,
+    /// Start in Game Mode (`--game-mode` does too).
+    pub game_mode: bool,
+    /// What Game Mode opens when nothing else is running.
+    pub game_library: String,
+    /// The Quick Access overlay: power, frame limit, brightness.
+    pub quick_access: String,
     pub keyboard: Keyboard,
     /// Extra bindings, added after (and so winning over) the defaults.
     pub bind: Vec<BindConfig>,
@@ -43,7 +49,7 @@ pub struct BindConfig {
     pub keys: String,
     /// spawn | launcher | terminal | close | minimize | maximize |
     /// snap-left | snap-right | snap-up | snap-down | space-N | move-to-space-N |
-    /// space-prev | space-next | frame-timing | cycle | quit
+    /// space-prev | space-next | frame-timing | game-mode | library | quick-access | cycle | quit
     pub action: String,
     #[serde(default)]
     pub command: Option<String>,
@@ -57,6 +63,9 @@ impl Default for Config {
             autostart: vec!["kalpa-shell".into()],
             terminal: "foot".into(),
             launcher: "kalpa-launcher".into(),
+            game_mode: false,
+            game_library: "kalpa-library".into(),
+            quick_access: "kalpa-quick".into(),
             keyboard: Keyboard::default(),
             bind: Vec::new(),
         }
@@ -92,6 +101,12 @@ pub enum Action {
     SpaceNext,
     /// The frame-timing overlay (and log), on or off.
     FrameTiming,
+    /// Game Mode on or off.
+    GameMode,
+    /// The game library, or back from it to the game; from the desktop, Game Mode.
+    Library,
+    /// The Quick Access overlay, open or closed.
+    Quick,
     Cycle,
     Quit,
     Vt(i32),
@@ -180,6 +195,11 @@ impl Config {
             ("Ctrl+Super+Left", Action::SpacePrev),
             ("Ctrl+Super+Right", Action::SpaceNext),
             ("Super+Shift+t", Action::FrameTiming),
+            ("Super+Shift+g", Action::GameMode),
+            // The Steam Deck's Steam button and its like, from kalpa-pad.
+            ("XF86Launch5", Action::Library),
+            // The button with the dots, and its like.
+            ("XF86Launch6", Action::Quick),
             ("Alt+Tab", Action::Cycle),
             ("Super+Tab", Action::Cycle),
             ("Ctrl+Alt+BackSpace", Action::Quit),
@@ -220,6 +240,9 @@ impl Config {
                 ("space-prev", _) => Action::SpacePrev,
                 ("space-next", _) => Action::SpaceNext,
                 ("frame-timing", _) => Action::FrameTiming,
+                ("game-mode", _) => Action::GameMode,
+                ("library", _) => Action::Library,
+                ("quick-access", _) => Action::Quick,
                 (a, _) if space_number(a, "space-").is_some() => Action::Space(space_number(a, "space-").unwrap()),
                 (a, _) if space_number(a, "move-to-space-").is_some() => {
                     Action::MoveToSpace(space_number(a, "move-to-space-").unwrap())

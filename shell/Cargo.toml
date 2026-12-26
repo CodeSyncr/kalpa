@@ -67,6 +67,16 @@ path = "src/bin/kalpa-clock.rs"
 name = "kalpa-games"
 path = "src/bin/kalpa-games.rs"
 
+# Game Mode's library, for a controller (ADR-0038).
+[[bin]]
+name = "kalpa-library"
+path = "src/bin/kalpa-library.rs"
+
+# The Quick Access overlay and the performance overlay (ADR-0040).
+[[bin]]
+name = "kalpa-quick"
+path = "src/bin/kalpa-quick.rs"
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10"

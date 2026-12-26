@@ -1,0 +1,40 @@
+{
+  "app_id": "in.kalpa.hardware",
+  "intents": [
+    {
+      "name": "hw.tdp.set",
+      "description": "Set how much power the device may draw, in watts",
+      "examples": ["set the TDP to 15 watts", "TDP 10 watt kar do"],
+      "params": {
+        "type": "object",
+        "required": ["watts"],
+        "additionalProperties": false,
+        "properties": { "watts": { "type": "integer", "minimum": 3, "maximum": 60 } }
+      },
+      "permission": "none"
+    },
+    {
+      "name": "hw.fan.curve",
+      "description": "Set the fan curve; with no points, the device's own",
+      "examples": ["put the fans back on automatic"],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["temp", "percent"],
+              "properties": {
+                "temp": { "type": "integer", "minimum": 0, "maximum": 110 },
+                "percent": { "type": "integer", "minimum": 0, "maximum": 100 }
+              }
+            }
+          }
+        }
+      },
+      "permission": "ask_once"
+    }
+  ]
+}

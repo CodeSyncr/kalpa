@@ -128,6 +128,9 @@ impl Kalpa {
     }
 
     pub fn snap_to(&mut self, w: &Window, zone: Zone) {
+        if self.game.on {
+            return;
+        }
         let cur = self.current_rect(w);
         win_data(w, |d| {
             if d.restore.is_none() {
@@ -142,14 +145,15 @@ impl Kalpa {
     /// Full screen on the window's output, or back to where it was. A window
     /// not shown yet goes full screen when it shows (`map_new_window`).
     pub fn set_fullscreen(&mut self, w: &Window, on: bool) {
-        if on == win_data(w, |d| d.fullscreen.is_some()) {
+        // In Game Mode everything stays full screen, whatever the app asks.
+        if on == win_data(w, |d| d.fullscreen.is_some()) || (!on && self.game.on) {
             return;
         }
         if !self.space.elements().any(|e| e == w) {
             let geo = self.output().and_then(|o| self.space.output_geometry(&o));
             if let (true, Some(geo)) = (on, geo) {
                 win_data(w, |d| d.fullscreen = Some((geo, None)));
-                win::set_fullscreen(w, true, geo);
+                win::set_fullscreen(w, true, self.game_rect(w, geo));
             } else if !on {
                 win_data(w, |d| d.fullscreen = None);
             }
@@ -160,7 +164,7 @@ impl Kalpa {
             let Some(geo) = output.and_then(|o| self.space.output_geometry(&o)) else { return };
             let cur = self.current_rect(w);
             win_data(w, |d| d.fullscreen = Some((cur, d.zone)));
-            win::set_fullscreen(w, true, geo);
+            win::set_fullscreen(w, true, self.game_rect(w, geo));
             self.space.map_element(w.clone(), geo.loc, true);
         } else {
             let Some((rect, zone)) = win_data(w, |d| {
@@ -225,7 +229,7 @@ impl Kalpa {
     // ------------------------------------------------------------- spaces
 
     pub fn switch_space(&mut self, n: usize) {
-        if n == self.current_space || n >= SPACES || self.lock.is_locked() {
+        if n == self.current_space || n >= SPACES || self.lock.is_locked() || self.game.on {
             return;
         }
         let showing: Vec<Window> = self.space.elements().filter(|w| !win::is_override_redirect(w)).cloned().collect();
@@ -254,7 +258,7 @@ impl Kalpa {
     }
 
     pub fn move_to_space(&mut self, w: &Window, n: usize) {
-        if n == self.current_space || n >= SPACES {
+        if n == self.current_space || n >= SPACES || self.game.on {
             return;
         }
         let loc = self.space.element_location(w).unwrap_or_default();
@@ -332,6 +336,7 @@ impl Kalpa {
         self.unmapped.retain(|x| x != w);
         self.minimized.retain(|x| x != w);
         self.hidden.retain(|(x, _)| x != w);
+        self.keep_library();
     }
 }
 

@@ -237,7 +237,7 @@ impl Kalpa {
         let scale = output.current_scale().fractional_scale();
         let Some(mut backend) = self.backend.take() else { return false };
         let pixels = backend.parts().and_then(|(renderer, shaders, arrow)| {
-            let (mut elems, _) = render::output_elements(renderer, shaders, arrow, self, output);
+            let (mut elems, _) = render::output_elements(renderer, shaders, arrow, self, output, crate::colour::Target::Sdr);
             if !cursor {
                 elems.retain(|e| e.kind() != Kind::Cursor);
             }

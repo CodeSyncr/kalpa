@@ -1,0 +1,243 @@
+// The Quick Access overlay and the performance overlay (kalpa-quick,
+// ADR-0040): over a game, for a controller, so always dark, with saffron
+// (CLAUDE.md §5.4). src/bin/kalpa-quick.rs moves the selection and sets things.
+
+import { Tokens } from "tokens.slint";
+import { Night, Hint } from "library.slint";
+
+export struct QuickRow {
+    label: string,
+    // What it is set to
+    value: string,
+    // "slider", "choice" or "switch"
+    kind: string,
+    // The slider, 0 to 1
+    at: float,
+    on: bool,
+}
+
+component Row inherits Rectangle {
+    in property <QuickRow> item;
+    in property <bool> selected;
+    callback moved(float);
+    callback step(int);
+    // Eight of them, on a screen 720 high.
+    height: root.item.kind == "slider" ? 72px : 46px;
+    border-radius: 14px;
+    background: root.selected ? Night.raised : transparent;
+    border-width: 2px;
+    border-color: root.selected ? Night.accent : transparent;
+
+    TouchArea {
+        // On a choice's left half, back; anywhere else, on.
+        clicked => { root.step(root.item.kind == "choice" && self.mouse-x < self.width / 2 ? -1 : 1); }
+        enabled: root.item.kind != "slider";
+    }
+    Text {
+        x: 16px;
+        y: root.item.kind == "slider" ? 12px : (parent.height - self.height) / 2;
+        text: root.item.label;
+        font-size: 17px;
+        font-weight: 600;
+        color: Night.text;
+    }
+    if root.item.kind != "switch": Text {
+        x: parent.width - self.width - 16px;
+        y: root.item.kind == "slider" ? 12px : (parent.height - self.height) / 2;
+        // The arrows say that left and right change it.
+        text: root.item.kind == "choice" && root.selected ? "‹  " + root.item.value + "  ›" : root.item.value;
+        font-size: 17px;
+        color: root.selected ? Night.accent : Night.dim;
+    }
+    if root.item.kind == "slider": Rectangle {
+        x: 16px;
+        y: 37px;
+        width: parent.width - 32px;
+        height: 28px;
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: root.selected ? #3A3544 : Night.raised;
+        }
+        Rectangle {
+            x: 0;
+            width: 9px + (parent.width - 18px) * root.item.at;
+            height: 6px;
+            border-radius: 3px;
+            background: Night.accent;
+        }
+        Rectangle {
+            x: (parent.width - 18px) * root.item.at;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: Night.text;
+        }
+        touch := TouchArea {
+            function to() { root.moved(clamp((self.mouse-x - 9px) / (self.width - 18px), 0, 1)); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { self.to(); }
+            }
+            moved => { self.to(); }
+        }
+    }
+    if root.item.kind == "switch": Rectangle {
+        x: parent.width - self.width - 16px;
+        width: 44px;
+        height: 26px;
+        border-radius: 13px;
+        background: root.item.on ? Night.accent : #3A3544;
+        animate background { duration: Tokens.quick; easing: ease-out; }
+        Rectangle {
+            x: root.item.on ? parent.width - self.width - 3px : 3px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.item.on ? Night.base : Night.dim;
+            animate x { duration: Tokens.quick; easing: ease-out; }
+        }
+    }
+}
+
+export component QuickAccess inherits Window {
+    in property <string> heading;
+    in property <string> clock;
+    // "81%, 1 h 40 min left"
+    in property <string> battery;
+    in property <bool> battery-low;
+    in property <[QuickRow]> rows;
+    in property <int> selected;
+    // "58 fps   14.2 W   67 °C"
+    in property <string> readings;
+    in property <string> trouble;
+    // up, down, left, right, accept, back
+    callback nav(string);
+    callback moved(int, float);
+    callback step(int, int);
+    property <bool> shown;
+    background: transparent;
+    default-font-family: Tokens.font-ui;
+
+    init => {
+        keys.focus();
+        root.shown = true;
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow) { root.nav("up"); }
+            else if (e.text == Key.DownArrow) { root.nav("down"); }
+            else if (e.text == Key.LeftArrow) { root.nav("left"); }
+            else if (e.text == Key.RightArrow) { root.nav("right"); }
+            else if (e.text == Key.Return) { root.nav("accept"); }
+            else if (e.text == Key.Escape) { root.nav("back"); }
+            else { return reject; }
+            return accept;
+        }
+    }
+
+    Rectangle {
+        x: root.shown ? 12px : 48px;
+        y: 12px;
+        width: root.width - 24px;
+        height: root.height - 24px;
+        border-radius: 22px;
+        background: Night.base.with-alpha(0.96);
+        border-width: 1px;
+        border-color: #FFFFFF1A;
+        opacity: root.shown ? 1 : 0;
+        animate x { duration: Tokens.glide; easing: ease-out-quart; }
+        animate opacity { duration: Tokens.fade; easing: ease-out; }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 5px;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 12px;
+                Text {
+                    text: root.heading;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    font-family: Tokens.font-display;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Night.text;
+                }
+                Text {
+                    text: root.clock;
+                    vertical-alignment: center;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Night.text;
+                }
+            }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-bottom: 6px;
+                Text {
+                    text: root.battery;
+                    font-size: 15px;
+                    color: root.battery-low ? Tokens.clay : Night.dim;
+                }
+            }
+            for row[i] in root.rows: Row {
+                item: row;
+                selected: i == root.selected;
+                moved(to) => { root.moved(i, to); }
+                step(by) => { root.step(i, by); }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: root.trouble != "" ? root.trouble : root.readings;
+                    wrap: word-wrap;
+                    font-size: 15px;
+                    color: root.trouble != "" ? Tokens.clay : Night.dim;
+                }
+            }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-top: 6px;
+                alignment: start;
+                Hint { u: 1px; key: "B"; text: "Back to the game"; clicked => { root.nav("back"); } }
+            }
+        }
+    }
+}
+
+export component PerformanceHud inherits Window {
+    in property <string> fps;
+    in property <string> rest;
+    background: transparent;
+    default-font-family: Tokens.font-ui;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: line.preferred-width;
+        height: root.height;
+        border-radius: 8px;
+        background: Night.base.with-alpha(0.78);
+        line := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 12px;
+            Text {
+                text: root.fps;
+                vertical-alignment: center;
+                font-size: 15px;
+                font-weight: 700;
+                color: Night.accent;
+            }
+            if root.rest != "": Text {
+                text: root.rest;
+                vertical-alignment: center;
+                font-size: 15px;
+                color: Night.text;
+            }
+        }
+    }
+}

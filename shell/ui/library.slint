@@ -1,0 +1,341 @@
+// Game Mode's library (kalpa-library, ADR-0038): made for a controller and a
+// small screen held at arm's length. Always dark, with saffron (CLAUDE.md
+// §5.4). src/bin/kalpa-library.rs moves the selection.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph } from "common.slint";
+import { GameTile } from "games.slint";
+
+export global Night {
+    out property <color> base: #121016;
+    out property <color> raised: #211E28;
+    out property <color> text: #F4F1EA;
+    out property <color> dim: #A8A2B3;
+    out property <color> accent: Tokens.saffron;
+}
+
+component Cover inherits Rectangle {
+    in property <GameTile> game;
+    in property <bool> on;
+    in property <length> u;
+    callback clicked();
+    // The one selected comes forward.
+    property <float> grow: root.on ? 1.0 : 0.94;
+    animate grow { duration: Tokens.quick; easing: ease-out; }
+    if root.on: Rectangle {
+        width: art.width + 10 * root.u;
+        height: art.height + 10 * root.u;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: 15 * root.u;
+        border-width: 3 * root.u;
+        border-color: Night.accent;
+    }
+    art := Rectangle {
+        width: root.width * root.grow;
+        height: root.height * root.grow;
+        border-radius: 11 * root.u;
+        clip: true;
+        background: @linear-gradient(160deg, root.game.tint.brighter(0.2) 0%, root.game.tint.darker(0.4) 100%);
+        if root.game.has-art: Image {
+            width: 100%;
+            height: 100%;
+            source: root.game.art;
+            image-fit: cover;
+        }
+        if !root.game.has-art && root.game.has-icon: Image {
+            width: parent.width * 0.5;
+            height: self.width;
+            y: parent.height * 0.24;
+            source: root.game.icon;
+            image-fit: contain;
+        }
+        if !root.game.has-art && !root.game.has-icon: Text {
+            y: parent.height * 0.28;
+            text: root.game.initials;
+            font-family: Tokens.font-display;
+            font-size: parent.width * 0.3;
+            font-weight: 600;
+            color: #FFFFFFD9;
+        }
+        if !root.game.has-art: Text {
+            x: 10 * root.u;
+            width: parent.width - 20 * root.u;
+            y: parent.height - self.height - 14 * root.u;
+            text: root.game.title;
+            font-family: Tokens.font-ui;
+            font-size: 15 * root.u;
+            font-weight: 600;
+            color: #FFFFFF;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            height: min(self.preferred-height, 58 * root.u);
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// A button's name in a ring, and what it does.
+export component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> text;
+    in property <length> u;
+    callback clicked();
+    spacing: 8 * root.u;
+    Rectangle {
+        min-width: max(self.height, k.preferred-width + 16 * root.u);
+        height: 26 * root.u;
+        border-radius: self.height / 2;
+        border-width: 1.5 * root.u;
+        border-color: Night.dim;
+        k := Text {
+            text: root.key;
+            font-family: Tokens.font-ui;
+            font-size: 13 * root.u;
+            font-weight: 700;
+            color: Night.text;
+        }
+    }
+    label := Text {
+        text: root.text;
+        font-family: Tokens.font-ui;
+        font-size: 15 * root.u;
+        color: Night.dim;
+        vertical-alignment: center;
+        TouchArea {
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+export component LibraryWindow inherits Window {
+    in property <[GameTile]> games;
+    in property <int> selected;
+    in property <int> columns: 6;
+    in property <[string]> sources;
+    in property <int> source;
+    in property <string> clock;
+    // -1: no battery
+    in property <int> battery: -1;
+    in property <bool> charging;
+    in property <bool> loading;
+    // The game being started, or why it couldn't be
+    in property <string> starting;
+    in property <string> trouble;
+    in property <bool> menu;
+    in property <[string]> menu-items;
+    in property <int> menu-selected;
+
+    // up, down, left, right, accept, back, menu, prev, next
+    callback nav(string);
+    callback pick(int);
+    callback pick-source(int);
+    callback pick-menu(int);
+
+    // Everything is sized for 1280 × 800, the Steam Deck's screen, and grows from there.
+    property <length> u: min(root.width / 1280, root.height / 800);
+    property <length> side: 48 * root.u;
+    property <length> gap: 20 * root.u;
+    property <length> tile-w: (root.width - 2 * root.side - (root.columns - 1) * root.gap) / root.columns;
+    property <length> tile-h: root.tile-w * 1.5;
+    property <length> row-h: root.tile-h + root.gap;
+
+    title: "Library";
+    background: Night.base;
+    default-font-family: Tokens.font-ui;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow) { root.nav("up"); }
+            else if (e.text == Key.DownArrow) { root.nav("down"); }
+            else if (e.text == Key.LeftArrow) { root.nav("left"); }
+            else if (e.text == Key.RightArrow) { root.nav("right"); }
+            else if (e.text == Key.Return) { root.nav("accept"); }
+            else if (e.text == Key.Escape) { root.nav("back"); }
+            else if (e.text == Key.Menu || e.text == "m") { root.nav("menu"); }
+            else if (e.text == Key.PageUp) { root.nav("prev"); }
+            else if (e.text == Key.PageDown) { root.nav("next"); }
+            else { return reject; }
+            return accept;
+        }
+    }
+
+    // ------------------------------------------------------------ the games
+    view := Rectangle {
+        y: 136 * root.u;
+        width: 100%;
+        height: root.height - self.y - 60 * root.u;
+        clip: true;
+        // The selected row, with a little of the one above it to show there is one
+        property <int> at-row: floor(root.selected / root.columns);
+        property <length> furthest: max(0px, ceil(root.games.length / root.columns) * root.row-h + 24 * root.u - self.height);
+        property <length> scroll: min(self.furthest, max(0px, self.at-row * root.row-h - 70 * root.u));
+        animate scroll { duration: Tokens.glide; easing: ease-out; }
+        for game[i] in root.games: Cover {
+            x: root.side + mod(i, root.columns) * (root.tile-w + root.gap);
+            y: 12 * root.u + floor(i / root.columns) * root.row-h - view.scroll;
+            width: root.tile-w;
+            height: root.tile-h;
+            u: root.u;
+            visible: self.y < view.height && self.y + self.height > 0;
+            game: game;
+            on: i == root.selected && !root.menu;
+            clicked => { root.pick(i); }
+        }
+        if root.games.length == 0 && !root.loading: VerticalLayout {
+            alignment: center;
+            spacing: 12 * root.u;
+            HorizontalLayout {
+                alignment: center;
+                Glyph {
+                    width: 72 * root.u;
+                    height: 72 * root.u;
+                    icon: Icons.gamepad;
+                    tint: Night.accent;
+                }
+            }
+            Text {
+                text: "No games yet";
+                font-family: Tokens.font-display;
+                font-size: 28 * root.u;
+                font-weight: 600;
+                color: Night.text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Games you install with Steam, Heroic, Lutris, Bottles or RetroArch appear here.";
+                font-size: 16 * root.u;
+                color: Night.dim;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- the top
+    Text {
+        x: root.side;
+        y: 26 * root.u;
+        text: root.games.length > 0 ? root.games[root.selected].title : "Library";
+        width: root.width * 0.72;
+        overflow: elide;
+        font-family: Tokens.font-display;
+        font-size: 32 * root.u;
+        font-weight: 600;
+        color: Night.text;
+    }
+    HorizontalLayout {
+        x: root.width - self.width - root.side;
+        width: self.preferred-width;
+        y: 34 * root.u;
+        spacing: 16 * root.u;
+        if root.battery >= 0: Text {
+            text: root.battery + "%" + (root.charging ? " charging" : "");
+            font-size: 16 * root.u;
+            color: root.battery <= 15 && !root.charging ? Tokens.clay : Night.dim;
+        }
+        Text {
+            text: root.clock;
+            font-size: 16 * root.u;
+            font-weight: 600;
+            color: Night.text;
+        }
+    }
+    HorizontalLayout {
+        x: root.side;
+        y: 84 * root.u;
+        // Only as wide as they are: a layout fills its parent.
+        width: self.preferred-width;
+        spacing: 8 * root.u;
+        for name[i] in root.sources: Rectangle {
+            property <bool> on: i == root.source;
+            height: 34 * root.u;
+            min-width: s.preferred-width + 30 * root.u;
+            border-radius: self.height / 2;
+            background: self.on ? Night.accent : Night.raised;
+            s := Text {
+                text: name;
+                font-size: 15 * root.u;
+                font-weight: 600;
+                color: parent.on ? Night.base : Night.dim;
+            }
+            TouchArea {
+                clicked => { root.pick-source(i); }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ the bottom
+    HorizontalLayout {
+        x: root.side;
+        y: root.height - 43 * root.u;
+        width: self.preferred-width;
+        height: 26 * root.u;
+        spacing: 28 * root.u;
+        if root.trouble == "" && root.games.length > 0: Hint { u: root.u; key: "A"; text: "Play"; clicked => { root.nav("accept"); } }
+        if root.trouble == "" && root.sources.length > 1: Hint { u: root.u; key: "LB  RB"; text: "Source"; clicked => { root.nav("next"); } }
+        if root.trouble == "": Hint { u: root.u; key: "Menu"; text: "More"; clicked => { root.nav("menu"); } }
+        if root.trouble != "": Text {
+            text: root.trouble;
+            font-size: 15 * root.u;
+            color: Tokens.clay;
+            vertical-alignment: center;
+        }
+    }
+
+    // -------------------------------------------------------------- starting
+    if root.starting != "": Rectangle {
+        background: Night.base.with-alpha(0.82);
+        Text {
+            text: "Starting " + root.starting + "…";
+            width: parent.width * 0.8;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            font-family: Tokens.font-display;
+            font-size: 28 * root.u;
+            font-weight: 600;
+            color: Night.text;
+        }
+    }
+
+    // -------------------------------------------------------------- the menu
+    if root.menu: Rectangle {
+        background: Night.base.with-alpha(0.7);
+        TouchArea {
+            clicked => { root.nav("back"); }
+        }
+        Rectangle {
+            width: 420 * root.u;
+            height: items.preferred-height;
+            border-radius: 20 * root.u;
+            background: Night.raised;
+            items := VerticalLayout {
+                padding: 14 * root.u;
+                spacing: 4 * root.u;
+                for item[i] in root.menu-items: Rectangle {
+                    height: 54 * root.u;
+                    border-radius: 12 * root.u;
+                    background: i == root.menu-selected ? Night.accent : transparent;
+                    Text {
+                        x: 18 * root.u;
+                        width: parent.width - 36 * root.u;
+                        overflow: elide;
+                        text: item;
+                        font-size: 18 * root.u;
+                        font-weight: 600;
+                        color: i == root.menu-selected ? Night.base : Night.text;
+                    }
+                    TouchArea {
+                        clicked => { root.pick-menu(i); }
+                    }
+                }
+            }
+        }
+    }
+}

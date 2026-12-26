@@ -1,0 +1,9 @@
+# Gaming handhelds: Steam Deck, ROG Ally / Ally X, Legion Go (Phase 6B, ADR-0036).
+name    = "kalpa-handheld"
+arch    = "x86_64"
+kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.config", "kernel/graphics.config", "kernel/graphics-pc.config", "kernel/handheld.config"] }
+boot    = { method = "uefi-sdboot" }
+rootfs  = { format = "erofs", verity = true, size_mb = 6144 }
+var     = { fs = "btrfs", grow = true }
+packages = ["@core", "@desktop", "@gaming"]
+profile  = "handheld"

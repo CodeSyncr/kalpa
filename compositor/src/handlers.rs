@@ -35,8 +35,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_children, get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler, CompositorState,
-            SubsurfaceCachedState,
+            get_children, get_parent, is_sync_subsurface, with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SubsurfaceCachedState, SurfaceAttributes,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler},
@@ -58,7 +58,7 @@ use smithay::{
     },
     xwayland::XWaylandClientData,
 };
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, time::Instant};
 
 // ------------------------------------------------------------- compositor
 
@@ -75,6 +75,11 @@ impl CompositorHandler for Kalpa {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // A frame, not only a change of state: Game Mode counts them.
+        let drew = self.game.on
+            && with_states(surface, |s| {
+                matches!(s.cached_state.get::<SurfaceAttributes>().current().buffer, Some(BufferAssignment::NewBuffer(_)))
+            });
         on_commit_buffer_handler::<Self>(surface);
         // wl_subsurface.set_position takes effect when the parent's state is
         // applied (the protocol). Smithay keeps the position with the child's
@@ -94,6 +99,9 @@ impl CompositorHandler for Kalpa {
             }
             if let Some(w) = self.space.elements().find(|w| win::has(w, &root)) {
                 w.on_commit();
+                if drew && self.front_app().as_ref() == Some(w) {
+                    self.game.meter.frame(surface.id().protocol_id(), Instant::now());
+                }
             }
         }
 
@@ -394,6 +402,7 @@ impl SeatHandler for Kalpa {
         let client = focused.and_then(|f| f.surface()).and_then(|s| self.dh.get_client(s.id()).ok());
         set_data_device_focus(&self.dh, seat, client.clone());
         set_primary_focus(&self.dh, seat, client);
+        self.game_changed();
     }
 }
 

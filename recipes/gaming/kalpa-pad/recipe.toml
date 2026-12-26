@@ -1,0 +1,16 @@
+name        = "kalpa-pad"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT", "Apache-2.0"]
+description = "Handheld controller daemon: one standard gamepad, back buttons, gyro as mouse or stick, a mouse on the desktop"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:gamemode/kalpa-pad"
+
+[deps]
+build   = ["rust"]
+runtime = ["glibc", "gcc-libs", "dbus"]
+
+[build]
+system = "cargo"

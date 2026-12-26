@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Kalpa Game Mode
+Comment=Kalpa, starting in Game Mode
+Exec=/usr/bin/kalpa-session --game-mode
+Type=Application
+DesktopNames=Kalpa

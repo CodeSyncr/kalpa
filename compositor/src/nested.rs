@@ -5,6 +5,7 @@
 //! hotplug; frames go out as the window asks for them.
 
 use crate::{
+    colour::Target,
     config::Config,
     cursor::Cursor,
     deco::Shaders,
@@ -71,6 +72,11 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // The window's EGL surface is upside down from KMS's buffers.
     output.change_current_state(Some(mode), Some(Transform::Flipped180), Some(OutputScale::Fractional(scale)), Some((0, 0).into()));
     state.space.map_output(&output, (0, 0));
+    // Pretend this is an HDR screen: its window then holds the PQ picture
+    // such a screen would be sent, for tests to measure.
+    if std::env::var_os("KALPA_TEST_HDR").is_some() {
+        state.colour.screens.insert(output.name(), crate::colour::Screen::PRETEND);
+    }
     let damage = OutputDamageTracker::from_output(&output);
     tracing::info!("nested: {}x{} scale {scale}", size.w, size.h);
     state.backend = Some(crate::backend::Udev {
@@ -105,8 +111,14 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // The host's X server must not be the one our X11 apps find.
     std::env::remove_var("DISPLAY");
     state.start_xwayland();
+    state.start_game_socket();
     for cmd in state.config.autostart.clone() {
         state.spawn(&cmd);
+    }
+    // A window on a development machine isn't the handheld, but a test may say so.
+    state.game.tells_pad = std::env::var_os("KALPA_HANDHELD").is_some();
+    if state.config.game_mode {
+        state.set_game_mode(true);
     }
     state.queue_redraw();
 
@@ -130,15 +142,24 @@ impl Kalpa {
         };
         let output = n.output.clone();
         let started = Instant::now();
-        let age = n.backend.buffer_age().unwrap_or(0);
+        let mut age = n.backend.buffer_age().unwrap_or(0);
         let mut animating = false;
         let mut drawn = None;
+        let target = if self.hdr_wanted(&output).is_some() { Target::Hdr } else { Target::Sdr };
+        let shown = (target == Target::Hdr).then(|| output.name());
+        if self.colour.shown != shown {
+            n.shaders.colour.forget(&output.name());
+            self.colour.shown = shown;
+            self.colour_changed();
+            // Every pixel means something else now, though nothing drew.
+            age = 0;
+        }
         match n.backend.bind() {
             Ok((renderer, mut fb)) => {
-                let (elements, anim) = render::output_elements(renderer, &n.shaders, &n.cursor, self, &output);
+                let (elements, anim) = render::output_elements(renderer, &n.shaders, &n.cursor, self, &output, target);
                 animating = anim;
                 match n.damage.render_output(renderer, &mut fb, age, &elements, render::CLEAR) {
-                    Ok(res) => drawn = Some((res.damage.cloned(), res.states)),
+                    Ok(res) => drawn = Some((res.damage.cloned(), n.shaders.colour.with_layer(&output.name(), res.states))),
                     Err(e) => tracing::warn!("nested render: {e}"),
                 }
             }

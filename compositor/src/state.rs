@@ -91,6 +91,8 @@ pub struct WinData {
     /// Full screen with the pointer at the top edge: when our title bar
     /// started coming down over the window.
     pub peek: Option<Instant>,
+    /// The game it was started as, by the library ("steam:620").
+    pub game: Option<String>,
 }
 
 /// Whether `w` is full screen. Safe inside `win_data` (reads false there).
@@ -180,6 +182,8 @@ pub struct Kalpa {
     pub shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub xdg_foreign_state: XdgForeignState,
     pub timing: FrameTiming,
+    pub game: crate::game::Game,
+    pub colour: crate::colour::Colour,
     /// Windows on the spaces not shown, with where they were.
     pub hidden: Vec<(Window, Point<i32, Logical>)>,
     pub current_space: usize,
@@ -250,6 +254,7 @@ impl Kalpa {
         let foreign = crate::foreign::ForeignToplevels::new(&dh);
         let screencopy = crate::screencopy::Screencopy::new(&dh);
         crate::blur::init(&dh);
+        crate::colour::init(&dh);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
         let presentation_state = PresentationState::new::<Self>(&dh, clock.id() as u32);
         let idle_notifier = IdleNotifierState::<Self>::new(&dh, lh.clone());
@@ -335,6 +340,8 @@ impl Kalpa {
             shortcuts_inhibit_state,
             xdg_foreign_state,
             timing: FrameTiming::new(),
+            game: Default::default(),
+            colour: Default::default(),
             hidden: Vec::new(),
             current_space: 0,
             snap_preview: None,
@@ -479,6 +486,7 @@ impl Kalpa {
     /// place it on the output under the pointer and show it.
     pub fn map_new_window(&mut self, window: Window) {
         win_data(&window, |d| d.space_index = self.current_space);
+        self.game_new_window(&window);
         let area = self.usable_area();
         let tb = deco::titlebar_height(&window);
         let mut size = window.geometry().size;
@@ -500,7 +508,7 @@ impl Kalpa {
         let full = self.output().and_then(|o| self.space.output_geometry(&o));
         if let (Some(geo), true) = (full, win_data(&window, |d| d.fullscreen.is_some())) {
             win_data(&window, |d| d.fullscreen = Some((Rectangle::new((x, y).into(), size), None)));
-            win::set_fullscreen(&window, true, geo);
+            win::set_fullscreen(&window, true, self.game_rect(&window, geo));
             win_data(&window, |d| d.opened = Some(Instant::now()));
             self.space.map_element(window.clone(), geo.loc, true);
             self.focus_window(&window, SERIAL_COUNTER.next_serial());
@@ -519,6 +527,10 @@ impl Kalpa {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        // Game Mode has no dock to bring it back from.
+        if self.game.on {
+            return;
+        }
         self.ghost(window, crate::ghost::GhostKind::Minimize);
         self.space.unmap_elem(window);
         self.minimized.push(window.clone());
@@ -592,7 +604,7 @@ impl Kalpa {
                     .map(|(s, p)| (s, (p + lgeo.loc + ogeo.loc).to_f64()))
             })
         };
-        let covered = fullscreen_on(&self.space, &output).is_some();
+        let covered = self.game.on || fullscreen_on(&self.space, &output).is_some();
         if let Some(hit) = layer_hit(WlrLayer::Overlay).or_else(|| if covered { None } else { layer_hit(WlrLayer::Top) }) {
             return Some(hit);
         }
@@ -603,8 +615,11 @@ impl Kalpa {
             }
             let loc = self.space.element_location(w)?;
             let render_loc = loc - w.geometry().loc;
-            if let Some((s, p)) = w.surface_under(pos - render_loc.to_f64(), WindowSurfaceType::ALL) {
-                return Some((s, (p + render_loc).to_f64()));
+            let at = self.in_window(w, pos);
+            if let Some((s, p)) = w.surface_under(at - render_loc.to_f64(), WindowSurfaceType::ALL) {
+                // `pos` less this is where in the surface the pointer is,
+                // whatever size it is drawn at.
+                return Some((s, (p + render_loc).to_f64() + (pos - at)));
             }
             // The decoration hides what is under it.
             if deco::frame_hit(self, w, pos).is_some() {
@@ -629,7 +644,7 @@ impl Kalpa {
                 map.layer_geometry(l).is_some_and(|g| l.surface_under(p - g.loc.to_f64(), WindowSurfaceType::ALL).is_some())
             })
         };
-        let covered = fullscreen_on(&self.space, &output).is_some();
+        let covered = self.game.on || fullscreen_on(&self.space, &output).is_some();
         if takes(WlrLayer::Overlay) || (!covered && takes(WlrLayer::Top)) {
             return None;
         }
@@ -642,7 +657,7 @@ impl Kalpa {
             }
             let loc = self.space.element_location(w)?;
             let render_loc = loc - w.geometry().loc;
-            if w.surface_under(pos - render_loc.to_f64(), WindowSurfaceType::ALL).is_some() {
+            if w.surface_under(self.in_window(w, pos) - render_loc.to_f64(), WindowSurfaceType::ALL).is_some() {
                 return None;
             }
             if let Some(hit) = deco::frame_hit(self, w, pos) {

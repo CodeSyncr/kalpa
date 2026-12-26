@@ -138,7 +138,8 @@ impl Kalpa {
     /// Take a snapshot of `w` as it looks now, to animate it going away.
     /// Call before the window leaves the space.
     pub fn ghost(&mut self, w: &Window, kind: GhostKind) {
-        if win::is_override_redirect(w) {
+        // In Game Mode the next thing is there at once.
+        if win::is_override_redirect(w) || self.game.on {
             return;
         }
         let Some(loc) = self.space.element_location(w) else { return };
@@ -160,7 +161,7 @@ impl Kalpa {
         let made = backend.parts().and_then(|(renderer, shaders, _)| {
             // Far in the future: past any opening animation.
             let later = Instant::now() + Duration::from_secs(3600);
-            let (elems, _) = render::window_elements(renderer, shaders, self, w, area.loc, scale, focused, later);
+            let (elems, _) = render::window_elements(renderer, shaders, self, w, area.loc, scale, focused, later, crate::colour::Target::Sdr);
             if elems.is_empty() {
                 return None;
             }

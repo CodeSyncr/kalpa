@@ -1,0 +1,2 @@
+enable kalpa-hw.service
+enable kalpa-pad.service
