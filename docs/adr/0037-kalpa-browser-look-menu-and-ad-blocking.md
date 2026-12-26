@@ -44,7 +44,9 @@ Next to Kalpa's second look (ADR-0035) and to current browsers, it looked dated.
   widen them. Each shows the icon the browser saved for the site, drawn from its RGBA file into
   a canvas (the page has no other way to reach the profile's files), or the site's letter
   if none is saved. Its name is the title up to the first " | " or " - " when that is short,
-  else the site's own name ("accounts.google.com" → "Google").
+  else the site's own name ("accounts.google.com" → "Google"). An icon of dark marks on a
+  clear background gets a light tile in dark mode, and a white one a dark tile in light mode,
+  so neither sinks into its tile; an icon that fills its square keeps the usual tile.
 
 **One menu, drawn by the browser.**
 - `browser::more_menu` builds the ⋮ menu for both platforms: icons, the platform's shortcuts,

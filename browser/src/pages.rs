@@ -140,6 +140,8 @@ form svg {{ position: absolute; left: 19px; top: 16px; width: 18px; height: 18px
 .tile:hover {{ background: var(--hover); text-decoration: none; }}
 .chip {{ width: 52px; height: 52px; border-radius: 16px; background: var(--control); display: grid; place-items: center; flex: none; overflow: hidden; }}
 .chip canvas {{ width: 28px; height: 28px; }}
+@media (prefers-color-scheme: dark) {{ .chip.ink {{ background: #E6E6E9; }} }}
+@media (prefers-color-scheme: light) {{ .chip.pale {{ background: #3A3A3D; }} }}
 .chip .av {{ width: 28px; height: 28px; border-radius: 8px; font-size: 14px; }}
 .tile .t {{ font-size: 12.5px; width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 h2 {{ text-align: center; margin: 30px 0 8px; }}
@@ -166,6 +168,7 @@ function chip(s) {
       for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
       const cv = document.createElement("canvas"); cv.width = s.icon.w; cv.height = s.icon.h;
       cv.getContext("2d").putImageData(new ImageData(a, s.icon.w, s.icon.h), 0, 0);
+      if (s.icon.tone) c.classList.add(s.icon.tone);
       c.append(cv); return c;
     } catch (e) {}
   }
@@ -223,7 +226,31 @@ fn tile_icon(p: &Profile, url: &str) -> serde_json::Value {
     if w == 0 || h == 0 || w > 128 || h > 128 || d.len() != 8 + (w * h * 4) as usize {
         return serde_json::Value::Null;
     }
-    serde_json::json!({"w": w, "h": h, "px": base64(&d[8..])})
+    serde_json::json!({"w": w, "h": h, "px": base64(&d[8..]), "tone": icon_tone(&d[8..])})
+}
+
+/// Whether an icon would vanish on a tile of its own shade: "ink" (dark
+/// marks on clear, which dark mode puts on a light tile) or "pale" (white
+/// on clear, which light mode puts on a dark one). An icon that fills its
+/// square brings its own background, so it is left alone.
+fn icon_tone(px: &[u8]) -> Option<&'static str> {
+    let (mut cover, mut bright, mut least) = (0.0f64, 0.0, 0.0);
+    for p in px.chunks_exact(4) {
+        let a = p[3] as f64 / 255.0;
+        cover += a;
+        bright += p[0].max(p[1]).max(p[2]) as f64 * a;
+        least += p[0].min(p[1]).min(p[2]) as f64 * a;
+    }
+    if cover == 0.0 || cover / (px.len() / 4) as f64 > 0.9 {
+        return None;
+    }
+    if bright / cover < 100.0 {
+        Some("ink")
+    } else if least / cover > 215.0 {
+        Some("pale")
+    } else {
+        None
+    }
 }
 
 fn base64(b: &[u8]) -> String {
@@ -520,6 +547,13 @@ mod tests {
         let h = render(NEWTAB, &p, "0.1").unwrap();
         assert!(h.contains(r#""px":"/wAA/w==""#), "{h}");
         assert!(h.contains(r#""icon":null"#));
+        let clear = [0, 0, 0, 0];
+        let icon = |c: [u8; 4]| [c, clear, c, clear].concat();
+        assert_eq!(icon_tone(&icon([20, 40, 30, 255])), Some("ink"), "dark marks on clear");
+        assert_eq!(icon_tone(&icon([255, 255, 255, 255])), Some("pale"), "white on clear");
+        assert_eq!(icon_tone(&icon([230, 30, 30, 255])), None, "red shows on either tile");
+        assert_eq!(icon_tone(&[[10, 10, 10, 255]; 4].concat()), None, "a filled square brings its own background");
+        assert_eq!(icon_tone(&[clear; 4].concat()), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
