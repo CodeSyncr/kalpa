@@ -1774,7 +1774,7 @@ impl<E: Engine> Browser<E> {
     }
 }
 
-fn icon_file(host: &str) -> String {
+pub(crate) fn icon_file(host: &str) -> String {
     host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect::<String>() + ".rgba"
 }
 

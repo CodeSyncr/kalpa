@@ -122,33 +122,33 @@ pub fn render(url: &str, p: &Profile, version: &str) -> Option<String> {
 }
 
 fn newtab(p: &Profile) -> String {
-    let top: Vec<serde_json::Value> = p
-        .history
-        .top_sites(8)
-        .into_iter()
-        .map(|v| serde_json::json!({"url": v.url, "title": if v.title.is_empty() { host(&v.url).to_string() } else { v.title.clone() }}))
-        .collect();
-    let marks: Vec<serde_json::Value> = p.bookmarks.iter().rev().take(8).map(|b| serde_json::json!({"url": b.url, "title": b.title})).collect();
+    let tile = |url: &str, title: &str| serde_json::json!({"url": url, "title": title, "name": tile_name(title, url), "icon": tile_icon(p, url)});
+    let top: Vec<serde_json::Value> = p.history.top_sites(8).into_iter().map(|v| tile(&v.url, &v.title)).collect();
+    let marks: Vec<serde_json::Value> = p.bookmarks.iter().rev().take(8).map(|b| tile(&b.url, &b.title)).collect();
     let engine = crate::omni::engine(&p.settings.search).name;
     let body = format!(
         r##"<style>
-main {{ padding-top: 14vh; }}
-.mark {{ text-align: center; font-size: 54px; line-height: 1; font-weight: 650; color: var(--accent); margin-bottom: 6px; letter-spacing: -0.01em; }}
-.greet {{ text-align: center; color: var(--secondary); margin-bottom: 26px; }}
-form {{ max-width: 620px; margin: 0 auto 38px; }}
-form input {{ font-size: 16px; padding: 14px 22px; border-radius: 26px; border-color: var(--hair-strong); background: var(--card); box-shadow: var(--shadow); }}
-.tiles {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; max-width: 620px; margin: 0 auto; }}
-.tile {{ display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 8px 12px; border-radius: 14px; color: var(--text); }}
+main {{ padding-top: 15vh; max-width: 680px; }}
+.mark {{ text-align: center; font-size: 46px; line-height: 1; font-weight: 600; color: var(--accent); margin-bottom: 8px; }}
+.greet {{ text-align: center; color: var(--secondary); font-size: 15px; margin-bottom: 28px; }}
+form {{ position: relative; max-width: 600px; margin: 0 auto 34px; }}
+form svg {{ position: absolute; left: 19px; top: 16px; width: 18px; height: 18px; color: var(--tertiary); pointer-events: none; }}
+#q {{ height: 50px; font-size: 16px; padding: 0 22px 0 48px; border-radius: 25px; border-color: var(--hair-strong); background: var(--card); box-shadow: var(--shadow); }}
+#q:focus {{ background: var(--card); }}
+.tiles {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 466px; margin: 0 auto; }}
+.tile {{ width: 112px; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 14px 6px 10px; border-radius: 14px; color: var(--text); }}
 .tile:hover {{ background: var(--hover); text-decoration: none; }}
-.tile .av {{ width: 44px; height: 44px; font-size: 18px; border-radius: 13px; }}
-.tile span.t {{ font-size: 12.5px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-h2 {{ max-width: 620px; margin: 30px auto 8px; }}
+.chip {{ width: 52px; height: 52px; border-radius: 16px; background: var(--control); display: grid; place-items: center; flex: none; overflow: hidden; }}
+.chip canvas {{ width: 28px; height: 28px; }}
+.chip .av {{ width: 28px; height: 28px; border-radius: 8px; font-size: 14px; }}
+.tile .t {{ font-size: 12.5px; width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+h2 {{ text-align: center; margin: 30px 0 8px; }}
 </style>
 <main>
   <div class="mark">कल्प</div>
   <div class="greet" id="greet"></div>
-  <form id="f"><input id="q" type="search" placeholder="Search {engine} or type an address" autocomplete="off"></form>
-  <h2 id="th">Your sites</h2><div class="tiles" id="top"></div>
+  <form id="f"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7.5" cy="7.5" r="5.25"/><path d="m11.5 11.5 4.5 4.5"/></svg><input id="q" type="search" placeholder="Search {engine} or type an address" autocomplete="off"></form>
+  <div class="tiles" id="top"></div>
   <h2 id="bh">Bookmarks</h2><div class="tiles" id="marks"></div>
 </main>"##,
         engine = esc(engine)
@@ -157,21 +157,85 @@ h2 {{ max-width: 620px; margin: 30px auto 8px; }}
 const h = new Date().getHours();
 document.getElementById("greet").textContent = h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 document.getElementById("f").onsubmit = (e) => { e.preventDefault(); const t = document.getElementById("q").value.trim(); if (t) post({cmd: "navigate", text: t}); };
+// The site's saved icon (straight RGBA), else its letter.
+function chip(s) {
+  const c = el("span", "chip");
+  if (s.icon) {
+    try {
+      const b = atob(s.icon.px), a = new Uint8ClampedArray(b.length);
+      for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+      const cv = document.createElement("canvas"); cv.width = s.icon.w; cv.height = s.icon.h;
+      cv.getContext("2d").putImageData(new ImageData(a, s.icon.w, s.icon.h), 0, 0);
+      c.append(cv); return c;
+    } catch (e) {}
+  }
+  c.append(avatar(s.url)); return c;
+}
 function tiles(id, head, list) {
   const box = document.getElementById(id);
-  if (!list.length) { box.remove(); document.getElementById(head).remove(); return; }
+  if (!list.length) { box.remove(); if (head) document.getElementById(head).remove(); return; }
   for (const s of list) {
-    const a = el("a", "tile"); a.href = s.url; a.title = s.url;
+    const a = el("a", "tile"); a.href = s.url; a.title = s.title ? s.title + "\n" + s.url : s.url;
     // A plain click goes through the browser, which opens the site in a
     // fresh page rather than keeping this one (and its process) for Back.
     a.onclick = (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); post({cmd: "navigate", text: s.url}); };
-    a.append(avatar(s.url), el("span", "t", s.title || hostOf(s.url)));
+    a.append(chip(s), el("span", "t", s.name));
     box.append(a);
   }
 }
-tiles("top", "th", DATA.top); tiles("marks", "bh", DATA.marks);
+tiles("top", null, DATA.top); tiles("marks", "bh", DATA.marks);
 "##;
     page("New Tab", &body, serde_json::json!({"top": top, "marks": marks}), script)
+}
+
+/// A tile's name: the title up to its first " | " or " - " (where sites put
+/// their own name), if that is short; else the site's name from its host.
+fn tile_name(title: &str, url: &str) -> String {
+    const SEPS: [&str; 5] = [" | ", " - ", " – ", " — ", " · "];
+    let cut = SEPS.iter().filter_map(|s| title.find(s)).min().unwrap_or(title.len());
+    let first = title[..cut].trim();
+    if !first.is_empty() && first.chars().count() <= 24 {
+        return first.to_string();
+    }
+    site_name(host(url))
+}
+
+/// "accounts.google.com" → "Google"; an address by number stays as it is.
+fn site_name(h: &str) -> String {
+    let h = if h.starts_with('[') { h } else { h.split(':').next().unwrap_or(h) };
+    if h.is_empty() || h.starts_with('[') || h.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return h.to_string();
+    }
+    let name = psl::domain_str(h).and_then(|d| d.split('.').next()).unwrap_or(h);
+    let mut c = name.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The icon the browser saved for a site, for the page to draw: its size and
+/// its straight RGBA pixels in base64.
+fn tile_icon(p: &Profile, url: &str) -> serde_json::Value {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return serde_json::Value::Null;
+    }
+    let Ok(d) = std::fs::read(p.dir.join("icons").join(crate::browser::icon_file(host(url)))) else { return serde_json::Value::Null };
+    let size = |r: std::ops::Range<usize>| d.get(r).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    let (Some(w), Some(h)) = (size(0..4), size(4..8)) else { return serde_json::Value::Null };
+    if w == 0 || h == 0 || w > 128 || h > 128 || d.len() != 8 + (w * h * 4) as usize {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({"w": w, "h": h, "px": base64(&d[8..])})
+}
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
 }
 
 fn history(p: &Profile) -> String {
@@ -432,5 +496,30 @@ mod tests {
         assert!(!h.contains("</script><b>"));
         assert!(render("kalpa://nope", &p, "0.1").is_none());
         assert!(error_page("https://a.test/<x>", "No such host").contains("&lt;x&gt;"));
+    }
+
+    #[test]
+    fn tiles_get_short_names_and_saved_icons() {
+        assert_eq!(tile_name("TheMoviesflix.com | Moviesflix | Movieflix", "https://themoviesflix.com/"), "TheMoviesflix.com");
+        assert_eq!(tile_name("Homebrew — The Missing Package Manager for macOS", "https://brew.sh/"), "Homebrew");
+        assert_eq!(tile_name("Browser UI designs, themes, templates and downloadable graphic elements on Dribbble", "https://dribbble.com/tags/x"), "Dribbble");
+        assert_eq!(tile_name("Orders", "https://shop.example.co.uk/orders"), "Orders");
+        assert_eq!(tile_name("", "https://accounts.google.com/x"), "Google");
+        assert_eq!(tile_name("", "http://127.0.0.1:8765/page"), "127.0.0.1");
+        assert_eq!((base64(b"Man"), base64(b"Ma"), base64(b"M"), base64(b"")), ("TWFu".into(), "TWE=".into(), "TQ==".into(), String::new()));
+
+        let dir = std::env::temp_dir().join(format!("kalpa-pages-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = Profile::open(dir.clone());
+        p.history.visit("https://brew.sh/", "Homebrew");
+        p.history.visit("https://dribbble.com/", "Dribbble");
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        let mut icon = vec![1, 0, 0, 0, 1, 0, 0, 0];
+        icon.extend_from_slice(&[255, 0, 0, 255]);
+        std::fs::write(dir.join("icons").join(crate::browser::icon_file("brew.sh")), icon).unwrap();
+        let h = render(NEWTAB, &p, "0.1").unwrap();
+        assert!(h.contains(r#""px":"/wAA/w==""#), "{h}");
+        assert!(h.contains(r#""icon":null"#));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

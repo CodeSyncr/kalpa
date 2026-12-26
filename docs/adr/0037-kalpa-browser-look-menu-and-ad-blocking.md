@@ -40,6 +40,11 @@ Next to Kalpa's second look (ADR-0035) and to current browsers, it looked dated.
 - The browser's own pages (New Tab, History, Bookmarks, Downloads, Settings) take the same colours
   through `prefers-color-scheme`. Headings are sentence case, and the serif is gone.
 - The Mac's site-info pop-over no longer forces light, and uses the system's green and orange.
+- New Tab's shortcuts are fixed-width tiles, centred and wrapping, so a long page title can't
+  widen them. Each shows the icon the browser saved for the site, drawn from its RGBA file into
+  a canvas (the page has no other way to reach the profile's files), or the site's letter
+  if none is saved. Its name is the title up to the first " | " or " - " when that is short,
+  else the site's own name ("accounts.google.com" → "Google").
 
 **One menu, drawn by the browser.**
 - `browser::more_menu` builds the ⋮ menu for both platforms: icons, the platform's shortcuts,
