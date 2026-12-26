@@ -50,6 +50,15 @@ define_class!(
                 handler.call((WKNavigationActionPolicy::Download,));
                 return;
             }
+            // A window a page just opened, sent on to an ad: closed.
+            let main = unsafe { action.targetFrame() }.is_some_and(|f| unsafe { f.isMainFrame() });
+            if main && engine::turned_into_ad(wv, &url_string(Some(url.clone())), link) {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                if let Some(tab) = tab_of(wv) {
+                    post(Ev::Web(tab, WebEvent::CloseRequest));
+                }
+                return;
+            }
             let web = ["http", "https", "file", "about", "data", "blob", "kalpa", "javascript", ""];
             if !web.contains(&scheme.as_str()) {
                 open_elsewhere(&url);
@@ -119,8 +128,8 @@ define_class!(
 
     unsafe impl WKUIDelegate for WebDelegate {
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn create(&self, wv: &WKWebView, cfg: &WKWebViewConfiguration, _a: &WKNavigationAction, _f: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
-            self.new_page_for(wv, cfg)
+        fn create(&self, wv: &WKWebView, cfg: &WKWebViewConfiguration, a: &WKNavigationAction, _f: &WKWindowFeatures) -> Option<Retained<WKWebView>> {
+            self.opened_by(wv, cfg, a)
         }
 
         #[unsafe(method(webViewDidClose:))]
@@ -267,6 +276,20 @@ impl WebDelegate {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// A page wants a window: it gets one unless it's for an ad, and where
+    /// that goes next is watched (ADR-0039).
+    fn opened_by(&self, wv: &WKWebView, cfg: &WKWebViewConfiguration, a: &WKNavigationAction) -> Option<Retained<WKWebView>> {
+        let opener = url_string(unsafe { wv.URL() });
+        let url = url_string(unsafe { a.request() }.URL());
+        let link = unsafe { a.navigationType() } == WKNavigationType::LinkActivated;
+        if engine::is_ad_popup(&opener, &url, link) {
+            return None;
+        }
+        let v = self.new_page_for(wv, cfg)?;
+        engine::watch_opened(&v, opener);
+        Some(v)
     }
 
     /// A page opening a window: a new tab next to it, which keeps the

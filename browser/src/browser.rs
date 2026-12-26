@@ -1882,10 +1882,7 @@ mod tests {
         fn set_blocking(&mut self, rules: Option<&blocklist::Rules>) {
             let what = match rules {
                 None => "none".to_string(),
-                Some(r) => {
-                    let v: serde_json::Value = serde_json::from_str(&r.json).unwrap();
-                    format!("{} rules", v.as_array().unwrap().len())
-                }
+                Some(r) => format!("trackers={} ads={} but {:?}", r.trackers, r.ads, r.unblocked),
             };
             self.log.borrow_mut().push(format!("block {what}"));
         }
@@ -2049,8 +2046,7 @@ mod tests {
     #[test]
     fn blocking_starts_on_and_can_be_turned_off_for_a_site() {
         let (mut b, log, win) = browser("blocking");
-        let all = blocklist::HOSTS.len() + blocklist::AD_HOSTS.len() + 1;
-        assert!(log.borrow().contains(&format!("block {all} rules")));
+        assert!(log.borrow().contains(&"block trackers=true ads=true but []".to_string()));
         let t = b.add_tab(win, Some("https://www.news.example/story"), false);
         b.web_event(t, WebEvent::Url("https://www.news.example/story".into()));
         let wi = b.windows.iter().position(|w| w.id == win).unwrap();
@@ -2062,7 +2058,7 @@ mod tests {
         log.borrow_mut().clear();
         b.ui_event(win, UiEvent::SiteAction(SiteAction::ToggleBlocking));
         assert_eq!(b.profile.settings.unblocked_sites, vec!["news.example".to_string()]);
-        assert_eq!(log.borrow().as_slice(), [format!("block {} rules", all + 1)]);
+        assert_eq!(log.borrow().as_slice(), ["block trackers=true ads=true but [\"news.example\"]"]);
         b.tick();
         assert!(!log.borrow().iter().any(|l| l.starts_with("reload")));
         b.engine.pending.set(false);
@@ -2097,9 +2093,8 @@ mod tests {
         b.web_event(t, WebEvent::Url(pages::SETTINGS.into()));
         b.web_event(t, WebEvent::Message(r#"{"cmd":"setting","key":"block_trackers","value":false}"#.into()));
         assert!(!b.profile.settings.block_trackers);
-        // Ads are still blocked: their hosts and the hidden slots.
-        let ads = blocklist::AD_HOSTS.len() + 1;
-        assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("block ")).cloned(), Some(format!("block {ads} rules")));
+        // Ads are still blocked.
+        assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("block ")).cloned(), Some("block trackers=false ads=true but []".into()));
         b.web_event(t, WebEvent::Message(r#"{"cmd":"setting","key":"block_ads","value":false}"#.into()));
         assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("block ")).cloned(), Some("block none".into()));
         b.web_event(t, WebEvent::Message(r#"{"cmd":"data.clear","what":["history","cookies"]}"#.into()));

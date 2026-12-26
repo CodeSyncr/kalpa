@@ -1229,7 +1229,7 @@ impl WpeEngine {
 fn set_blocking(rules: Option<&blocklist::Rules>) {
     match rules {
         Some(r) => {
-            let json = cstr(&r.json);
+            let json = cstr(&r.json());
             let version = cstr(&r.id);
             unsafe { ffi::kalpa_set_content_filter(json.as_ptr(), version.as_ptr(), 1) };
         }

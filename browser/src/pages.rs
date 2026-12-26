@@ -429,7 +429,7 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
   </div>
   <h2>Privacy</h2>
   <div class="card">
-    <div class="set"><div class="grow"><div class="title">Block ads</div><div class="sub">Hides ads and stops the requests that bring them. WebKit applies the rules itself, so pages don't get slower.</div></div><label class="switch"><input type="checkbox" id="block_ads"><i></i></label></div>
+    <div class="set"><div class="grow"><div class="title">Block ads</div><div class="sub">Hides ads and stops the requests that bring them. WebKit applies the rules itself, so pages don't get slower. Uses <a href="https://easylist.to/">EasyList</a>, by The EasyList authors (CC BY-SA 3.0).</div></div><label class="switch"><input type="checkbox" id="block_ads"><i></i></label></div>
     <div class="set"><div class="grow"><div class="title">Block trackers</div><div class="sub">Stops common advertising and analytics services from following you between sites</div></div><label class="switch"><input type="checkbox" id="block_trackers"><i></i></label></div>
     <div class="set" id="unblocked-set"><div class="grow"><div class="title">Sites where nothing is blocked</div><div class="sub">You turned blocking off for them, with the lock in the address field</div><div id="unblocked"></div></div></div>
     <div class="set"><div class="grow"><div class="title">Clear browsing data</div>
