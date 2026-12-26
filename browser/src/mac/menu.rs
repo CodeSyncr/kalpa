@@ -6,8 +6,8 @@ use kalpa_browser::browser::Action;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSView};
-use objc2_foundation::{ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSPoint, NSString};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::{ns_string, NSAppleEventDescriptor, NSAppleEventManager, NSString};
 use std::cell::OnceCell;
 
 /// Every action a menu item can run; its tag is the index.
@@ -262,34 +262,6 @@ pub fn install() {
 
     let bar = Builder::new(mtm, "").sub(app_menu).sub(file).sub(edit).sub(view).sub(history).sub(bookmarks).sub(window);
     app.setMainMenu(Some(&bar.menu));
-}
-
-/// The toolbar's "more" menu, under its button (`at` in the window's view).
-pub fn pop_up(host: &NSView, at: NSPoint, _private: bool) {
-    let mtm = MainThreadMarker::new().unwrap();
-    let shift = CMD | NSEventModifierFlags::Shift;
-    let opt = CMD | NSEventModifierFlags::Option;
-    let none = NSEventModifierFlags::empty();
-    let m = Builder::new(mtm, "")
-        .act("New Tab", Action::NewTab, "t", CMD)
-        .act("New Window", Action::NewWindow, "n", CMD)
-        .act("New Private Window", Action::NewPrivateWindow, "n", shift)
-        .sep()
-        .act("History", Action::ShowHistory, "y", CMD)
-        .act("Bookmarks", Action::ShowBookmarks, "b", opt)
-        .act("Downloads", Action::ShowDownloads, "l", opt)
-        .sep()
-        .act("Zoom In", Action::ZoomIn, "=", CMD)
-        .act("Zoom Out", Action::ZoomOut, "-", CMD)
-        .act("Actual Size", Action::ZoomReset, "0", CMD)
-        .sep()
-        .act("Find…", Action::Find, "f", CMD)
-        .act("Bookmark This Page", Action::BookmarkPage, "d", CMD)
-        .act("Reopen Closed Tab", Action::ReopenClosedTab, "t", shift)
-        .sep()
-        .act("Settings", Action::ShowSettings, ",", CMD)
-        .act("Quit", Action::Quit, "", none);
-    m.menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(host));
 }
 
 #[allow(dead_code)]

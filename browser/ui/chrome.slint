@@ -1,8 +1,9 @@
-// Kalpa Browser's window chrome, Chrome-style: tabs on top, then the
-// toolbar (navigation, the address field, bookmark star, downloads, menu),
-// then the bookmarks bar, find bar and message bar when they are open. The
-// page is a native view under all this (WPE on Kalpa, WKWebView on macOS):
-// `bar-height` tells the platform where it starts.
+// Kalpa Browser's window chrome (ADR-0037): tabs on top, the active one
+// joined to the toolbar under it (navigation, the address field, downloads,
+// the menu), then the bookmarks bar, find bar and message bar when they are
+// open. The page is a native view under all this (WPE on Kalpa, WKWebView
+// on macOS): `bar-height` tells the platform where it starts. Colours come
+// from Tokens, which follows the system's light or dark appearance.
 
 import { Tokens, Icons, Glyph, IconButton } from "theme.slint";
 
@@ -41,7 +42,7 @@ export component Avatar inherits Rectangle {
     in property <angle> spin;
     width: 16px;
     height: 16px;
-    border-radius: self.width / 2;
+    border-radius: 4px;
     property <bool> has-icon: root.icon.width > 0;
     background: root.loading || root.has-icon ? transparent : root.tint;
     if !root.loading && root.has-icon: Image {
@@ -52,11 +53,21 @@ export component Avatar inherits Rectangle {
     }
     if !root.loading && !root.has-icon: Text {
         text: root.letter;
-        font-size: root.width * 0.62;
+        font-size: root.width * 0.6;
         font-weight: 700;
         color: #FFFFFF;
     }
-    // While loading: a turning arc.
+    // While loading: a turning arc on a faint ring.
+    if root.loading: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 14.5 8 A 6.5 6.5 0 1 1 14.49 7.9";
+        stroke: Tokens.hairline-strong;
+        stroke-width: 2px;
+        fill: transparent;
+    }
     if root.loading: Path {
         width: 100%;
         height: 100%;
@@ -71,18 +82,67 @@ export component Avatar inherits Rectangle {
     }
 }
 
+// One tab. The active one is a card joined to the toolbar under it, with
+// curved feet where it meets it; the others are flat on the window's frame,
+// with a faint pill under the pointer and a hairline between them.
 component Tab inherits Rectangle {
     in property <ChromeTab> tab;
     in property <bool> active;
-    in property <bool> dark;
+    // The tab after this one is the active one: no hairline at its edge.
+    in property <bool> before-active;
     in property <angle> spin;
     callback clicked();
     callback close();
     height: 34px;
-    border-radius: 9px;
-    background: root.active ? (root.dark ? #3A3943 : Tokens.base) : ta.has-hover ? (root.dark ? #FFFFFF14 : #1C1B190D) : transparent;
-    drop-shadow-blur: root.active ? 4px : 0px;
-    drop-shadow-color: #00000018;
+    property <length> foot: 8px;
+
+    // The active card and its feet.
+    if root.active: Rectangle {
+        background: Tokens.base;
+        border-top-left-radius: 10px;
+        border-top-right-radius: 10px;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: -0.5px;
+        drop-shadow-color: Tokens.dark ? #00000040 : #00000012;
+    }
+    if root.active: Path {
+        x: -root.foot;
+        y: root.height - root.foot;
+        width: root.foot;
+        height: root.foot;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        commands: "M 0 8 A 8 8 0 0 0 8 0 L 8 8 Z";
+        fill: Tokens.base;
+    }
+    if root.active: Path {
+        x: root.width;
+        y: root.height - root.foot;
+        width: root.foot;
+        height: root.foot;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        commands: "M 0 0 A 8 8 0 0 0 8 8 L 0 8 Z";
+        fill: Tokens.base;
+    }
+    // Not active: a pill under the pointer.
+    if !root.active: Rectangle {
+        x: 2px;
+        y: 3px;
+        width: parent.width - 4px;
+        height: parent.height - 6px;
+        border-radius: 8px;
+        background: ta.has-hover ? Tokens.hover : transparent;
+        animate background { duration: 120ms; }
+    }
+    if !root.active && !root.before-active && !ta.has-hover: Rectangle {
+        x: parent.width - 0.5px;
+        y: 10px;
+        width: 1px;
+        height: 14px;
+        background: Tokens.hairline-strong;
+    }
+
     ta := TouchArea {
         clicked => { root.clicked(); }
         pointer-event(e) => {
@@ -92,8 +152,8 @@ component Tab inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 6px;
+        padding-left: 12px;
+        padding-right: 7px;
         spacing: 8px;
         Avatar {
             y: (parent.height - self.height) / 2;
@@ -106,24 +166,26 @@ component Tab inherits Rectangle {
         Text {
             text: root.tab.title;
             font-size: 12.5px;
-            font-weight: root.active ? 600 : 500;
-            color: root.dark ? (root.active ? #FFFFFF : #FFFFFFB0) : (root.active ? Tokens.text : Tokens.secondary);
+            font-weight: root.active ? 550 : 450;
+            color: root.active ? Tokens.text : Tokens.secondary;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
         }
         Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 20px;
-            height: 20px;
-            border-radius: 10px;
-            background: cta.has-hover ? (root.dark ? #FFFFFF22 : Tokens.control-hover) : transparent;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: cta.pressed ? Tokens.press : cta.has-hover ? Tokens.hover : transparent;
             opacity: root.active || ta.has-hover || cta.has-hover ? 1 : 0;
+            animate opacity { duration: 120ms; }
             Glyph {
                 width: 9px;
                 height: 9px;
                 icon: Icons.close;
-                tint: root.dark ? #FFFFFFC0 : Tokens.secondary;
+                tint: Tokens.secondary;
+                stroke-width: 2px;
             }
             cta := TouchArea {
                 clicked => { root.close(); }
@@ -132,18 +194,22 @@ component Tab inherits Rectangle {
     }
 }
 
-// A round toolbar button with an optional badge ring (downloads).
+// A toolbar button: a rounded square under the pointer, with an optional
+// ring (downloads running).
 component ToolButton inherits Rectangle {
     in property <string> icon;
     in property <bool> enabled: true;
     in property <bool> on;
+    // Held down: an open menu's button.
+    in property <bool> held;
     in property <color> tint: Tokens.text;
     in property <float> ring: -1;
     callback clicked();
     width: 32px;
     height: 32px;
-    border-radius: 16px;
-    background: root.enabled && (ta.pressed || ta.has-hover) ? Tokens.selection : transparent;
+    border-radius: 8px;
+    background: !root.enabled ? transparent : ta.pressed || root.held ? Tokens.press : ta.has-hover ? Tokens.hover : transparent;
+    animate background { duration: 90ms; }
     Glyph {
         width: 17px;
         height: 17px;
@@ -177,11 +243,12 @@ component PlainButton inherits Rectangle {
     min-width: t.preferred-width + 24px;
     border-radius: 8px;
     background: root.primary ? (ta.has-hover ? Tokens.accent-hover : Tokens.accent) : (ta.has-hover ? Tokens.control-hover : Tokens.control);
+    animate background { duration: 90ms; }
     t := Text {
         text: root.text;
         font-size: 12.5px;
         font-weight: 600;
-        color: root.primary ? #FFFFFF : Tokens.text;
+        color: root.primary ? Tokens.on-accent : Tokens.text;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -189,47 +256,48 @@ component PlainButton inherits Rectangle {
     }
 }
 
-// Minimize (0), full screen (1) or close (2), as Kalpa's own title bars
-// draw them: a 22 px circle, the close one rust-red under the pointer.
+// Close (2), minimise (0) or full screen (1), as on every Kalpa window
+// (ADR-0035): 12 px lights in red, amber and green, grey in a window in the
+// background, their marks shown while the pointer is near.
 component WindowButton inherits Rectangle {
     in property <int> kind;
-    in property <bool> dark;
     in property <bool> active: true;
+    // The pointer is near the lights: they show their marks.
+    in property <bool> near;
     callback clicked();
-    width: 22px;
-    height: 22px;
-    border-radius: 11px;
-    property <bool> hot: ta.has-hover;
-    background: root.hot && root.kind == 2 ? #B9603D
-        : root.dark ? (root.hot ? #FFFFFF30 : #FFFFFF1A)
-        : root.hot ? #DEDAD1 : #ECE9E2;
-    property <color> ink: root.hot && root.kind == 2 ? #FFFFFF
-        : root.dark ? #FFFFFFD0
-        : root.active ? #1C1B19C7 : #1C1B1973;
-    if root.kind == 0: Rectangle {
-        width: 8px;
-        height: 1.4px;
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    property <bool> lit: root.active || root.near;
+    background: !root.lit ? (Tokens.dark ? #FFFFFF33 : #0000001F)
+        : root.kind == 2 ? #F45F58 : root.kind == 0 ? #F7BD3F : #33C25A;
+    property <color> ink: #00000099;
+    if root.near && root.kind == 0: Rectangle {
+        width: 6px;
+        height: 1.2px;
         background: root.ink;
     }
-    // Two wedges in opposite corners, pointing out.
-    if root.kind == 1: Path {
-        width: 9px;
-        height: 9px;
+    if root.near && root.kind == 1: Path {
+        width: 6px;
+        height: 6px;
         viewbox-width: 10;
         viewbox-height: 10;
         commands: "M1.5 1.5h4.2L1.5 5.7zM8.5 8.5H4.3L8.5 4.3z";
         fill: root.ink;
-        stroke: root.ink;
-        stroke-width: 0.6px;
     }
-    if root.kind == 2: Glyph {
-        width: 11px;
-        height: 11px;
+    if root.near && root.kind == 2: Glyph {
+        width: 7px;
+        height: 7px;
         icon: Icons.close;
         tint: root.ink;
-        stroke-width: 1.5px;
+        stroke-width: 1.4px;
     }
-    ta := TouchArea {
+    // A little beyond the light, as the compositor hit-tests its own.
+    TouchArea {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
         clicked => { root.clicked(); }
     }
 }
@@ -262,12 +330,21 @@ export component ChromeBar inherits Window {
     // 0 the browser's own page or nothing, 1 https, 2 not secure
     in property <int> security;
     in-out property <string> address;
+    // The address as it is shown while the field isn't being edited: the
+    // site, then the rest of the address dimmed. Empty: the address as is.
+    in property <string> display-host;
+    in property <string> display-rest;
+    // The address those were made from: if the field holds something else
+    // (typed, not gone to), it shows that as it is.
+    in property <string> display-url;
     out property <bool> address-focused: field.has-focus;
     in property <bool> bookmarked;
     in property <bool> can-bookmark;
     in property <string> zoom-label;
     // -1 no downloads; 0..1 progress of those running; 1 all done
     in property <float> downloads: -1;
+    // The menu (the ⋮ button) is open.
+    in property <bool> menu-open;
     in property <bool> show-bookmarks;
     in property <[BarBookmark]> bookmarks;
     in-out property <bool> finding;
@@ -290,6 +367,8 @@ export component ChromeBar inherits Window {
     out property <length> lock-y: lock.absolute-position.y;
     out property <length> lock-width: lock.width;
     out property <length> lock-height: lock.height;
+    // The menu button: the menu hangs under it, its right edge at the
+    // button's (menu-x + 32px).
     out property <length> menu-x: menu.absolute-position.x;
     out property <length> menu-y: menu.absolute-position.y + menu.height;
 
@@ -327,6 +406,8 @@ export component ChromeBar inherits Window {
     changed bar-height => { root.bar-changed(); }
     changed address-focused => { root.address-focus-changed(self.address-focused); }
     changed suggestion => { root.suggestion-moved(self.suggestion); }
+    init => { Tokens.private = root.private; }
+    changed private => { Tokens.private = self.private; }
 
     public function focus-address() {
         field.focus();
@@ -354,8 +435,8 @@ export component ChromeBar inherits Window {
         alignment: start;
         // ------------------------------------------------------- tab strip
         Rectangle {
-            height: 42px;
-            background: root.private ? #26252C : Tokens.sidebar;
+            height: 40px;
+            background: Tokens.frame;
             TouchArea {
                 pointer-event(e) => {
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
@@ -364,75 +445,98 @@ export component ChromeBar inherits Window {
                 }
                 double-clicked => { root.zoom-window(); }
             }
+            // The lights show their marks while the pointer is over them.
+            lights := TouchArea {
+                x: 0;
+                width: root.window-buttons ? 18px + 52px + 10px : 0px;
+                height: parent.height;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                        root.drag-window();
+                    }
+                }
+            }
+            if root.window-buttons: WindowButton {
+                x: 18px;
+                y: 17px;
+                kind: 2;
+                active: root.window-active;
+                near: lights.has-hover;
+                clicked => { root.close-window(); }
+            }
+            if root.window-buttons: WindowButton {
+                x: 38px;
+                y: 17px;
+                kind: 0;
+                active: root.window-active;
+                near: lights.has-hover;
+                clicked => { root.minimize-window(); }
+            }
+            if root.window-buttons: WindowButton {
+                x: 58px;
+                y: 17px;
+                kind: 1;
+                active: root.window-active;
+                near: lights.has-hover;
+                clicked => { root.fullscreen-window(); }
+            }
             HorizontalLayout {
-                padding-left: root.left-inset + 6px;
+                padding-left: root.window-buttons ? 18px + 52px + 14px : root.left-inset + 4px;
                 padding-right: root.right-inset + 8px;
-                padding-top: 5px;
-                padding-bottom: 3px;
-                spacing: 2px;
-                if root.window-buttons: Rectangle { width: 6px; }
-                if root.window-buttons: WindowButton {
-                    y: (parent.height - self.height) / 2;
-                    kind: 2;
-                    dark: root.private;
-                    active: root.window-active;
-                    clicked => { root.close-window(); }
-                }
-                if root.window-buttons: Rectangle { width: 8px; }
-                if root.window-buttons: WindowButton {
-                    y: (parent.height - self.height) / 2;
-                    kind: 0;
-                    dark: root.private;
-                    active: root.window-active;
-                    clicked => { root.minimize-window(); }
-                }
-                if root.window-buttons: Rectangle { width: 8px; }
-                if root.window-buttons: WindowButton {
-                    y: (parent.height - self.height) / 2;
-                    kind: 1;
-                    dark: root.private;
-                    active: root.window-active;
-                    clicked => { root.fullscreen-window(); }
-                }
-                if root.window-buttons: Rectangle { width: 12px; }
+                padding-top: 6px;
+                spacing: 0px;
                 if root.private: Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    width: pl.preferred-width + 18px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: #FFFFFF1C;
-                    pl := Text {
-                        text: "Private";
-                        font-size: 11.5px;
-                        font-weight: 700;
-                        color: #FFFFFFD0;
+                    width: pl.preferred-width + 12px;
+                    pl := HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            icon: Icons.private;
+                            tint: Tokens.accent;
+                        }
+                        Text {
+                            text: "Private";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Tokens.accent;
+                            vertical-alignment: center;
+                        }
                     }
                 }
                 for t[i] in root.tabs: Tab {
                     tab: t;
-                    dark: root.private;
                     active: i == root.active-tab;
+                    before-active: i + 1 == root.active-tab;
                     spin: root.spin-step * 20deg;
-                    min-width: 72px;
-                    max-width: 236px;
+                    min-width: 64px;
+                    max-width: 232px;
                     horizontal-stretch: 1;
                     clicked => { root.select-tab(i); }
                     close => { root.close-tab(i); }
                 }
                 Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    width: 30px;
-                    height: 30px;
-                    border-radius: 15px;
-                    background: nta.has-hover ? (root.private ? #FFFFFF1C : Tokens.selection) : transparent;
-                    Glyph {
-                        width: 15px;
-                        height: 15px;
-                        icon: Icons.plus;
-                        tint: root.private ? #FFFFFFD0 : Tokens.text;
-                    }
-                    nta := TouchArea {
-                        clicked => { root.new-tab(); }
+                    width: 40px;
+                    Rectangle {
+                        x: 6px;
+                        y: (parent.height - self.height) / 2;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 8px;
+                        background: nta.pressed ? Tokens.press : nta.has-hover ? Tokens.hover : transparent;
+                        animate background { duration: 90ms; }
+                        Glyph {
+                            width: 15px;
+                            height: 15px;
+                            icon: Icons.plus;
+                            tint: Tokens.secondary;
+                        }
+                        nta := TouchArea {
+                            clicked => { root.new-tab(); }
+                        }
                     }
                 }
                 // Empty strip: drag the window here.
@@ -445,11 +549,11 @@ export component ChromeBar inherits Window {
 
         // --------------------------------------------------------- toolbar
         Rectangle {
-            height: 46px;
+            height: 44px;
             background: Tokens.base;
             HorizontalLayout {
                 padding-left: 8px;
-                padding-right: 10px;
+                padding-right: 8px;
                 spacing: 2px;
                 ToolButton {
                     y: (parent.height - self.height) / 2;
@@ -474,35 +578,48 @@ export component ChromeBar inherits Window {
                         }
                     }
                 }
-                ToolButton {
-                    y: (parent.height - self.height) / 2;
-                    icon: Icons.home;
-                    clicked => { root.home(); }
-                }
                 Rectangle { width: 6px; }
                 omni := Rectangle {
                     y: (parent.height - self.height) / 2;
                     height: 34px;
                     horizontal-stretch: 1;
                     border-radius: 17px;
-                    background: field.has-focus ? #FFFFFF : Tokens.control;
+                    background: field.has-focus ? Tokens.base : omni-touch.has-hover ? Tokens.field-hover : Tokens.field;
                     border-width: field.has-focus ? 2px : 0px;
                     border-color: Tokens.accent;
+                    drop-shadow-blur: field.has-focus ? 10px : 0px;
+                    drop-shadow-color: Tokens.accent.with-alpha(0.18);
+                    animate background { duration: 120ms; }
+                    // Loading: the field fills from the left, as far as the
+                    // page has come.
+                    if root.loading && !field.has-focus: Rectangle {
+                        x: 0;
+                        width: parent.width * max(0.04, min(1, root.progress));
+                        height: parent.height;
+                        border-radius: parent.border-radius;
+                        background: Tokens.accent-soft;
+                        animate width { duration: 180ms; easing: ease-out; }
+                    }
+                    omni-touch := TouchArea {
+                        // Behind the field: only for the hover colour.
+                    }
                     HorizontalLayout {
                         padding-left: 4px;
-                        padding-right: 5px;
+                        padding-right: 4px;
                         spacing: 2px;
                         // Clicked, it tells about the site: the connection,
-                        // its passkeys, clearing its cookies.
+                        // its passkeys, blocking on it, clearing its cookies.
                         lock := Rectangle {
                             y: (parent.height - self.height) / 2;
                             height: 26px;
                             border-radius: 13px;
-                            background: lock-touch.enabled && (lock-touch.pressed || lock-touch.has-hover) ? (root.security == 2 ? Tokens.warning.with-alpha(0.12) : Tokens.selection) : transparent;
+                            background: !lock-touch.enabled ? transparent
+                                : root.security == 2 ? (lock-touch.has-hover ? Tokens.warning-soft.with-alpha(0.3) : Tokens.warning-soft)
+                                : lock-touch.pressed ? Tokens.press : lock-touch.has-hover ? Tokens.hover : transparent;
                             HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: root.security == 2 && !field.has-focus ? 10px : 7px;
-                                spacing: 6px;
+                                padding-left: 8px;
+                                padding-right: root.security == 2 && !field.has-focus ? 10px : 6px;
+                                spacing: 5px;
                                 Glyph {
                                     y: (parent.height - self.height) / 2;
                                     width: 14px;
@@ -512,7 +629,7 @@ export component ChromeBar inherits Window {
                                 }
                                 if root.security == 2 && !field.has-focus: Text {
                                     text: "Not secure";
-                                    font-size: 12.5px;
+                                    font-size: 12px;
                                     font-weight: 600;
                                     color: Tokens.warning;
                                     vertical-alignment: center;
@@ -524,14 +641,16 @@ export component ChromeBar inherits Window {
                                 clicked => { root.open-site-info(); }
                             }
                         }
-                        Rectangle {
+                        addr := Rectangle {
                             horizontal-stretch: 1;
+                            property <bool> pretty: !field.has-focus && root.display-host != "" && root.address == root.display-url;
                             field := TextInput {
-                                width: 100%;
+                                x: 4px;
+                                width: parent.width - 4px;
                                 height: 100%;
                                 text <=> root.address;
                                 font-size: 13.5px;
-                                color: Tokens.text;
+                                color: addr.pretty ? transparent : Tokens.text;
                                 vertical-alignment: center;
                                 single-line: true;
                                 selection-background-color: Tokens.accent-soft;
@@ -560,8 +679,36 @@ export component ChromeBar inherits Window {
                                     reject
                                 }
                             }
+                            // Not editing: the site in full colour, the rest
+                            // of the address dimmed. A click edits the whole
+                            // address.
+                            if addr.pretty: HorizontalLayout {
+                                x: 4px;
+                                width: parent.width - 4px;
+                                alignment: start;
+                                Text {
+                                    text: root.display-host;
+                                    font-size: 13.5px;
+                                    color: Tokens.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.display-rest;
+                                    font-size: 13.5px;
+                                    color: Tokens.tertiary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if addr.pretty: TouchArea {
+                                mouse-cursor: text;
+                                clicked => { root.focus-address(); }
+                            }
                             if field.text == "": Text {
-                                width: 100%;
+                                x: 4px;
+                                width: parent.width - 4px;
                                 height: 100%;
                                 text: "Search or type an address";
                                 font-size: 13.5px;
@@ -574,7 +721,7 @@ export component ChromeBar inherits Window {
                             height: 24px;
                             width: zl.preferred-width + 16px;
                             border-radius: 12px;
-                            background: zta.has-hover ? Tokens.control-hover : #1C1B190A;
+                            background: zta.has-hover ? Tokens.control-hover : Tokens.control;
                             zl := Text {
                                 text: root.zoom-label;
                                 font-size: 11.5px;
@@ -589,8 +736,10 @@ export component ChromeBar inherits Window {
                             y: (parent.height - self.height) / 2;
                             width: 28px;
                             height: 28px;
+                            border-radius: 14px;
                             icon: Icons.star;
                             on: root.bookmarked;
+                            tint: Tokens.secondary;
                             clicked => { root.toggle-bookmark(); }
                         }
                     }
@@ -606,23 +755,15 @@ export component ChromeBar inherits Window {
                 menu := ToolButton {
                     y: (parent.height - self.height) / 2;
                     icon: Icons.more;
+                    held: root.menu-open;
                     clicked => { root.open-menu(); }
                 }
-            }
-            // Page loading: a thin line along the bottom.
-            Rectangle {
-                x: 0;
-                y: parent.height - 2px;
-                height: 2px;
-                width: root.loading ? parent.width * max(0.06, root.progress) : 0px;
-                background: Tokens.accent;
-                animate width { duration: 180ms; }
             }
         }
 
         // -------------------------------------------------- bookmarks bar
         if root.show-bookmarks: Rectangle {
-            height: 32px;
+            height: 30px;
             background: Tokens.base;
             HorizontalLayout {
                 padding-left: 10px;
@@ -637,13 +778,14 @@ export component ChromeBar inherits Window {
                     vertical-alignment: center;
                 }
                 for b[i] in root.bookmarks: Rectangle {
-                    height: 26px;
+                    height: 24px;
                     width: min(bl.preferred-width, 200px);
-                    border-radius: 13px;
-                    background: bta.has-hover ? Tokens.selection : transparent;
+                    border-radius: 7px;
+                    background: bta.pressed ? Tokens.press : bta.has-hover ? Tokens.hover : transparent;
+                    animate background { duration: 90ms; }
                     bl := HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 10px;
+                        padding-left: 7px;
+                        padding-right: 9px;
                         spacing: 6px;
                         Avatar {
                             y: (parent.height - self.height) / 2;
@@ -655,7 +797,7 @@ export component ChromeBar inherits Window {
                         }
                         Text {
                             text: b.title;
-                            font-size: 12.5px;
+                            font-size: 12px;
                             color: Tokens.text;
                             vertical-alignment: center;
                             overflow: elide;
@@ -675,23 +817,28 @@ export component ChromeBar inherits Window {
             height: root.finding ? 42px : 0px;
             visible: root.finding;
             clip: true;
-            background: Tokens.sidebar;
+            background: Tokens.base;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Tokens.hairline;
+            }
             HorizontalLayout {
                 padding-left: 12px;
-                padding-right: 10px;
+                padding-right: 8px;
                 spacing: 6px;
                 Rectangle {
                     y: (parent.height - self.height) / 2;
                     height: 30px;
-                    width: 280px;
-                    border-radius: 8px;
-                    background: #FFFFFF;
-                    border-width: 1px;
-                    border-color: find-field.has-focus ? Tokens.accent : Tokens.hairline-strong;
+                    width: 300px;
+                    border-radius: 15px;
+                    background: find-field.has-focus ? Tokens.base : Tokens.field;
+                    border-width: find-field.has-focus ? 2px : 0px;
+                    border-color: Tokens.accent;
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 7px;
                         Glyph {
                             y: (parent.height - self.height) / 2;
                             width: 13px;
@@ -705,6 +852,8 @@ export component ChromeBar inherits Window {
                             color: Tokens.text;
                             vertical-alignment: center;
                             single-line: true;
+                            selection-background-color: Tokens.accent-soft;
+                            selection-foreground-color: Tokens.text;
                             edited => { root.find(self.text); }
                             accepted => { root.find-next(true); }
                             key-pressed(e) => {
@@ -745,7 +894,7 @@ export component ChromeBar inherits Window {
         // ---------------------------------------------------- message bar
         if root.info-text != "": Rectangle {
             height: 44px;
-            background: #FFF6E5;
+            background: Tokens.notice;
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 10px;
@@ -780,12 +929,15 @@ export component SuggestWindow inherits Window {
     in property <[Suggestion]> items;
     in property <int> current;
     in property <string> font: Tokens.font-ui;
+    in property <bool> private;
     callback pick(int);
     no-frame: true;
     background: transparent;
     default-font-family: root.font;
+    init => { Tokens.private = root.private; }
+    changed private => { Tokens.private = self.private; }
     Rectangle {
-        background: #FFFFFF;
+        background: Tokens.surface;
         border-radius: 12px;
         border-width: 1px;
         border-color: Tokens.hairline-strong;
@@ -796,17 +948,23 @@ export component SuggestWindow inherits Window {
             for s[i] in root.items: Rectangle {
                 height: 38px;
                 border-radius: 8px;
-                background: i == root.current ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : transparent;
+                background: i == root.current ? Tokens.accent-soft : ta.has-hover ? Tokens.hover : transparent;
                 HorizontalLayout {
-                    padding-left: 12px;
+                    padding-left: 10px;
                     padding-right: 12px;
                     spacing: 10px;
-                    Glyph {
+                    Rectangle {
                         y: (parent.height - self.height) / 2;
-                        width: 15px;
-                        height: 15px;
-                        icon: s.kind == 0 ? Icons.search : s.kind == 2 ? Icons.star : s.kind == 1 ? Icons.history : Icons.globe;
-                        tint: Tokens.secondary;
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 7px;
+                        background: i == root.current ? Tokens.accent.with-alpha(0.16) : Tokens.control;
+                        Glyph {
+                            width: 14px;
+                            height: 14px;
+                            icon: s.kind == 0 ? Icons.search : s.kind == 2 ? Icons.star : s.kind == 1 ? Icons.history : Icons.globe;
+                            tint: i == root.current ? Tokens.accent : Tokens.secondary;
+                        }
                     }
                     Text {
                         text: s.title;
@@ -838,93 +996,218 @@ export component SuggestWindow inherits Window {
     }
 }
 
+// One row of a menu. `zoom` is the zoom row (its label the zoom, "100%"),
+// with − and + and full screen in it.
 export struct MenuEntry {
     label: string,
     shortcut: string,
+    // An icon's name ("tab", "window", ...: MenuWindow.glyph), or "".
+    icon: string,
     enabled: bool,
     separator: bool,
+    zoom: bool,
 }
 
-// The browser's menu (the ⋯ button) and the page's right-click menu, on
-// Kalpa: drawn by the browser over the page.
+// The browser's menu (the ⋮ button), on Kalpa and on the Mac, and the page's
+// right-click menu on Kalpa: drawn by the browser over the page. Its rows'
+// heights are browser::menu_height's.
 export component MenuWindow inherits Window {
     in property <[MenuEntry]> items;
     in property <string> font: Tokens.font-ui;
+    in property <bool> private;
+    // Some row has an icon: room for them all, so the labels line up.
+    in property <bool> icons;
     in-out property <int> current: -1;
     callback pick(int);
+    // -1 smaller, 0 actual size, 1 larger: the menu stays open.
+    callback zoom(int);
+    callback toggle-full-screen();
     no-frame: true;
     background: transparent;
     default-font-family: root.font;
+    init => { Tokens.private = root.private; }
+    changed private => { Tokens.private = self.private; }
+
+    pure function glyph(name: string) -> string {
+        name == "tab" ? Icons.plus
+        : name == "window" ? Icons.window
+        : name == "private" ? Icons.private
+        : name == "history" ? Icons.history
+        : name == "bookmarks" ? Icons.bookmarks
+        : name == "download" ? Icons.download
+        : name == "bar" ? Icons.bar
+        : name == "find" ? Icons.search
+        : name == "star" ? Icons.star
+        : name == "reopen" ? Icons.reopen
+        : name == "settings" ? Icons.sliders
+        : name == "shield" ? Icons.shield
+        : name == "quit" ? Icons.quit
+        : name == "back" ? Icons.back
+        : name == "forward" ? Icons.forward
+        : name == "reload" ? Icons.reload
+        : name == "globe" ? Icons.globe
+        : name == "key" ? Icons.key
+        : name == "trash" ? Icons.trash
+        : ""
+    }
+
     Rectangle {
-        background: #FFFFFF;
-        border-radius: 10px;
+        background: Tokens.surface;
+        border-radius: 12px;
         border-width: 1px;
         border-color: Tokens.hairline-strong;
         clip: true;
         VerticalLayout {
-            padding: 5px;
+            padding: 6px;
             alignment: start;
             for e[i] in root.items: Rectangle {
-                height: e.separator ? 9px : 30px;
-                border-radius: 6px;
-                background: !e.separator && e.enabled && (ta.has-hover || i == root.current) ? Tokens.accent-soft : transparent;
+                height: e.separator ? 9px : e.zoom ? 38px : 30px;
+                border-radius: 7px;
+                background: !e.separator && !e.zoom && e.enabled && (ta.has-hover || i == root.current) ? Tokens.hover : transparent;
+                ta := TouchArea {
+                    enabled: !e.separator && !e.zoom && e.enabled;
+                    clicked => { root.pick(i); }
+                }
                 if e.separator: Rectangle {
-                    x: 8px;
-                    width: parent.width - 16px;
+                    x: 10px;
+                    width: parent.width - 20px;
                     height: 1px;
-                    background: Tokens.hairline-strong;
+                    background: Tokens.hairline;
                 }
                 if !e.separator: HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 16px;
+                    padding-left: 10px;
+                    padding-right: e.zoom ? 4px : 10px;
+                    spacing: 10px;
+                    if root.icons: Rectangle {
+                        width: 16px;
+                        if e.icon != "": Glyph {
+                            width: 16px;
+                            height: 16px;
+                            icon: root.glyph(e.icon);
+                            tint: e.enabled ? Tokens.secondary : Tokens.tertiary;
+                            stroke-width: 1.7px;
+                        }
+                    }
                     Text {
-                        text: e.label;
+                        text: e.label == "" || e.zoom ? "Zoom" : e.label;
                         font-size: 13px;
                         color: e.enabled ? Tokens.text : Tokens.tertiary;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if e.shortcut != "": Text {
+                    if !e.zoom && e.shortcut != "": Text {
                         text: e.shortcut;
                         font-size: 12px;
                         color: Tokens.tertiary;
                         vertical-alignment: center;
                     }
-                }
-                ta := TouchArea {
-                    enabled: !e.separator && e.enabled;
-                    clicked => { root.pick(i); }
+                    // − 100% +, then full screen.
+                    if e.zoom: HorizontalLayout {
+                        spacing: 4px;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 30px;
+                            width: 30px * 2 + 50px;
+                            border-radius: 8px;
+                            background: Tokens.control;
+                            HorizontalLayout {
+                                for d[k] in [-1, 0, 1]: Rectangle {
+                                    width: d == 0 ? 50px : 30px;
+                                    border-radius: 8px;
+                                    background: zt.pressed ? Tokens.press : zt.has-hover ? Tokens.hover : transparent;
+                                    if d != 0: Glyph {
+                                        width: 14px;
+                                        height: 14px;
+                                        icon: d < 0 ? Icons.minus : Icons.plus;
+                                        tint: Tokens.text;
+                                    }
+                                    if d == 0: Text {
+                                        text: e.label;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: Tokens.secondary;
+                                    }
+                                    zt := TouchArea {
+                                        clicked => { root.zoom(d); }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: ft.pressed ? Tokens.press : ft.has-hover ? Tokens.hover : Tokens.control;
+                            Glyph {
+                                width: 14px;
+                                height: 14px;
+                                icon: Icons.fullscreen;
+                                tint: Tokens.text;
+                            }
+                            ft := TouchArea {
+                                clicked => { root.toggle-full-screen(); }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-// A page's question, as a sheet over the top of the page: an alert,
-// confirm or prompt, "leave this page?", a permission, or an HTTP sign-in.
-// On Kalpa only; the Mac shows AppKit's own sheets.
+// An on/off switch.
+component Switch inherits Rectangle {
+    in property <bool> on;
+    width: 30px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.on ? Tokens.accent : Tokens.control-hover;
+    animate background { duration: 140ms; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: #FFFFFF;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000030;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+}
+
 // The site-info pop-up, hung under the lock in the address field: is the
-// connection private, the site's passkeys, and clearing what it keeps.
+// connection private, the site's passkeys, and blocking on it
+// and clearing what it keeps. On Kalpa; the Mac's is an NSPopover
+// (site_info.rs).
 export component SiteInfoWindow inherits Window {
     in property <string> font: Tokens.font-ui;
+    in property <bool> private;
     in property <string> host;
     in property <bool> secure;
     in property <string> status;
     in property <string> detail;
     // Empty: none saved.
     in property <string> passkeys;
+    // Blocking on this site: 1 on, 0 turned off for it, -1 nothing is
+    // blocked anywhere (no switch); and what is blocked.
+    in property <int> blocking: -1;
+    in property <string> blocking-label: "Block ads and trackers";
     out property <length> natural-height: lay.preferred-height;
-    // 0: clear the site's cookies and data; 1: settings.
+    // 0: clear the site's cookies and data; 1: settings; 2: blocking on
+    // this site, on or off.
     callback action(int);
     no-frame: true;
     background: transparent;
     default-font-family: root.font;
     property <color> tone: root.secure ? Tokens.accent : Tokens.warning;
+    init => { Tokens.private = root.private; }
+    changed private => { Tokens.private = self.private; }
 
     Rectangle {
-        background: #FFFFFF;
+        background: Tokens.surface;
         border-radius: 14px;
         border-width: 1px;
         border-color: Tokens.hairline-strong;
@@ -991,8 +1274,43 @@ export component SiteInfoWindow inherits Window {
                     wrap: word-wrap;
                 }
             }
+            if root.blocking >= 0: VerticalLayout {
+                padding-top: 12px;
+                Rectangle {
+                    height: 36px;
+                    border-radius: 8px;
+                    background: block-touch.has-hover ? Tokens.hover : Tokens.sidebar;
+                    block-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.action(2); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        Glyph {
+                            y: (parent.height - self.height) / 2;
+                            width: 15px;
+                            height: 15px;
+                            icon: Icons.shield;
+                            tint: root.blocking == 1 ? Tokens.accent : Tokens.secondary;
+                        }
+                        Text {
+                            text: root.blocking-label;
+                            font-size: 13px;
+                            color: Tokens.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            y: (parent.height - self.height) / 2;
+                            on: root.blocking == 1;
+                        }
+                    }
+                }
+            }
             VerticalLayout {
-                padding-top: 14px;
+                padding-top: 12px;
                 padding-bottom: 6px;
                 Rectangle {
                     height: 1px;
@@ -1005,7 +1323,7 @@ export component SiteInfoWindow inherits Window {
             ]: Rectangle {
                 height: 32px;
                 border-radius: 8px;
-                background: pick.has-hover ? Tokens.control : transparent;
+                background: pick.has-hover ? Tokens.hover : transparent;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
@@ -1033,6 +1351,9 @@ export component SiteInfoWindow inherits Window {
     }
 }
 
+// A page's question, as a sheet over the top of the page: an alert,
+// confirm or prompt, "leave this page?", a permission, or an HTTP sign-in.
+// On Kalpa only; the Mac shows AppKit's own sheets.
 export component AskWindow inherits Window {
     in property <string> font: Tokens.font-ui;
     in property <string> heading;
@@ -1054,10 +1375,13 @@ export component AskWindow inherits Window {
     // Empty: no cancel button (an alert).
     in property <string> cancel-label;
     out property <length> natural-height: lay.preferred-height;
+    in property <bool> private;
     callback answer(bool);
     no-frame: true;
     background: transparent;
     default-font-family: root.font;
+    init => { Tokens.private = root.private; }
+    changed private => { Tokens.private = self.private; }
 
     public function focus-first() {
         if root.has-text {
@@ -1099,7 +1423,7 @@ export component AskWindow inherits Window {
             reject
         }
         Rectangle {
-            background: #FFFFFF;
+            background: Tokens.surface;
             border-radius: 14px;
             border-width: 1px;
             border-color: Tokens.hairline-strong;
@@ -1131,7 +1455,7 @@ export component AskWindow inherits Window {
                     for name[i] in root.choices: Rectangle {
                         height: 34px;
                         border-radius: 8px;
-                        background: i == root.choice ? Tokens.accent-soft : (pick.has-hover ? Tokens.control-hover : Tokens.control);
+                        background: i == root.choice ? Tokens.accent-soft : (pick.has-hover ? Tokens.field-hover : Tokens.field);
                         border-width: i == root.choice ? 1.5px : 0px;
                         border-color: Tokens.accent;
                         Text {
@@ -1178,7 +1502,7 @@ export component AskWindow inherits Window {
                         y: parent.height - 34px;
                         height: 34px;
                         border-radius: 8px;
-                        background: Tokens.control;
+                        background: Tokens.field;
                         border-width: text-field.has-focus ? 1.5px : 0px;
                         border-color: Tokens.accent;
                         text-field := TextInput {
@@ -1219,7 +1543,7 @@ export component AskWindow inherits Window {
                         y: parent.height - 34px;
                         height: 34px;
                         border-radius: 8px;
-                        background: Tokens.control;
+                        background: Tokens.field;
                         border-width: pass-field.has-focus ? 1.5px : 0px;
                         border-color: Tokens.accent;
                         pass-field := TextInput {

@@ -54,7 +54,9 @@ static char *passkey_page, *passkey_bridge, *passkey_world, *passkey_handler;
 static GHashTable *passkeys;
 static WebKitUserContentFilterStore *filter_store;
 static WebKitUserContentFilter *filter;
-static gboolean filter_enabled, filter_pending;
+static gboolean filter_enabled;
+/* The rule list wanted: `filter`'s, or the one being loaded or compiled. */
+static char *filter_id;
 
 #define ID_KEY "kalpa-tab-id"
 #define FIND_KEY "kalpa-find-text"
@@ -1240,9 +1242,13 @@ void kalpa_scheme_finish(void *req, const char *data, uint64_t length, const cha
 
 static void filter_ready(WebKitUserContentFilter *f)
 {
-    filter_pending = FALSE;
     if (!f)
         return;
+    /* A list asked for before the one now wanted: not used. */
+    if (!filter_id || g_strcmp0(webkit_user_content_filter_get_identifier(f), filter_id) != 0) {
+        webkit_user_content_filter_unref(f);
+        return;
+    }
     if (filter)
         webkit_user_content_filter_unref(filter);
     filter = f;
@@ -1250,15 +1256,33 @@ static void filter_ready(WebKitUserContentFilter *f)
         apply_filter(webkit_web_view_get_user_content_manager(g_ptr_array_index(views, i)));
 }
 
-static void filter_saved(GObject *store, GAsyncResult *result, gpointer data)
+static void filter_ids(GObject *store, GAsyncResult *result, gpointer data)
 {
     (void)data;
+    gchar **ids = webkit_user_content_filter_store_fetch_identifiers_finish(WEBKIT_USER_CONTENT_FILTER_STORE(store), result);
+    for (gchar **i = ids; i && *i; i++)
+        if (g_str_has_prefix(*i, "kalpa-blocklist-") && g_strcmp0(*i, filter_id) != 0)
+            webkit_user_content_filter_store_remove(WEBKIT_USER_CONTENT_FILTER_STORE(store), *i, NULL, NULL, NULL);
+    g_strfreev(ids);
+}
+
+/* `data`: the list's id. */
+static void filter_saved(GObject *store, GAsyncResult *result, gpointer data)
+{
     GError *err = NULL;
     WebKitUserContentFilter *f = webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(store), result, &err);
-    if (!f)
-        g_warning("kalpa-browser: the tracker blocklist did not compile: %s", err ? err->message : "?");
+    if (!f) {
+        g_warning("kalpa-browser: the blocking rules did not compile: %s", err ? err->message : "?");
+        /* Not pending any more: the pages keep the rules they have. */
+        if (g_strcmp0(data, filter_id) == 0)
+            g_clear_pointer(&filter_id, g_free);
+    }
+    g_free(data);
     g_clear_error(&err);
     filter_ready(f);
+    /* The lists compiled for earlier rules go. */
+    if (f)
+        webkit_user_content_filter_store_fetch_identifiers(WEBKIT_USER_CONTENT_FILTER_STORE(store), NULL, filter_ids, NULL);
 }
 
 typedef struct {
@@ -1273,27 +1297,36 @@ static void filter_loaded(GObject *store, GAsyncResult *result, gpointer data)
     if (f)
         filter_ready(f);
     else /* Not compiled yet (or a new version): compile it now. */
-        webkit_user_content_filter_store_save(WEBKIT_USER_CONTENT_FILTER_STORE(store), src->id, src->json, NULL, filter_saved, NULL);
+        webkit_user_content_filter_store_save(WEBKIT_USER_CONTENT_FILTER_STORE(store), src->id, src->json, NULL, filter_saved, g_strdup(src->id));
     g_free(src->id);
     g_bytes_unref(src->json);
     g_free(src);
 }
 
+/* The rules for trackers and ads (blocklist.rs), `version` naming them:
+ * the same version is looked up, compiled once and kept by WebKit; a new
+ * one replaces the old once it's ready. Not enabled: no rules. */
 void kalpa_set_content_filter(const char *json, const char *version, int enabled)
 {
-    filter_enabled = enabled;
-    if (filter || !enabled) {
+    filter_enabled = enabled && json;
+    char *id = g_strdup_printf("kalpa-blocklist-%s", version ? version : "1");
+    if (!filter_enabled || (filter_id && strcmp(filter_id, id) == 0)) {
+        g_free(id);
         for (guint i = 0; i < views->len; i++)
             apply_filter(webkit_web_view_get_user_content_manager(g_ptr_array_index(views, i)));
         return;
     }
-    if (filter_pending || !json)
-        return;
-    filter_pending = TRUE;
+    g_free(filter_id);
+    filter_id = id;
     FilterSource *src = g_new0(FilterSource, 1);
-    src->id = g_strdup_printf("kalpa-blocklist-%s", version ? version : "1");
+    src->id = g_strdup(id);
     src->json = g_bytes_new(json, strlen(json));
     webkit_user_content_filter_store_load(filter_store, src->id, NULL, filter_loaded, src);
+}
+
+int kalpa_content_filter_pending(void)
+{
+    return filter_enabled && filter_id && (!filter || g_strcmp0(webkit_user_content_filter_get_identifier(filter), filter_id) != 0);
 }
 
 void kalpa_clear_data(int cookies, int cache)

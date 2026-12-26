@@ -174,6 +174,7 @@ impl WpeEngine {
         let win = self.wins[i].id;
         let Ok(ui) = AskWindow::new() else { return };
         let Some(slint) = take_adapter() else { return };
+        ui.set_private(self.wins[i].ui.upgrade().is_some_and(|u| u.get_private()));
         let (heading, message, ok, cancel) = words(&a);
         ui.set_heading(heading.into());
         ui.set_message(message.into());

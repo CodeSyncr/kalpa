@@ -247,6 +247,11 @@ pub struct Settings {
     /// "restore" (the tabs from last time) or "new" (a new tab).
     pub startup: String,
     pub block_trackers: bool,
+    /// Ads too (blocklist.rs).
+    pub block_ads: bool,
+    /// Sites where nothing is blocked (blocklist::site: "example.com",
+    /// with its subdomains).
+    pub unblocked_sites: Vec<String>,
     pub bookmarks_bar: bool,
     /// Percent.
     pub zoom: u32,
@@ -262,6 +267,8 @@ impl Default for Settings {
             search: "duckduckgo".into(),
             startup: "restore".into(),
             block_trackers: true,
+            block_ads: true,
+            unblocked_sites: Vec::new(),
             bookmarks_bar: true,
             zoom: 100,
             ask_where_to_save: false,

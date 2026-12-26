@@ -12,10 +12,18 @@
 //!                    account N, the user verified; "passkey no" declines;
 //!                    "passkey phone" chooses the phone (phone-qr.txt)
 //!   siteinfo [N]     clicks the lock (the pop-up: shot makes NAME.siteinfo.png);
-//!                    with N, presses its button N (0 clear data, 1 settings)
+//!                    with N, presses its button N (0 clear data, 1 settings,
+//!                    2 the blocking switch)
 //!   pressure         as if the Mac were very short of memory (unloads tabs)
 //!   front            puts the windows in front without taking the keyboard
 //!                    (macOS doesn't let an app come forward while you use another)
+//!   menu             clicks the ⋮ button (shot makes NAME.screen.png)
+//!   mouse KIND X Y   posts a pointer event at (X, Y) in the open menu, from
+//!                    its top left: KIND is move, down or up; "away" is a
+//!                    click in the browser window at (X, Y)
+//!   appearance A     the browser light or dark (A: light, dark, or system)
+//!   key CODE         posts a key press (a macOS key code: 125 Down, 36 Return,
+//!                    53 Escape)
 //!   quit
 
 use super::engine::MacEngine;
@@ -100,6 +108,8 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                     "tick_ms": every,
                     "busy": b.engine.busy(),
                     "rules": b.engine.rules_applied(),
+                    "lights": b.engine.ns_window(win).and_then(|w| super::lights::middle(&w)),
+                    "menu": super::more::debug_state().map(|(current, rows)| serde_json::json!({"current": current, "rows": rows})),
                     "focused": b.focused,
                     "windows": wins,
                     "bookmarks": b.profile.bookmarks.iter().map(|x| &x.url).collect::<Vec<_>>(),
@@ -126,6 +136,32 @@ pub fn poll(b: &mut Browser<MacEngine>) {
                 b.sync_all();
             }
             "front" => b.engine.order_front(),
+            "menu" => b.ui_event(win, UiEvent::OpenMenu),
+            "appearance" => {
+                use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
+                let name = match arg {
+                    "light" => Some(unsafe { NSAppearanceNameAqua }),
+                    "dark" => Some(unsafe { NSAppearanceNameDarkAqua }),
+                    _ => None,
+                };
+                let a = name.and_then(NSAppearance::appearanceNamed);
+                NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap()).setAppearance(a.as_deref());
+            }
+            "mouse" => {
+                let mut it = arg.split(' ');
+                let kind = it.next().unwrap_or("");
+                let x: f64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let y: f64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                let target = if kind == "away" { b.engine.ns_window(win) } else { super::more::debug_window() };
+                if let Some(w) = target {
+                    post_mouse(&w, kind, x, y);
+                }
+            }
+            "key" => {
+                if let (Ok(code), Some(w)) = (arg.parse::<u16>(), b.engine.ns_window(win)) {
+                    post_key(&w, code);
+                }
+            }
             "quit" => super::act(kalpa_browser::browser::Action::Quit),
             _ => {}
         }
@@ -222,5 +258,41 @@ pub fn capture_window(number: u32, path: &std::path::Path) {
             CFRelease(d);
         }
         CGImageRelease(img);
+    }
+}
+
+/// A pointer event at (x, y) in `w`, from its top left.
+fn post_mouse(w: &objc2_app_kit::NSWindow, kind: &str, x: f64, y: f64) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    let ty = match kind {
+        "move" => NSEventType::MouseMoved,
+        "down" | "away" => NSEventType::LeftMouseDown,
+        "up" => NSEventType::LeftMouseUp,
+        _ => return,
+    };
+    let h = w.contentView().map(|v| v.frame().size.height).unwrap_or(0.0);
+    let at = objc2_foundation::NSPoint::new(x, h - y);
+    let t = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        ty, at, NSEventModifierFlags::empty(), t, w.windowNumber(), None, 0, 1, 1.0,
+    );
+    if let Some(e) = e {
+        NSApplication::sharedApplication(mtm).postEvent_atStart(&e, false);
+    }
+}
+
+/// A key press in `w`.
+fn post_key(w: &objc2_app_kit::NSWindow, code: u16) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSString;
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    let t = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    let none = NSString::new();
+    let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, objc2_foundation::NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), t, w.windowNumber(), None, &none, &none, false, code,
+    );
+    if let Some(e) = e {
+        NSApplication::sharedApplication(mtm).postEvent_atStart(&e, false);
     }
 }

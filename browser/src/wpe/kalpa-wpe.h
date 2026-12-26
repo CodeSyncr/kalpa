@@ -180,9 +180,12 @@ void kalpa_passkey_reply(uint64_t req, const char *json);
 
 /* Answer a kalpa:// request (from the scheme callback). */
 void kalpa_scheme_finish(void *request, const char *data, uint64_t length, const char *content_type);
-/* The tracker blocklist (WebKit content-blocker JSON): compiled once, then
- * on or off for every page. */
+/* What pages block: trackers and ads (WebKit content-blocker JSON, from
+ * blocklist.rs), named by `version`; compiled once and kept by WebKit. A new
+ * version replaces the old once it's ready; not enabled, nothing. */
 void kalpa_set_content_filter(const char *json, const char *version, int enabled);
+/* New rules were asked for and aren't in place yet. */
+int kalpa_content_filter_pending(void);
 void kalpa_clear_data(int cookies, int cache);
 void kalpa_clear_site_data(const char *domain, WebKitWebView *reload);
 void kalpa_download_cancel(uint64_t download);
