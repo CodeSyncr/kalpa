@@ -127,6 +127,13 @@ func inBuilder(argv []string, stderr io.Writer) error {
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
 		args = append(args, "-it")
 	}
+	// A memory cap for the container, file cache included (Docker's
+	// --memory, e.g. "5g"): Docker's Linux VM keeps whatever memory it has
+	// touched, so on a Mac with little RAM an uncapped build's file cache
+	// pushes macOS into swap.
+	if v := os.Getenv("KALPA_BUILDER_MEMORY"); v != "" {
+		args = append(args, "--memory", v, "--memory-swap", v)
+	}
 	for _, kv := range []string{"KALPA_KEY", "SOURCE_DATE_EPOCH"} {
 		if v, ok := os.LookupEnv(kv); ok {
 			if kv == "KALPA_KEY" {
