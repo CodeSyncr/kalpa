@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSFontWeightSemibold, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute,
-    NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSStackView, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+    NSBezelStyle, NSBox, NSBoxType, NSButton, NSCellImagePosition, NSColor, NSFont, NSFontWeightSemibold, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute,
+    NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSStackView, NSSwitch, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{NSEdgeInsets, NSNotification, NSRect, NSRectEdge, NSString};
 use std::cell::{Cell, RefCell};
@@ -31,6 +31,7 @@ define_class!(
         fn did_close(&self, _n: &NSNotification) {
             CLOSED.with(|c| c.set(Some(Instant::now())));
             OPEN.with(|o| o.borrow_mut().take());
+            SWITCH.with(|s| s.borrow_mut().take());
         }
     }
 
@@ -43,6 +44,11 @@ define_class!(
         #[unsafe(method(settings:))]
         fn settings(&self, _sender: &AnyObject) {
             self.pick(SiteAction::Settings);
+        }
+
+        #[unsafe(method(blocking:))]
+        fn blocking(&self, _sender: &AnyObject) {
+            self.pick(SiteAction::ToggleBlocking);
         }
     }
 );
@@ -62,6 +68,8 @@ impl Target {
 
 thread_local! {
     static OPEN: RefCell<Option<(Retained<NSPopover>, Retained<Target>)>> = const { RefCell::new(None) };
+    /// The blocking switch, for the debug driver.
+    static SWITCH: RefCell<Option<Retained<NSSwitch>>> = const { RefCell::new(None) };
     /// When it last closed: the click on the lock that closed it (the
     /// popover goes on the press) must not open it again on the release.
     static CLOSED: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -73,10 +81,6 @@ fn close() {
     }
 }
 
-fn rgb(hex: u32) -> Retained<NSColor> {
-    let c = |s: u32| ((hex >> s) & 0xFF) as f64 / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), 1.0)
-}
 
 fn symbol(name: &str, size: f64, tint: &NSColor, mtm: MainThreadMarker) -> Retained<NSImageView> {
     let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None).unwrap_or_else(NSImage::new);
@@ -132,7 +136,8 @@ pub fn show(mtm: MainThreadMarker, win: WinId, host: &NSView, lock: NSRect, info
     close();
     let target = Target::new(mtm, win);
     let (status, detail) = info.words();
-    let tone = if info.secure { rgb(0x2F6B4F) } else { rgb(0xB9603D) };
+    // The system's green and orange: right in light and dark.
+    let tone = if info.secure { NSColor::systemGreenColor() } else { NSColor::systemOrangeColor() };
     let icon = symbol(if info.secure { "lock.fill" } else { "exclamationmark.triangle.fill" }, 17.0, &tone, mtm);
     let host_name = label(&info.host, 13.5, true, &NSColor::labelColor(), mtm);
     host_name.setPreferredMaxLayoutWidth(WIDTH - 32.0);
@@ -146,6 +151,23 @@ pub fn show(mtm: MainThreadMarker, win: WinId, host: &NSView, lock: NSRect, info
         let key = symbol("key.fill", 11.0, &NSColor::secondaryLabelColor(), mtm);
         let l = label(&p, 12.0, false, &NSColor::labelColor(), mtm);
         views.push(stack(false, 6.0, &[&key, &l], mtm).into_super());
+    }
+    if let Some(on) = info.blocking {
+        let tint = if on { NSColor::systemGreenColor() } else { NSColor::secondaryLabelColor() };
+        let shield = symbol(if on { "checkmark.shield.fill" } else { "shield.slash" }, 13.0, &tint, mtm);
+        let l = label(info.blocks, 13.0, false, &NSColor::labelColor(), mtm);
+        l.setContentHuggingPriority_forOrientation(1.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+        let switch = NSSwitch::new(mtm);
+        switch.setState(if on { objc2_app_kit::NSControlStateValueOn } else { objc2_app_kit::NSControlStateValueOff });
+        switch.setControlSize(objc2_app_kit::NSControlSize::Small);
+        unsafe {
+            switch.setTarget(Some(&target));
+            switch.setAction(Some(sel!(blocking:)));
+        }
+        let r = stack(false, 8.0, &[&shield, &l, &switch], mtm);
+        r.widthAnchor().constraintEqualToConstant(WIDTH).setActive(true);
+        SWITCH.with(|s| *s.borrow_mut() = Some(switch));
+        views.push(r.into_super());
     }
     let line = NSBox::new(mtm);
     line.setBoxType(NSBoxType::Separator);
@@ -169,8 +191,6 @@ pub fn show(mtm: MainThreadMarker, win: WinId, host: &NSView, lock: NSRect, info
     p.setContentViewController(Some(&vc));
     p.setContentSize(size);
     p.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*target)));
-    // The toolbar is always light; so is what hangs from it.
-    p.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
     // Slint's y runs down the window; so does the host's if it's flipped.
     let (rect, edge) = if host.isFlipped() {
         (lock, NSRectEdge::MaxY)
@@ -183,10 +203,16 @@ pub fn show(mtm: MainThreadMarker, win: WinId, host: &NSView, lock: NSRect, info
     OPEN.with(|o| *o.borrow_mut() = Some((p, target)));
 }
 
-/// The debug driver presses the pop-up's button `n` (0: clear, 1: settings),
-/// as a click would.
+/// The debug driver presses the pop-up's button `n` (0: clear, 1: settings,
+/// 2: the blocking switch), as a click would.
 pub(crate) fn debug_press(n: usize) {
     let Some((p, _)) = OPEN.with(|o| o.borrow().clone()) else { return };
+    if n == 2 {
+        if let Some(s) = SWITCH.with(|s| s.borrow().clone()) {
+            unsafe { s.performClick(None) };
+        }
+        return;
+    }
     let Some(body) = p.contentViewController().map(|vc| vc.view()) else { return };
     let buttons: Vec<_> = body.subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).collect();
     if let Some(b) = buttons.get(n) {

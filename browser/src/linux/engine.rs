@@ -2,13 +2,13 @@
 //! pop-ups drawn with Slint, and the pages from WPE WebKit.
 
 use super::{ffi, input::Ignore, post, take_adapter, wake, Ev, Hit, MenuAct, WinCmd, CLIPBOARD};
-use kalpa_browser::browser::{Action, Engine, SiteAction, SiteInfo, TabId, UiEvent, WinId};
+use kalpa_browser::browser::{self, Action, Engine, SiteAction, SiteInfo, TabId, UiEvent, WinId};
 use kalpa_browser::passkeys::Prompt;
 use super::ask::Ask;
 use kalpa_browser::{blocklist, AskWindow, ChromeBar, MenuEntry, MenuWindow, SiteInfoWindow, Suggestion, SuggestWindow};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, TargetPixel};
 use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, SharedString, VecModel};
 use smithay_client_toolkit::{
     compositor::{CompositorState, FrameCallbackData},
     data_device_manager::{data_device::DataDevice, data_source::CopyPasteSource, DataDeviceManagerState, ReadPipe},
@@ -49,7 +49,6 @@ use wayland_protocols::wp::{
 
 const APP_ID: &str = "org.kalpa.browser";
 pub(crate) const DEFAULT_SIZE: (u32, u32) = (1240, 820);
-const MENU_W: u32 = 264;
 /// The site-info pop-up, under the lock.
 const SITE_W: u32 = 320;
 
@@ -278,7 +277,7 @@ fn draw_surface(
 }
 
 impl WpeEngine {
-    pub fn new(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<WpeEngine>, block_trackers: bool) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(conn: &Connection, globals: &GlobalList, qh: &QueueHandle<WpeEngine>) -> Result<Self, Box<dyn std::error::Error>> {
         let compositor = CompositorState::bind(globals, qh)?;
         let subcompositor = SubcompositorState::bind(compositor.wl_compositor().clone(), globals, qh)?;
         let xdg = XdgShell::bind(globals, qh)?;
@@ -331,7 +330,6 @@ impl WpeEngine {
             asks: Vec::new(),
             decided: HashMap::new(),
         };
-        set_blocking(block_trackers);
         Ok(e)
     }
 
@@ -750,16 +748,44 @@ impl WpeEngine {
         matches!(self.wins[i].popup, Some(Popup { kind: PopKind::Menu(..) | PopKind::SiteInfo(..), .. }))
     }
 
-    fn show_menu_items(&mut self, i: usize, items: Vec<(MenuEntry, Option<MenuAct>)>, x: i32, y: i32) {
+    /// A menu at (x, y) in window `i`; `icons`, the ⋮ menu's.
+    fn show_menu_items(&mut self, i: usize, items: Vec<(MenuEntry, Option<MenuAct>)>, x: i32, y: i32, icons: bool) {
         let win_id = self.wins[i].id;
-        let h = 10 + items.iter().map(|(e, _)| if e.separator { 9 } else { 30 }).sum::<u32>();
+        let h = browser::menu_height(items.iter().map(|(e, _)| e)).round() as u32;
         let (entries, acts): (Vec<MenuEntry>, Vec<Option<MenuAct>>) = items.into_iter().unzip();
         let menu = MenuWindow::new().expect("the menu");
         let Some(slint) = take_adapter() else { return };
         menu.set_items(ModelRc::new(VecModel::from(entries)));
+        menu.set_icons(icons);
+        menu.set_private(self.wins[i].ui.upgrade().is_some_and(|u| u.get_private()));
         menu.on_pick(move |n| post(Ev::MenuPick(win_id, n.max(0) as usize)));
+        menu.on_zoom(move |d| post(Ev::MenuZoom(win_id, d)));
+        menu.on_toggle_full_screen(move || post(Ev::MenuFullScreen(win_id)));
         let _ = menu.show();
-        self.show_popup(i, PopKind::Menu(menu, acts), slint, x, y, MENU_W, h);
+        self.show_popup(i, PopKind::Menu(menu, acts), slint, x, y, browser::MENU_WIDTH as u32, h);
+    }
+
+    /// The open menu's zoom row, after its buttons changed the page's zoom.
+    pub fn refresh_menu_zoom(&mut self, win: WinId, zoom: &str) {
+        let Some(i) = self.win_index(win) else { return };
+        let Some(Popup { kind: PopKind::Menu(menu, _), .. }) = &self.wins[i].popup else { return };
+        let label: SharedString = if zoom.is_empty() { "100%".into() } else { zoom.into() };
+        let rows = menu.get_items();
+        for k in 0..rows.row_count() {
+            if let Some(mut e) = rows.row_data(k) {
+                if e.zoom && e.label != label {
+                    e.label = label.clone();
+                    rows.set_row_data(k, e);
+                }
+            }
+        }
+    }
+
+    /// Closes window `win`'s pop-up, if one is open.
+    pub fn close_popup(&mut self, win: WinId) {
+        if let Some(i) = self.win_index(win) {
+            self.hide_popup(i);
+        }
     }
 
     /// What menu item `n` does; the menu closes.
@@ -810,13 +836,8 @@ impl WpeEngine {
     /// The right-click menu for what is under the pointer.
     pub fn context_menu(&mut self, tab: TabId, hit: Hit, can_back: bool, can_forward: bool) {
         let Some(i) = self.showing(tab) else { return };
-        let e = |label: &str, shortcut: &str, enabled: bool| MenuEntry {
-            label: label.into(),
-            shortcut: shortcut.into(),
-            enabled,
-            separator: false,
-        };
-        let sep = || (MenuEntry { label: SharedString::new(), shortcut: SharedString::new(), enabled: false, separator: true }, None);
+        let e = |label: &str, shortcut: &str, enabled: bool| MenuEntry { enabled, ..browser::menu_item("", label, shortcut) };
+        let sep = || (browser::menu_separator(), None);
         let mut items: Vec<(MenuEntry, Option<MenuAct>)> = Vec::new();
         if let Some(link) = &hit.link {
             items.push((e("Open Link in New Tab", "", true), Some(MenuAct::OpenTab(link.clone(), true))));
@@ -873,7 +894,7 @@ impl WpeEngine {
         if y + h > w.size.1 as i32 - 4 {
             y = (y - h - 4).max(4);
         }
-        self.show_menu_items(i, items, x, y);
+        self.show_menu_items(i, items, x, y, false);
     }
 
     /// An editing command on the page shown in `win`.
@@ -1204,10 +1225,16 @@ impl WpeEngine {
     }
 }
 
-fn set_blocking(on: bool) {
-    let json = cstr(&blocklist::rules());
-    let version = cstr(&blocklist::version());
-    unsafe { ffi::kalpa_set_content_filter(json.as_ptr(), version.as_ptr(), on as i32) };
+/// The rules for pages (blocklist.rs); None, nothing blocked.
+fn set_blocking(rules: Option<&blocklist::Rules>) {
+    match rules {
+        Some(r) => {
+            let json = cstr(&r.json);
+            let version = cstr(&r.id);
+            unsafe { ffi::kalpa_set_content_filter(json.as_ptr(), version.as_ptr(), 1) };
+        }
+        None => unsafe { ffi::kalpa_set_content_filter(std::ptr::null(), std::ptr::null(), 0) },
+    }
 }
 
 /// Opens a file or folder with Kalpa's own apps.
@@ -1376,8 +1403,12 @@ impl Engine for WpeEngine {
         }
     }
 
-    fn set_tracker_blocking(&mut self, on: bool) {
-        set_blocking(on);
+    fn set_blocking(&mut self, rules: Option<&blocklist::Rules>) {
+        set_blocking(rules);
+    }
+
+    fn blocking_pending(&self) -> bool {
+        unsafe { ffi::kalpa_content_filter_pending() != 0 }
     }
 
     fn fetch_icon(&mut self, _tab: TabId, v: &View) {
@@ -1422,6 +1453,7 @@ impl Engine for WpeEngine {
         }
         let s = SuggestWindow::new().expect("the suggestions");
         let Some(slint) = take_adapter() else { return };
+        s.set_private(ui.get_private());
         s.set_items(model);
         s.set_current(current);
         s.on_pick(move |n| post(Ev::Ui(win, UiEvent::PickSuggestion(n))));
@@ -1442,47 +1474,34 @@ impl Engine for WpeEngine {
             self.hide_popup(i);
             return;
         }
-        let e = |label: &str, shortcut: &str| MenuEntry { label: label.into(), shortcut: shortcut.into(), enabled: true, separator: false };
-        let sep = || (MenuEntry { label: SharedString::new(), shortcut: SharedString::new(), enabled: false, separator: true }, None);
-        let bookmarks_bar = if ui.get_show_bookmarks() { "Hide Bookmarks Bar" } else { "Show Bookmarks Bar" };
-        let items = vec![
-            (e("New Tab", "Ctrl+T"), Some(MenuAct::Do(Action::NewTab))),
-            (e("New Window", "Ctrl+N"), Some(MenuAct::Do(Action::NewWindow))),
-            (e("New Private Window", "Ctrl+Shift+N"), Some(MenuAct::Do(Action::NewPrivateWindow))),
-            sep(),
-            (e("History", "Ctrl+H"), Some(MenuAct::Do(Action::ShowHistory))),
-            (e("Bookmarks", "Ctrl+Shift+O"), Some(MenuAct::Do(Action::ShowBookmarks))),
-            (e("Downloads", "Ctrl+J"), Some(MenuAct::Do(Action::ShowDownloads))),
-            (e(bookmarks_bar, "Ctrl+Shift+B"), Some(MenuAct::Do(Action::ToggleBookmarksBar))),
-            sep(),
-            (e("Zoom In", "Ctrl++"), Some(MenuAct::Do(Action::ZoomIn))),
-            (e("Zoom Out", "Ctrl+−"), Some(MenuAct::Do(Action::ZoomOut))),
-            (e("Actual Size", "Ctrl+0"), Some(MenuAct::Do(Action::ZoomReset))),
-            sep(),
-            (e("Find…", "Ctrl+F"), Some(MenuAct::Do(Action::Find))),
-            (e("Bookmark This Page", "Ctrl+D"), Some(MenuAct::Do(Action::BookmarkPage))),
-            (e("Reopen Closed Tab", "Ctrl+Shift+T"), Some(MenuAct::Do(Action::ReopenClosedTab))),
-            sep(),
-            (e("Settings", ""), Some(MenuAct::Do(Action::ShowSettings))),
-            (e("Quit", "Ctrl+Shift+Q"), Some(MenuAct::Do(Action::Quit))),
-        ];
-        let x = (ui.get_menu_x() + 32.0).round() as i32 - MENU_W as i32;
+        let items = browser::more_menu(browser::Keys::Kalpa, ui.get_show_bookmarks(), &ui.get_zoom_label())
+            .into_iter()
+            .map(|(e, a)| (e, a.map(MenuAct::Do)))
+            .collect();
+        let x = (ui.get_menu_x() + 32.0 - browser::MENU_WIDTH).round() as i32;
         let y = ui.get_menu_y().round() as i32 + 4;
-        self.show_menu_items(i, items, x, y);
+        self.show_menu_items(i, items, x, y, true);
     }
 
     fn show_site_info(&mut self, win: WinId, ui: &ChromeBar, info: &SiteInfo) {
         let Some(i) = self.win_index(win) else { return };
         let card = SiteInfoWindow::new().expect("the site-info pop-up");
         let Some(slint) = take_adapter() else { return };
+        card.set_private(ui.get_private());
         let (status, detail) = info.words();
         card.set_host(info.host.as_str().into());
         card.set_secure(info.secure);
         card.set_status(status.into());
         card.set_detail(detail.into());
         card.set_passkeys(info.passkey_words().unwrap_or_default().into());
+        card.set_blocking(info.blocking.map_or(-1, |on| on as i32));
+        card.set_blocking_label(info.blocks.into());
         card.on_action(move |n| {
-            let a = if n == 0 { SiteAction::ClearData } else { SiteAction::Settings };
+            let a = match n {
+                0 => SiteAction::ClearData,
+                2 => SiteAction::ToggleBlocking,
+                _ => SiteAction::Settings,
+            };
             post(Ev::Window(win, WinCmd::ClosePopup));
             post(Ev::Ui(win, UiEvent::SiteAction(a)));
         });

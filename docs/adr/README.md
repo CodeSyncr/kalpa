@@ -39,3 +39,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0032](0032-go-toolchain.md) | Go as a Kalpa package | Accepted |
 | [0033](0033-kalpa-browser-speed-and-memory.md) | Kalpa Browser's speed and memory on the Mac | Accepted |
 | [0034](0034-kalpa-glass-and-app-icons.md) | Kalpa Glass, and an icon drawn for each of Kalpa's apps | Accepted |
+| [0037](0037-kalpa-browser-look-menu-and-ad-blocking.md) | Kalpa Browser's new look, its own menu, and ad blocking | Accepted |

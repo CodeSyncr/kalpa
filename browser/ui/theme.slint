@@ -1,23 +1,56 @@
-// The parts of Kalpa Dawn the browser draws with. The values are copied
-// from shell/design-system/tokens.json and shell/ui/icons.slint (the
-// browser's package is built from browser/ alone); keep them in step.
+// Kalpa Browser's colours: Kalpa's neutral porcelain look (ADR-0035,
+// shell/design-system/tokens.json), with a dark version that follows the
+// system's appearance, and a violet dark one for private windows (ADR-0037).
+// The browser's package is built from browser/ alone: keep the light values
+// in step with the shell's by hand.
+
+import { Palette } from "std-widgets.slint";
 
 export global Tokens {
-    out property <color> base: #FAFAF7;
-    out property <color> sidebar: #F0ECE4;
-    out property <color> text: #1C1B19;
-    out property <color> secondary: #6B675F;
-    out property <color> tertiary: #9A958B;
-    out property <color> hairline: #1C1B190F;
-    out property <color> hairline-strong: #1C1B191F;
-    out property <color> accent: #2F6B4F;
-    out property <color> accent-hover: #1F4A37;
-    out property <color> accent-soft: #2F6B4F1F;
-    out property <color> warning: #B9603D;
-    out property <color> control: #ECE9E2;
-    out property <color> control-hover: #E2DED5;
-    out property <color> selection: #1C1B190F;
-    out property <string> font-ui: "Inter Variable";
+    // A private window: always dark, in its own colour. Each window (and
+    // pop-up) has its own Tokens; ChromeBar and the pop-ups set this.
+    in-out property <bool> private;
+    out property <bool> dark: private || Palette.color-scheme == ColorScheme.dark;
+
+    // Behind the tabs (the window's frame).
+    out property <color> frame: private ? #1C1925 : dark ? #1B1B1D : #E8E8E5;
+    // The toolbar, the active tab, and the surface of menus and pop-ups.
+    out property <color> base: private ? #2A2635 : dark ? #2A2A2D : #FFFFFF;
+    out property <color> surface: private ? #312C3E : dark ? #303034 : #FFFFFF;
+    // The address field, find field and other inputs, at rest.
+    out property <color> field: private ? #1F1C29 : dark ? #1E1E20 : #F0F0EE;
+    out property <color> field-hover: private ? #25212F : dark ? #232326 : #E9E9E6;
+    // Grouped content and sidebars (internal pages, the find bar).
+    out property <color> sidebar: private ? #24212E : dark ? #222225 : #F5F5F3;
+
+    out property <color> text: dark ? #F2F2F4 : #1D1D1F;
+    out property <color> secondary: dark ? #ADADB3 : #6E6E73;
+    out property <color> tertiary: dark ? #7C7C82 : #A1A1A6;
+    out property <color> hairline: dark ? #FFFFFF12 : #0000000F;
+    out property <color> hairline-strong: dark ? #FFFFFF21 : #0000001C;
+    // A button under the pointer, and pressed.
+    out property <color> hover: dark ? #FFFFFF14 : #0000000B;
+    out property <color> press: dark ? #FFFFFF22 : #00000016;
+    out property <color> selection: hover;
+
+    out property <color> accent: private ? #A592F7 : dark ? #47C58A : #1F7A55;
+    out property <color> accent-hover: private ? #B6A6FA : dark ? #5DD39B : #17603F;
+    out property <color> accent-soft: accent.with-alpha(dark ? 0.2 : 0.12);
+    // Text on an accent fill.
+    out property <color> on-accent: dark ? #101712 : #FFFFFF;
+    out property <color> warning: dark ? #F2905F : #C2552D;
+    out property <color> warning-soft: warning.with-alpha(dark ? 0.2 : 0.12);
+    // A filled button (not the accent one).
+    out property <color> control: dark ? #FFFFFF14 : #EDEDEA;
+    out property <color> control-hover: dark ? #FFFFFF1F : #E3E3DF;
+    // The message bar over the page.
+    out property <color> notice: dark ? #3B3322 : #FFF5E1;
+    // Under menus and pop-ups.
+    out property <color> shadow: dark ? #00000070 : #00000026;
+
+    // Kalpa's typeface (ADR-0035); on the Mac, where it isn't installed,
+    // the system's.
+    out property <string> font-ui: "Geist";
 }
 
 // 24×24 line icons, 2px round stroke.
@@ -41,6 +74,15 @@ export global Icons {
     out property <string> trash: "M5 7 L19 7 M10 7 L10 4.5 L14 4.5 L14 7 M7 7 L8 20 L16 20 L17 7 M10.5 11 L10.5 16 M13.5 11 L13.5 16";
     out property <string> sliders: "M4 7 L20 7 M4 17 L20 17 M9 4.5 L9 9.5 M15 14.5 L15 19.5";
     out property <string> history: "M4.5 12 A7.5 7.5 0 1 0 6.7 6.7 M4 4.5 L4 8.5 L8 8.5 M12 8 L12 12 L14.8 13.8";
+    out property <string> window: "M4 7 A3 3 0 0 1 7 4 L17 4 A3 3 0 0 1 20 7 L20 17 A3 3 0 0 1 17 20 L7 20 A3 3 0 0 1 4 17 Z M4 9 L20 9";
+    out property <string> private: "M3.5 10.5 C3.5 7.8 6.5 6.5 12 6.5 C17.5 6.5 20.5 7.8 20.5 10.5 C20.5 14.2 18 16.5 15.6 16.5 C13.6 16.5 13.2 14.6 12 14.6 C10.8 14.6 10.4 16.5 8.4 16.5 C6 16.5 3.5 14.2 3.5 10.5 Z M7.6 10.6 L9.6 10.6 M14.4 10.6 L16.4 10.6";
+    out property <string> bookmarks: "M7 4.5 L17 4.5 L17 20 L12 16.4 L7 20 Z";
+    out property <string> reopen: "M9.5 5.5 L5 10 L9.5 14.5 M5.5 10 L14.5 10 A4.75 4.75 0 0 1 14.5 19.5 L11 19.5";
+    out property <string> quit: "M12 3.5 L12 11.5 M7.2 6.3 A7.5 7.5 0 1 0 16.8 6.3";
+    out property <string> minus: "M6 12 L18 12";
+    out property <string> fullscreen: "M4.5 9 L4.5 4.5 L9 4.5 M15 4.5 L19.5 4.5 L19.5 9 M19.5 15 L19.5 19.5 L15 19.5 M9 19.5 L4.5 19.5 L4.5 15";
+    out property <string> shield: "M12 3.2 L19.5 6.2 L19.5 11.6 C19.5 16 16.4 19.4 12 20.8 C7.6 19.4 4.5 16 4.5 11.6 L4.5 6.2 Z";
+    out property <string> bar: "M4.5 5 L19.5 5 L19.5 19 L4.5 19 Z M4.5 9.5 L19.5 9.5";
 }
 
 export component Glyph inherits Path {
@@ -51,7 +93,7 @@ export component Glyph inherits Path {
     viewbox-height: 24;
     stroke: root.tint;
     fill: transparent;
-    stroke-width: 2px;
+    stroke-width: 1.8px;
     stroke-line-cap: round;
     stroke-line-join: round;
 }
@@ -60,13 +102,14 @@ export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> enabled: true;
     callback clicked();
-    width: 32px;
+    width: 30px;
     height: 30px;
-    border-radius: 7px;
-    background: root.enabled && (ta.pressed || ta.has-hover) ? Tokens.selection : transparent;
+    border-radius: 8px;
+    background: !root.enabled ? transparent : ta.pressed ? Tokens.press : ta.has-hover ? Tokens.hover : transparent;
+    animate background { duration: 90ms; }
     Glyph {
-        width: 17px;
-        height: 17px;
+        width: 16px;
+        height: 16px;
         icon: root.icon;
         tint: root.enabled ? Tokens.text : Tokens.tertiary;
     }

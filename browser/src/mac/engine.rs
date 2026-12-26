@@ -1,8 +1,8 @@
 //! `Engine` on WKWebView: page views, windows, find, zoom, downloads,
-//! tracker blocking, the suggestions pop-up and the "more" menu.
+//! tracker and ad blocking and the suggestions pop-up.
 
 use super::delegate::WebDelegate;
-use super::{later, post, Ev};
+use super::{post, Ev};
 use kalpa_browser::browser::{DownloadEvent, Engine, Pressure, TabId, UiEvent, WebEvent, WinId};
 use kalpa_browser::passkeys::{self, Prompt};
 use kalpa_browser::{ChromeBar, Suggestion, SuggestWindow};
@@ -85,6 +85,8 @@ struct MacWin {
     popup_shown: bool,
     popup_child: bool,
     full_screen: bool,
+    /// What keeps the traffic lights on the tab strip (lights.rs).
+    lights: super::lights::Observers,
 }
 
 pub struct MacEngine {
@@ -95,7 +97,11 @@ pub struct MacEngine {
     windows: HashMap<WinId, MacWin>,
     views: HashMap<TabId, Polled>,
     rules: Option<Retained<WKContentRuleList>>,
-    blocking: bool,
+    /// The rule list wanted (blocklist.rs, by its WebKit name); None,
+    /// nothing blocked.
+    wanted_rules: Option<String>,
+    /// A list WebKit couldn't compile: not waited for.
+    failed_rules: Option<String>,
     rules_on: bool,
     /// Unloaded tabs' pages: their history and scroll position
     /// (WKWebView.interactionState), to bring them back.
@@ -124,7 +130,7 @@ pub fn memory_pressure() -> Pressure {
 }
 
 impl MacEngine {
-    pub fn new(blocking: bool) -> Self {
+    pub fn new() -> Self {
         let mtm = MainThreadMarker::new().expect("the browser runs on the main thread");
         let delegate = WebDelegate::new(mtm);
         let content = unsafe { WKUserContentController::new(mtm) };
@@ -147,56 +153,58 @@ impl MacEngine {
             windows: HashMap::new(),
             views: HashMap::new(),
             rules: None,
-            blocking,
+            wanted_rules: None,
+            failed_rules: None,
             rules_on: false,
             kept: HashMap::new(),
             graveyard: Vec::new(),
             polls: 0,
         };
-        e.compile_rules();
         e
     }
 
-    /// The tracker rules: WebKit keeps them compiled from one launch to the
-    /// next, so they are compiled only when the list has changed (ADR-0033).
-    fn compile_rules(&self) {
+    /// Looks up the rule list `id` that WebKit compiled at an earlier
+    /// launch, or compiles it (ADR-0033): Ev::RuleList once it's ready.
+    fn load_rules(&self, id: &str, json: &str) {
         let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
-        let id = format!("kalpa-trackers-{}", kalpa_browser::blocklist::version());
         let found = {
-            let (store, id) = (store.clone(), id.clone());
+            let (store, id, json) = (store.clone(), id.to_string(), json.to_string());
             block2::RcBlock::new(move |list: *mut WKContentRuleList, _: *mut objc2_foundation::NSError| match unsafe { Retained::retain(list) } {
                 Some(list) => post(Ev::RuleList(list)),
-                None => compile_rules_now(&store, &id),
+                None => compile_rules_now(&store, &id, &json),
             })
         };
-        unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(&id)), Some(&found)) };
+        unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(id)), Some(&found)) };
     }
 
-    /// For testing (debug.rs): whether pages are being given the tracker rules.
+    /// For testing (debug.rs): whether pages are being given rules.
     pub fn rules_applied(&self) -> bool {
         self.rules_on
     }
 
-    pub fn rules_ready(&mut self, list: Retained<WKContentRuleList>) {
-        if let Some(old) = self.rules.take() {
-            if self.rules_on {
-                unsafe { self.content.removeContentRuleList(&old) };
-                self.rules_on = false;
-            }
-        }
-        self.rules = Some(list);
-        self.apply_rules();
+    /// WebKit couldn't compile rule list `id`: the pages keep what they have.
+    pub fn rules_failed(&mut self, id: String) {
+        self.failed_rules = Some(id);
     }
 
-    fn apply_rules(&mut self) {
-        let Some(list) = &self.rules else { return };
-        if self.blocking && !self.rules_on {
-            unsafe { self.content.addContentRuleList(list) };
-            self.rules_on = true;
-        } else if !self.blocking && self.rules_on {
-            unsafe { self.content.removeContentRuleList(list) };
-            self.rules_on = false;
+    /// A rule list is ready: the pages get it, if it's still the one wanted.
+    pub fn rules_ready(&mut self, list: Retained<WKContentRuleList>) {
+        let id = unsafe { list.identifier() }.to_string();
+        if self.wanted_rules.as_deref() != Some(id.as_str()) {
+            return;
         }
+        self.install_rules(Some(list));
+    }
+
+    fn install_rules(&mut self, list: Option<Retained<WKContentRuleList>>) {
+        if let Some(old) = self.rules.take() {
+            unsafe { self.content.removeContentRuleList(&old) };
+        }
+        if let Some(l) = &list {
+            unsafe { self.content.addContentRuleList(l) };
+        }
+        self.rules_on = list.is_some();
+        self.rules = list;
     }
 
     pub fn track(&mut self, tab: TabId, v: &WKWebView) {
@@ -269,6 +277,8 @@ impl MacEngine {
     pub fn busy(&self) -> bool {
         self.views.values().any(|p| p.loading)
             || DOWNLOADS.with(|d| !d.borrow().is_empty())
+            || super::more::is_open()
+            || self.blocking_pending()
             || self.windows.values().any(|w| w.popup_shown || w.ns.is_none() || w.ui.upgrade().is_some_and(|ui| ui.get_address_focused() || ui.get_finding()))
     }
 
@@ -285,6 +295,11 @@ impl MacEngine {
                 nswin.orderFrontRegardless();
             }
         }
+    }
+
+    /// Window `win`'s NSWindow.
+    pub fn ns_window(&self, win: WinId) -> Option<Retained<NSWindow>> {
+        self.windows.get(&win).and_then(|w| w.ns.as_ref()).map(|n| n.0.clone())
     }
 
     /// The window that has the keyboard.
@@ -308,6 +323,7 @@ impl MacEngine {
                 if page_has_keys && ui.get_address_focused() && !w.popup_shown {
                     ui.invoke_blur_address();
                 }
+                super::lights::place(nswin);
                 let fs = nswin.styleMask().contains(NSWindowStyleMask::FullScreen);
                 if fs != w.full_screen {
                     w.full_screen = fs;
@@ -354,6 +370,7 @@ impl MacEngine {
         }
         container.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         host.addSubview(&container);
+        w.lights = super::lights::keep(&nswin);
         w.ns = Some((nswin.clone(), host, container));
         let current = w.current.clone();
         self.layout(win);
@@ -443,6 +460,10 @@ impl MacEngine {
         if let Some(p) = self.windows.get(&win).filter(|w| w.popup_shown).and_then(|w| w.popup.as_ref()).and_then(|p| ns_window_of(p.window())) {
             super::debug::capture_window(p.windowNumber() as u32, &base.with_extension("suggest.png"));
         }
+        if let (true, Some((nswin, _, _))) = (super::more::is_open(), self.windows.get(&win).and_then(|w| w.ns.as_ref())) {
+            super::debug::capture_above(nswin, &base.with_extension("screen.png"));
+            super::more::debug_snapshot(&base.with_extension("menu.tga"));
+        }
         let Some(v) = view else { return };
         let path = base.with_extension("page.tiff");
         let done = block2::RcBlock::new(move |img: *mut objc2_app_kit::NSImage, _e: *mut objc2_foundation::NSError| {
@@ -473,7 +494,7 @@ pub(crate) fn ns_view_of(w: &slint::Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(p.as_ptr() as *mut NSView) }
 }
 
-fn ns_window_of(w: &slint::Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn ns_window_of(w: &slint::Window) -> Option<Retained<NSWindow>> {
     ns_view_of(w)?.window()
 }
 
@@ -680,9 +701,21 @@ impl Engine for MacEngine {
         super::icon::fetch(tab, v);
     }
 
-    fn set_tracker_blocking(&mut self, on: bool) {
-        self.blocking = on;
-        self.apply_rules();
+    fn set_blocking(&mut self, rules: Option<&kalpa_browser::blocklist::Rules>) {
+        let id = rules.map(|r| format!("kalpa-rules-{}", r.id));
+        if id == self.wanted_rules {
+            return;
+        }
+        self.wanted_rules = id.clone();
+        match (rules, id) {
+            (Some(r), Some(id)) => self.load_rules(&id, &r.json),
+            _ => self.install_rules(None),
+        }
+    }
+
+    fn blocking_pending(&self) -> bool {
+        let have = self.rules.as_ref().map(|l| unsafe { l.identifier() }.to_string());
+        self.wanted_rules.is_some() && have != self.wanted_rules && self.failed_rules != self.wanted_rules
     }
 
     fn clear_data(&mut self, what: &[String]) {
@@ -778,6 +811,7 @@ impl Engine for MacEngine {
         let Some(w) = self.windows.get_mut(&win) else { return };
         if w.popup.is_none() {
             let Ok(p) = SuggestWindow::new() else { return };
+            p.set_private(w.private);
             p.set_items(ModelRc::from(w.popup_model.clone()));
             p.on_pick(move |i| post(Ev::Ui(win, UiEvent::PickSuggestion(i))));
             w.popup = Some(p);
@@ -826,11 +860,9 @@ impl Engine for MacEngine {
     }
 
     fn show_menu(&mut self, win: WinId, ui: &ChromeBar) {
-        let Some((_, host, _)) = self.windows.get(&win).and_then(|w| w.ns.clone()) else { return };
-        let at = objc2_foundation::NSPoint::new(ui.get_menu_x() as f64, ui.get_menu_y() as f64 + 4.0);
-        let private = self.windows.get(&win).is_some_and(|w| w.private);
-        // A pop-up menu runs its own loop: after the queue.
-        later(move || super::menu::pop_up(&host, at, private));
+        let Some(w) = self.windows.get(&win) else { return };
+        let Some((nswin, _, _)) = &w.ns else { return };
+        super::more::toggle(win, ui, nswin, w.private);
     }
 
     fn passkey_prompt(&mut self, _win: WinId, v: &Self::View, req: u64, p: &Prompt) {
@@ -872,14 +904,17 @@ impl Engine for MacEngine {
                 popup_shown: false,
                 popup_child: false,
                 full_screen: false,
+                lights: Vec::new(),
             },
         );
         self.attach(win);
     }
 
     fn close_window(&mut self, win: WinId) {
+        super::more::close_in(win);
         self.hide_suggestions(win);
-        if let Some(w) = self.windows.remove(&win) {
+        if let Some(mut w) = self.windows.remove(&win) {
+            super::lights::forget(&mut w.lights);
             if let Some(ui) = w.ui.upgrade() {
                 let _ = ui.hide();
             }
@@ -906,18 +941,21 @@ pub(crate) fn open_elsewhere(u: &NSURL) {
 #[allow(dead_code)]
 fn _assert_any(_: &AnyObject) {}
 
-/// Compiles the tracker rules (in a WebKit process) and keeps them as `id`,
-/// then forgets lists compiled from earlier versions of the rules.
-fn compile_rules_now(store: &Retained<WKContentRuleListStore>, id: &str) {
-    let json = NSString::from_str(&kalpa_browser::blocklist::rules());
+/// Compiles the rules (in a WebKit process) and keeps them as `id`, then
+/// forgets lists compiled from earlier rules.
+fn compile_rules_now(store: &Retained<WKContentRuleListStore>, id: &str, json: &str) {
+    let json = NSString::from_str(json);
     let done = {
         let (store, id) = (store.clone(), id.to_string());
         block2::RcBlock::new(move |list: *mut WKContentRuleList, err: *mut objc2_foundation::NSError| {
             if let Some(list) = unsafe { Retained::retain(list) } {
                 post(Ev::RuleList(list));
                 forget_old_rules(&store, &id);
-            } else if let Some(err) = unsafe { err.as_ref() } {
-                eprintln!("kalpa-browser: tracker rules: {}", err.localizedDescription());
+            } else {
+                if let Some(err) = unsafe { err.as_ref() } {
+                    eprintln!("kalpa-browser: blocking rules: {}", err.localizedDescription());
+                }
+                post(Ev::RuleListFailed(id.clone()));
             }
         })
     };
@@ -931,7 +969,7 @@ fn forget_old_rules(store: &Retained<WKContentRuleListStore>, keep: &str) {
             let Some(ids) = (unsafe { ids.as_ref() }) else { return };
             for old in ids.iter() {
                 let name = old.to_string();
-                if name.starts_with("kalpa-trackers-") && name != keep {
+                if (name.starts_with("kalpa-trackers-") || name.starts_with("kalpa-rules-")) && name != keep {
                     let done = block2::RcBlock::new(|_: *mut objc2_foundation::NSError| {});
                     unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&old), Some(&done)) };
                 }

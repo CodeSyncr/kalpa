@@ -164,6 +164,8 @@ extern "C" {
 
     pub fn kalpa_scheme_finish(request: *mut c_void, data: *const c_char, length: u64, content_type: *const c_char);
     pub fn kalpa_set_content_filter(json: *const c_char, version: *const c_char, enabled: c_int);
+    /// New rules were asked for and aren't in place yet.
+    pub fn kalpa_content_filter_pending() -> c_int;
     pub fn kalpa_clear_data(cookies: c_int, cache: c_int);
     pub fn kalpa_clear_site_data(domain: *const c_char, reload: *mut WebKitWebView);
     pub fn kalpa_download_cancel(id: u64);

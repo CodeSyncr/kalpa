@@ -5,12 +5,12 @@
 //! implements `Engine` for its WebKit and feeds events in.
 
 use crate::{
-    hybrid,
+    blocklist, hybrid,
     omni::{self, Kind},
     pages,
     passkeys::{self, Answer, Fail, Op, Prompt, PromptKind, Verify},
     profile::{self, Download, History, Profile, SavedTab, SavedWindow, Session},
-    BarBookmark, ChromeBar, ChromeTab, Suggestion as UiSuggestion,
+    BarBookmark, ChromeBar, ChromeTab, MenuEntry, Suggestion as UiSuggestion,
 };
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,7 +67,13 @@ pub trait Engine {
     fn focus_toolbar(&mut self, win: WinId);
     /// The toolbar's height changed: move the page.
     fn layout(&mut self, win: WinId);
-    fn set_tracker_blocking(&mut self, on: bool);
+    /// What pages are to block (blocklist::rules); None, nothing. May take
+    /// a moment: blocking_pending until it's in place.
+    fn set_blocking(&mut self, rules: Option<&blocklist::Rules>);
+    /// New rules given to set_blocking aren't in place yet.
+    fn blocking_pending(&self) -> bool {
+        false
+    }
     /// Fetch the page's icon (answer with WebEvent::Icon); none by default.
     fn fetch_icon(&mut self, _tab: TabId, _v: &Self::View) {}
     /// "history" is the browser's; "cookies" and "cache" are WebKit's.
@@ -209,6 +215,11 @@ pub struct SiteInfo {
     pub secure: bool,
     /// Passkeys saved for the site (or a domain it is under).
     pub passkeys: usize,
+    /// Trackers and ads are blocked on the site; false, the user turned
+    /// that off for it; None, nothing is blocked anywhere.
+    pub blocking: Option<bool>,
+    /// The switch's words: what is blocked.
+    pub blocks: &'static str,
 }
 
 impl SiteInfo {
@@ -236,6 +247,8 @@ pub enum SiteAction {
     /// The site's cookies and other data (its whole registrable domain).
     ClearData,
     Settings,
+    /// Blocking on this site, on or off; the page reloads.
+    ToggleBlocking,
 }
 
 /// From the menu bar or keyboard.
@@ -354,6 +367,85 @@ pub fn update_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: 
     }
 }
 
+/// Where the shortcuts in the browser's menus are written for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keys {
+    Mac,
+    Kalpa,
+}
+
+/// A row of a menu drawn by the browser (MenuWindow).
+pub fn menu_item(icon: &str, label: &str, shortcut: &str) -> MenuEntry {
+    MenuEntry {
+        label: label.into(),
+        shortcut: shortcut.into(),
+        icon: icon.into(),
+        enabled: true,
+        separator: false,
+        zoom: false,
+    }
+}
+
+/// A line between groups of rows.
+pub fn menu_separator() -> MenuEntry {
+    MenuEntry { enabled: false, separator: true, ..menu_item("", "", "") }
+}
+
+/// The browser's menu, under the ⋮ button: its rows, and what each does.
+/// The zoom row's buttons work in place (MenuWindow's zoom and
+/// toggle-full-screen); its label is `zoom`, the page's zoom ("100%" at
+/// actual size).
+pub fn more_menu(keys: Keys, bookmarks_bar: bool, zoom: &str) -> Vec<(MenuEntry, Option<Action>)> {
+    let mac = keys == Keys::Mac;
+    let k = |m: &'static str, l: &'static str| if mac { m } else { l };
+    let row = |icon, label, shortcut, act| (menu_item(icon, label, shortcut), Some(act));
+    let sep = || (menu_separator(), None);
+    let bar = if bookmarks_bar { "Hide Bookmarks Bar" } else { "Show Bookmarks Bar" };
+    let zoom = if zoom.is_empty() { "100%" } else { zoom };
+    vec![
+        row("tab", "New Tab", k("⌘T", "Ctrl+T"), Action::NewTab),
+        row("window", "New Window", k("⌘N", "Ctrl+N"), Action::NewWindow),
+        row("private", "New Private Window", k("⇧⌘N", "Ctrl+Shift+N"), Action::NewPrivateWindow),
+        sep(),
+        row("history", "History", k("⌘Y", "Ctrl+H"), Action::ShowHistory),
+        row("bookmarks", "Bookmarks", k("⌥⌘B", "Ctrl+Shift+O"), Action::ShowBookmarks),
+        row("download", "Downloads", k("⌥⌘L", "Ctrl+J"), Action::ShowDownloads),
+        row("reopen", "Reopen Closed Tab", k("⇧⌘T", "Ctrl+Shift+T"), Action::ReopenClosedTab),
+        sep(),
+        (MenuEntry { zoom: true, ..menu_item("", zoom, "") }, None),
+        sep(),
+        row("find", "Find…", k("⌘F", "Ctrl+F"), Action::Find),
+        row("star", "Bookmark This Page", k("⌘D", "Ctrl+D"), Action::BookmarkPage),
+        row("bar", bar, k("⇧⌘B", "Ctrl+Shift+B"), Action::ToggleBookmarksBar),
+        sep(),
+        row("settings", "Settings", k("⌘,", ""), Action::ShowSettings),
+        row("quit", "Quit Kalpa Browser", k("⌘Q", "Ctrl+Shift+Q"), Action::Quit),
+    ]
+}
+
+/// The menu's width, in logical pixels.
+pub const MENU_WIDTH: f32 = 280.0;
+
+/// How tall MenuWindow draws `items`, in logical pixels: its padding,
+/// border and rows.
+pub fn menu_height<'a>(items: impl IntoIterator<Item = &'a MenuEntry>) -> f32 {
+    12.0 + items.into_iter().map(|e| if e.separator { 9.0 } else if e.zoom { 38.0 } else { 30.0 }).sum::<f32>()
+}
+
+/// How the address field shows `url` while it isn't being edited: the site
+/// (without "www."), then the rest, which the field dims. ("", "") for
+/// anything but a web address: the field shows it as it is.
+pub fn display_address(url: &str) -> (&str, &str) {
+    let Some(after) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return ("", "") };
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let (host, rest) = after.split_at(end);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    if host.is_empty() {
+        return ("", "");
+    }
+    (host, if rest == "/" { "" } else { rest })
+}
+
 /// A site's letter and colour, the same as the internal pages' avatars.
 pub fn letter_tint(url: &str) -> (SharedString, Color) {
     const TINTS: [u32; 8] = [0x2F6B4F, 0x5B8EC4, 0xB9603D, 0xD99A2B, 0x6B4E8C, 0x3F8F8A, 0xC2577A, 0x5F6B73];
@@ -389,6 +481,9 @@ pub struct Browser<E: Engine> {
     /// first wanted).
     passkey_asks: Vec<PasskeyAsk>,
     passkeys: Option<passkeys::Store>,
+    /// A tab to reload once the blocking rules just asked for are in place
+    /// (blocking turned on or off for its site).
+    reload_after_rules: Option<TabId>,
 }
 
 /// A page's passkey request on a prompt.
@@ -405,7 +500,7 @@ struct PasskeyAsk {
 
 impl<E: Engine> Browser<E> {
     pub fn new(engine: E, profile: Profile) -> Self {
-        Browser {
+        let mut b = Browser {
             engine,
             profile,
             windows: Vec::new(),
@@ -421,7 +516,17 @@ impl<E: Engine> Browser<E> {
             icon_fetched: Default::default(),
             passkey_asks: Vec::new(),
             passkeys: None,
-        }
+            reload_after_rules: None,
+        };
+        b.apply_blocking();
+        b
+    }
+
+    /// Gives the engine the rules for what the settings block.
+    pub fn apply_blocking(&mut self) {
+        let st = &self.profile.settings;
+        let rules = blocklist::rules(st.block_trackers, st.block_ads, &st.unblocked_sites);
+        self.engine.set_blocking(rules.as_ref());
     }
 
     fn id(&mut self) -> u64 {
@@ -803,8 +908,12 @@ impl<E: Engine> Browser<E> {
         if !ui.get_address_focused() {
             let shown = Self::address_text(url);
             if ui.get_address() != shown.as_str() {
-                ui.set_address(shown.into());
+                ui.set_address(shown.as_str().into());
             }
+            let (host, rest) = display_address(&shown);
+            ui.set_display_host(host.into());
+            ui.set_display_rest(rest.into());
+            ui.set_display_url(shown.into());
         }
         let title = t.display_title();
         let title = if w.private { format!("{title} — Private") } else { title };
@@ -964,6 +1073,22 @@ impl<E: Engine> Browser<E> {
                 self.sync(wi);
             }
             UiEvent::SiteAction(SiteAction::Settings) => self.action(win, Action::ShowSettings),
+            UiEvent::SiteAction(SiteAction::ToggleBlocking) => {
+                let Some(info) = self.site_info(wi) else { return };
+                let list = &mut self.profile.settings.unblocked_sites;
+                match blocklist::unblocked_by(&info.host, list).cloned() {
+                    Some(entry) => list.retain(|u| *u != entry),
+                    None => {
+                        list.push(blocklist::site(&info.host));
+                        list.sort();
+                    }
+                }
+                self.profile.save_settings();
+                self.apply_blocking();
+                let w = &self.windows[wi];
+                self.reload_after_rules = w.tabs.get(w.active).map(|t| t.id);
+                self.reload_when_rules_ready();
+            }
         }
     }
 
@@ -980,7 +1105,14 @@ impl<E: Engine> Browser<E> {
         let host = origin.split_once("://").map(|(_, h)| h.to_string())?;
         let bare = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h).to_string();
         let passkeys = self.passkey_store().count_for(&bare);
-        Some(SiteInfo { host, secure: security == 1, passkeys })
+        let st = &self.profile.settings;
+        let blocking = (st.block_trackers || st.block_ads).then(|| blocklist::unblocked_by(&bare, &st.unblocked_sites).is_none());
+        let blocks = match (st.block_ads, st.block_trackers) {
+            (true, true) => "Block ads and trackers",
+            (true, false) => "Block ads",
+            _ => "Block trackers",
+        };
+        Some(SiteInfo { host, secure: security == 1, passkeys, blocking, blocks })
     }
 
     fn with_view(&mut self, wi: usize, f: impl FnOnce(&mut E, &E::View)) {
@@ -1323,10 +1455,11 @@ impl<E: Engine> Browser<E> {
                     "search" => st.search = v.as_str().unwrap_or("duckduckgo").into(),
                     "startup" => st.startup = v.as_str().unwrap_or("restore").into(),
                     "bookmarks_bar" => st.bookmarks_bar = v.as_bool().unwrap_or(true),
-                    "block_trackers" => {
-                        st.block_trackers = v.as_bool().unwrap_or(true);
-                        let on = st.block_trackers;
-                        self.engine.set_tracker_blocking(on);
+                    "block_trackers" => st.block_trackers = v.as_bool().unwrap_or(true),
+                    "block_ads" => st.block_ads = v.as_bool().unwrap_or(true),
+                    "unblock_remove" => {
+                        let site = v.as_str().unwrap_or_default().to_string();
+                        st.unblocked_sites.retain(|u| *u != site);
                     }
                     "ask_where_to_save" => st.ask_where_to_save = v.as_bool().unwrap_or(false),
                     "memory_saver" => st.memory_saver = v.as_bool().unwrap_or(true),
@@ -1334,6 +1467,9 @@ impl<E: Engine> Browser<E> {
                     _ => {}
                 }
                 self.profile.save_settings();
+                if matches!(key.as_str(), "block_trackers" | "block_ads" | "unblock_remove") {
+                    self.apply_blocking();
+                }
                 self.sync_all();
             }
             "download.open" | "download.reveal" | "download.cancel" => {
@@ -1502,6 +1638,7 @@ impl<E: Engine> Browser<E> {
     /// Every second or so: save what changed, update downloads, free the
     /// memory of tabs not used for a while.
     pub fn tick(&mut self) {
+        self.reload_when_rules_ready();
         if self.downloads_dirty {
             self.downloads_dirty = false;
             self.push_downloads();
@@ -1515,6 +1652,18 @@ impl<E: Engine> Browser<E> {
             if self.profile.settings.memory_saver {
                 self.discard_idle(SAVER_AFTER);
             }
+        }
+    }
+
+    /// Reloads the tab waiting for new blocking rules, once they're in place.
+    fn reload_when_rules_ready(&mut self) {
+        let Some(tab) = self.reload_after_rules else { return };
+        if self.engine.blocking_pending() {
+            return;
+        }
+        self.reload_after_rules = None;
+        if let Some(t) = self.windows.iter().flat_map(|w| w.tabs.iter()).find(|t| t.id == tab) {
+            self.engine.reload(&t.view, false);
         }
     }
 
@@ -1693,6 +1842,8 @@ mod tests {
         sounding: std::collections::HashSet<TabId>,
         /// Pages replace_view kept.
         kept: std::collections::HashSet<TabId>,
+        /// Rules given to set_blocking and not yet in place.
+        pending: std::cell::Cell<bool>,
     }
 
     impl Engine for Fake {
@@ -1728,8 +1879,18 @@ mod tests {
         fn focus_page(&mut self, _w: WinId, _v: &TabId) {}
         fn focus_toolbar(&mut self, _w: WinId) {}
         fn layout(&mut self, _w: WinId) {}
-        fn set_tracker_blocking(&mut self, on: bool) {
-            self.log.borrow_mut().push(format!("block {on}"));
+        fn set_blocking(&mut self, rules: Option<&blocklist::Rules>) {
+            let what = match rules {
+                None => "none".to_string(),
+                Some(r) => {
+                    let v: serde_json::Value = serde_json::from_str(&r.json).unwrap();
+                    format!("{} rules", v.as_array().unwrap().len())
+                }
+            };
+            self.log.borrow_mut().push(format!("block {what}"));
+        }
+        fn blocking_pending(&self) -> bool {
+            self.pending.get()
         }
         fn fetch_icon(&mut self, tab: TabId, _v: &TabId) {
             self.log.borrow_mut().push(format!("icon {tab}"));
@@ -1886,6 +2047,44 @@ mod tests {
     }
 
     #[test]
+    fn blocking_starts_on_and_can_be_turned_off_for_a_site() {
+        let (mut b, log, win) = browser("blocking");
+        let all = blocklist::HOSTS.len() + blocklist::AD_HOSTS.len() + 1;
+        assert!(log.borrow().contains(&format!("block {all} rules")));
+        let t = b.add_tab(win, Some("https://www.news.example/story"), false);
+        b.web_event(t, WebEvent::Url("https://www.news.example/story".into()));
+        let wi = b.windows.iter().position(|w| w.id == win).unwrap();
+        assert_eq!(b.site_info(wi).unwrap().blocking, Some(true));
+
+        // Off for the site: its exception is added, and the page reloads
+        // once the new rules are in place.
+        b.engine.pending.set(true);
+        log.borrow_mut().clear();
+        b.ui_event(win, UiEvent::SiteAction(SiteAction::ToggleBlocking));
+        assert_eq!(b.profile.settings.unblocked_sites, vec!["news.example".to_string()]);
+        assert_eq!(log.borrow().as_slice(), [format!("block {} rules", all + 1)]);
+        b.tick();
+        assert!(!log.borrow().iter().any(|l| l.starts_with("reload")));
+        b.engine.pending.set(false);
+        b.tick();
+        assert!(log.borrow().contains(&format!("reload {t}")));
+        assert_eq!(b.site_info(wi).unwrap().blocking, Some(false));
+
+        // On a page under it, blocking is off too; turning it on there
+        // takes the site's exception away.
+        b.web_event(t, WebEvent::Url("https://m.news.example/".into()));
+        assert_eq!(b.site_info(wi).unwrap().blocking, Some(false));
+        b.ui_event(win, UiEvent::SiteAction(SiteAction::ToggleBlocking));
+        assert!(b.profile.settings.unblocked_sites.is_empty());
+        assert_eq!(b.site_info(wi).unwrap().blocking, Some(true));
+
+        // Nothing blocked anywhere: the pop-up has no switch.
+        b.profile.settings.block_trackers = false;
+        b.profile.settings.block_ads = false;
+        assert_eq!(b.site_info(wi).unwrap().blocking, None);
+    }
+
+    #[test]
     fn only_the_browsers_own_pages_may_change_things() {
         let (mut b, log, win) = browser("messages");
         let t = b.add_tab(win, Some("https://evil.test/"), false);
@@ -1898,7 +2097,11 @@ mod tests {
         b.web_event(t, WebEvent::Url(pages::SETTINGS.into()));
         b.web_event(t, WebEvent::Message(r#"{"cmd":"setting","key":"block_trackers","value":false}"#.into()));
         assert!(!b.profile.settings.block_trackers);
-        assert!(log.borrow().contains(&"block false".to_string()));
+        // Ads are still blocked: their hosts and the hidden slots.
+        let ads = blocklist::AD_HOSTS.len() + 1;
+        assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("block ")).cloned(), Some(format!("block {ads} rules")));
+        b.web_event(t, WebEvent::Message(r#"{"cmd":"setting","key":"block_ads","value":false}"#.into()));
+        assert_eq!(log.borrow().iter().rev().find(|l| l.starts_with("block ")).cloned(), Some("block none".into()));
         b.web_event(t, WebEvent::Message(r#"{"cmd":"data.clear","what":["history","cookies"]}"#.into()));
         assert!(b.profile.history.recent(5).is_empty());
         assert!(log.borrow().contains(&"clear history,cookies".to_string()));
@@ -1966,6 +2169,17 @@ mod tests {
         assert_eq!(b.win(win).unwrap().ui.get_suggestion(), 0);
         b.ui_event(win, UiEvent::PickSuggestion(0));
         assert!(log.borrow().iter().any(|l| l.ends_with(" https://github.com/") && l.starts_with("load")));
+    }
+
+    #[test]
+    fn the_address_shows_the_site_then_the_rest() {
+        assert_eq!(display_address("https://www.example.com/"), ("example.com", ""));
+        assert_eq!(display_address("https://example.com/a/b?q=1#x"), ("example.com", "/a/b?q=1#x"));
+        assert_eq!(display_address("http://127.0.0.1:8765/page?t=A"), ("127.0.0.1:8765", "/page?t=A"));
+        assert_eq!(display_address("https://example.com?q"), ("example.com", "?q"));
+        assert_eq!(display_address("kalpa://settings"), ("", ""));
+        assert_eq!(display_address("file:///tmp/a.html"), ("", ""));
+        assert_eq!(display_address("https://"), ("", ""));
     }
 
     #[test]
@@ -2086,7 +2300,7 @@ mod tests {
         // Plain http says so; pages that aren't on the web have no lock.
         go(&mut b, "http://shop.example.co.uk:8080/cart");
         assert_eq!(shown(&mut b, &log).as_deref(), Some(format!("site-info {win} shop.example.co.uk:8080 false 0").as_str()));
-        let info = SiteInfo { host: "a".into(), secure: false, passkeys: 2 };
+        let info = SiteInfo { host: "a".into(), secure: false, passkeys: 2, blocking: Some(true), blocks: "Block ads" };
         assert_eq!(info.words().0, "Connection isn't secure");
         assert_eq!(info.passkey_words().as_deref(), Some("2 passkeys saved in Kalpa Browser for this site"));
         for url in ["http://localhost:8000/", "about:blank", "kalpa://settings"] {

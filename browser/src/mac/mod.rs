@@ -12,7 +12,9 @@ mod debug;
 mod delegate;
 mod engine;
 mod icon;
+mod lights;
 mod menu;
+mod more;
 mod passkeys;
 mod phone;
 mod site_info;
@@ -38,6 +40,8 @@ pub(crate) enum Ev {
     Adopt { opener: TabId, id: TabId, view: Retained<WKWebView> },
     Scheme(Retained<WKWebView>, Retained<ProtocolObject<dyn WKURLSchemeTask>>),
     RuleList(Retained<WKContentRuleList>),
+    /// WebKit couldn't compile the rule list with this name.
+    RuleListFailed(String),
     CloseWindow(WinId),
     /// A link from another app.
     OpenUrl(String),
@@ -46,6 +50,8 @@ pub(crate) enum Ev {
     /// The phone's reply to a passkey request, or why there is none
     /// (phone.rs).
     PasskeyPhone(u64, Result<Vec<u8>, kalpa_browser::passkeys::Fail>),
+    /// The ⋮ menu's answer (more.rs).
+    Menu(more::MenuEv),
     Tick,
 }
 
@@ -177,13 +183,9 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
         Ev::Ui(win, ui) => b.ui_event(win, ui),
         Ev::Action(a) => {
             let win = b.engine.key_window().unwrap_or(b.focused);
-            match a {
-                Action::NewWindow | Action::NewPrivateWindow => {
-                    new_window(b, a == Action::NewPrivateWindow, None);
-                }
-                _ => b.action(win, a),
-            }
+            act_in(b, win, a);
         }
+        Ev::Menu(m) => more::handle(b, m),
         Ev::Web(tab, w) => b.web_event(tab, w),
         Ev::Download(d) => b.download_event(d),
         Ev::Adopt { opener, id, view } => {
@@ -196,6 +198,7 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
             b.engine.answer(&view, &task, &url, &html);
         }
         Ev::RuleList(list) => b.engine.rules_ready(list),
+        Ev::RuleListFailed(id) => b.engine.rules_failed(id),
         Ev::PasskeyAnswer(req, a) => b.passkey_answer(req, a),
         Ev::PasskeyPhone(req, r) => b.passkey_phone_done(req, r),
         Ev::CloseWindow(win) => b.close_window(win),
@@ -219,11 +222,22 @@ fn handle(b: &mut Browser<MacEngine>, e: Ev) {
                 b.download_event(d);
             }
             b.engine.attach_pending();
+            more::tick(b.engine.app_active());
             debug::poll(b);
             b.tick();
             watch_memory(b);
             pace(next_pace(b));
         }
+    }
+}
+
+/// Runs action `a` in window `win`.
+pub(crate) fn act_in(b: &mut Browser<MacEngine>, win: WinId, a: Action) {
+    match a {
+        Action::NewWindow | Action::NewPrivateWindow => {
+            new_window(b, a == Action::NewPrivateWindow, None);
+        }
+        _ => b.action(win, a),
     }
 }
 
@@ -296,7 +310,7 @@ pub fn main() {
         .expect("starting the window system");
 
     let profile = Profile::open(profile::dir());
-    let engine = MacEngine::new(profile.settings.block_trackers);
+    let engine = MacEngine::new();
     let browser = Browser::new(engine, profile);
     APP.with(|a| *a.browser.borrow_mut() = Some(browser));
 

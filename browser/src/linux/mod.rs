@@ -55,6 +55,10 @@ pub(crate) enum Ev {
     CloseWindow(WinId),
     Window(WinId, WinCmd),
     MenuPick(WinId, usize),
+    /// The ⋮ menu's zoom buttons: -1 smaller, 0 actual size, 1 larger.
+    MenuZoom(WinId, i32),
+    /// The ⋮ menu's full-screen button.
+    MenuFullScreen(WinId),
     /// A page asks something (ask.rs).
     Ask(TabId, ask::Ask),
     /// WebKit dropped a question.
@@ -270,6 +274,20 @@ fn handle(b: &mut Browser<WpeEngine>, e: Ev) {
             if let Some(act) = b.engine.take_menu_act(win, i) {
                 menu_act(b, win, act);
             }
+        }
+        Ev::MenuZoom(win, d) => {
+            let a = match d {
+                ..0 => Action::ZoomOut,
+                0 => Action::ZoomReset,
+                _ => Action::ZoomIn,
+            };
+            b.action(win, a);
+            let zoom = b.win(win).map(|w| w.ui.get_zoom_label()).unwrap_or_default();
+            b.engine.refresh_menu_zoom(win, &zoom);
+        }
+        Ev::MenuFullScreen(win) => {
+            b.engine.close_popup(win);
+            b.engine.window_cmd(win, WinCmd::Fullscreen);
         }
         Ev::Remote(args) => remote(b, args),
         Ev::Ask(tab, a) => b.engine.ask(tab, a),
@@ -661,7 +679,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env().map_err(|e| format!("Wayland: {e} (is WAYLAND_DISPLAY set?)"))?;
     let (globals, queue) = registry_queue_init::<WpeEngine>(&conn)?;
     let qh = queue.handle();
-    let engine = WpeEngine::new(&conn, &globals, &qh, profile.settings.block_trackers)?;
+    let engine = WpeEngine::new(&conn, &globals, &qh)?;
     let mut b = Browser::new(engine, profile);
 
     let session = b.profile.load_session();
