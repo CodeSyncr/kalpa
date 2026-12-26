@@ -7,6 +7,7 @@ slint::include_modules!();
 
 pub mod blocklist;
 pub mod browser;
+pub mod easylist;
 pub mod hybrid;
 pub mod omni;
 pub mod pages;

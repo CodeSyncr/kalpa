@@ -8,6 +8,8 @@
 //! hides the places pages keep for ads, and stops at the sites where the
 //! user turned blocking off.
 
+use crate::easylist::{under, Popups};
+
 /// Hosts whose third-party loads are blocked. Kept short and well known:
 /// a wrong entry breaks sites, a missing one only lets a tracker through.
 pub const HOSTS: &[&str] = &[
@@ -179,12 +181,48 @@ pub const AD_SELECTORS: &[&str] = &[
     ".adthrive-ad",
 ];
 
-/// A rule list: its JSON, and a name that changes when it does (WebKit
-/// keeps compiled lists by name, from one launch to the next).
+/// EasyList (ADR-0039). On Kalpa not yet: WPE has still to be tried with a
+/// list this long, and asked about pop-ups.
+#[cfg(target_os = "macos")]
+pub const EASYLIST: &str = include_str!("../lists/easylist.txt");
+#[cfg(not(target_os = "macos"))]
+pub const EASYLIST: &str = "";
+
+fn popups() -> &'static Popups<'static> {
+    static POPUPS: std::sync::OnceLock<Popups<'static>> = std::sync::OnceLock::new();
+    POPUPS.get_or_init(|| Popups::read(EASYLIST))
+}
+
+/// What is to be blocked, and a name for the rules that say so, which
+/// changes when they do (WebKit keeps compiled lists by name, from one
+/// launch to the next). The rules are only made when WebKit has none by
+/// that name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     pub id: String,
-    pub json: String,
+    pub trackers: bool,
+    pub ads: bool,
+    /// Sites where nothing is, as WebKit takes them.
+    pub unblocked: Vec<String>,
+}
+
+impl Rules {
+    pub fn json(&self) -> String {
+        json(self.trackers, self.ads, &self.unblocked, EASYLIST)
+    }
+
+    /// Whether a window that the page at `opener` opened, going to `url`,
+    /// is an ad. `link`: a link opened it, not a script.
+    pub fn is_ad_popup(&self, opener: &str, url: &str, link: bool) -> bool {
+        if !self.ads || !(url.starts_with("http://") || url.starts_with("https://")) {
+            return false;
+        }
+        let (from, to) = (site(crate::profile::host(opener)), site(crate::profile::host(url)));
+        if unblocked_by(&from, &self.unblocked).is_some() || under(&to, &from) || under(&from, &to) {
+            return false;
+        }
+        popups().is_ad(&from, &to, link) || (!link && AD_HOSTS.iter().any(|h| under(&to, h)))
+    }
 }
 
 /// The rules for what is to be blocked; None for nothing. `unblocked` are
@@ -193,6 +231,19 @@ pub fn rules(trackers: bool, ads: bool, unblocked: &[String]) -> Option<Rules> {
     if !trackers && !ads {
         return None;
     }
+    // Only names WebKit takes as domains: one that isn't would stop the
+    // whole list compiling.
+    let domain = |h: &String| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let unblocked: Vec<String> = unblocked.iter().map(|h| site(h)).filter(domain).collect();
+    // The code and lists the rules come from are in the name (build.rs).
+    let mut h: u64 = 1469598103934665603;
+    for b in format!("{} {trackers} {ads} {}", env!("KALPA_BLOCKLIST_HASH"), unblocked.join(" ")).bytes() {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    Some(Rules { id: format!("{h:016x}"), trackers, ads, unblocked })
+}
+
+fn json(trackers: bool, ads: bool, unblocked: &[String], easylist: &str) -> String {
     let mut rules: Vec<serde_json::Value> = Vec::new();
     let hosts = trackers.then_some(HOSTS).into_iter().chain(ads.then_some(AD_HOSTS)).flatten();
     for h in hosts {
@@ -203,20 +254,17 @@ pub fn rules(trackers: bool, ads: bool, unblocked: &[String]) -> Option<Rules> {
     }
     if ads {
         rules.push(serde_json::json!({"trigger": {"url-filter": ".*"}, "action": {"type": "css-display-none", "selector": AD_SELECTORS.join(", ")}}));
+        let list = crate::easylist::convert(easylist);
+        rules.extend(list.block);
+        rules.extend(list.hide);
+        // After every rule they are exceptions to, ours too.
+        rules.extend(list.allow);
     }
-    // Only names WebKit takes as domains: one that isn't would stop the
-    // whole list compiling.
-    let domain = |h: &String| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    let sites: Vec<String> = unblocked.iter().map(|h| site(h)).filter(domain).map(|h| format!("*{h}")).collect();
+    let sites: Vec<String> = unblocked.iter().map(|h| format!("*{h}")).collect();
     if !sites.is_empty() {
         rules.push(serde_json::json!({"trigger": {"url-filter": ".*", "if-domain": sites}, "action": {"type": "ignore-previous-rules"}}));
     }
-    let json = serde_json::Value::Array(rules).to_string();
-    let mut h: u64 = 1469598103934665603;
-    for b in json.bytes() {
-        h = (h ^ b as u64).wrapping_mul(1099511628211);
-    }
-    Some(Rules { id: format!("{h:016x}"), json })
+    serde_json::Value::Array(rules).to_string()
 }
 
 /// How a site is kept in the list where blocking is off: its host, in
@@ -243,7 +291,7 @@ mod tests {
 
     #[test]
     fn rules_are_json_with_escaped_hosts() {
-        let r: serde_json::Value = serde_json::from_str(&rules(true, false, &[]).unwrap().json).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&json(true, false, &[], "")).unwrap();
         let first = r[0]["trigger"]["url-filter"].as_str().unwrap();
         assert_eq!(first, "^[a-z]+://([^/]+\\.)?doubleclick\\.net(:[0-9]+)?[/?#]");
         assert!(r.as_array().unwrap().iter().any(|x| x["trigger"]["url-filter"].as_str().unwrap().ends_with("facebook\\.com(:[0-9]+)?/tr")));
@@ -254,14 +302,14 @@ mod tests {
         let trackers = rules(true, false, &[]).unwrap();
         let both = rules(true, true, &[]).unwrap();
         assert_ne!(trackers.id, both.id);
-        let r: serde_json::Value = serde_json::from_str(&both.json).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&json(true, true, &[], "")).unwrap();
         let r = r.as_array().unwrap();
         assert_eq!(r.len(), HOSTS.len() + AD_HOSTS.len() + 1);
         let hide = r.last().unwrap();
         assert_eq!(hide["action"]["type"], "css-display-none");
         assert!(hide["action"]["selector"].as_str().unwrap().contains("ins.adsbygoogle, .adsbygoogle"));
         // Ads alone: no tracker hosts.
-        let ads: serde_json::Value = serde_json::from_str(&rules(false, true, &[]).unwrap().json).unwrap();
+        let ads: serde_json::Value = serde_json::from_str(&json(false, true, &[], "")).unwrap();
         assert_eq!(ads.as_array().unwrap().len(), AD_HOSTS.len() + 1);
         assert_eq!(rules(false, false, &["example.com".into()]), None);
     }
@@ -269,11 +317,40 @@ mod tests {
     #[test]
     fn sites_with_blocking_off_come_last() {
         let r = rules(true, true, &["www.Example.com:8080".into(), "[::1]".into(), "news.site.org".into()]).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&r.json).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json(true, true, &r.unblocked, "||x.test^\n@@||x.test/ok.js$script")).unwrap();
         let last = v.as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["action"]["type"], "ignore-previous-rules");
         assert_eq!(last["trigger"]["if-domain"], serde_json::json!(["*example.com", "*news.site.org"]));
         assert_ne!(r.id, rules(true, true, &[]).unwrap().id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn easylist_fits_what_webkit_takes() {
+        let list = crate::easylist::convert(EASYLIST);
+        // Far fewer would mean the list's format has changed under us.
+        assert!(list.block.len() > 50_000, "{} blocking", list.block.len());
+        assert!(list.hide.len() > 2_000, "{} hiding", list.hide.len());
+        assert!(list.allow.len() > 500, "{} exceptions", list.allow.len());
+        // WebKit's limit for one list.
+        let all = list.block.len() + list.hide.len() + list.allow.len() + HOSTS.len() + AD_HOSTS.len() + 2;
+        assert!(all < 150_000, "{all} rules");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ad_popups_are_known() {
+        let r = rules(true, true, &["mine.test".into()]).unwrap();
+        let ad = "https://www.adglare.net/x?y";
+        assert!(r.is_ad_popup("https://films.test/a", ad, true));
+        assert!(r.is_ad_popup("https://films.test/a", "https://adnxs.com/", false));
+        assert!(!r.is_ad_popup("https://films.test/a", "https://adnxs.com/", true));
+        assert!(!r.is_ad_popup("https://www.mine.test/", ad, false), "blocking is off there");
+        assert!(!r.is_ad_popup("https://adglare.net/", ad, false), "its own site");
+        for fine in ["https://accounts.google.com/o/oauth2", "https://github.com/login", "https://appleid.apple.com/auth", "https://www.facebook.com/v1/dialog/oauth", "https://www.paypal.com/checkoutnow", "about:blank"] {
+            assert!(!r.is_ad_popup("https://films.test/", fine, false), "{fine}");
+        }
+        assert!(!rules(true, false, &[]).unwrap().is_ad_popup("https://films.test/a", ad, false));
     }
 
     #[test]

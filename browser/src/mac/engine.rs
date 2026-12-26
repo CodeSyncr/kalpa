@@ -3,6 +3,7 @@
 
 use super::delegate::WebDelegate;
 use super::{post, Ev};
+use kalpa_browser::blocklist::Rules;
 use kalpa_browser::browser::{DownloadEvent, Engine, Pressure, TabId, UiEvent, WebEvent, WinId};
 use kalpa_browser::passkeys::{self, Prompt};
 use kalpa_browser::{ChromeBar, Suggestion, SuggestWindow};
@@ -17,12 +18,17 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// Which tab a page view is, for WebKit's callbacks.
     static VIEW_TABS: RefCell<HashMap<usize, TabId>> = RefCell::new(HashMap::new());
     /// Downloads by WKDownload: (id, the download, last counts).
     pub(crate) static DOWNLOADS: RefCell<HashMap<usize, (u64, Retained<WKDownload>, i64, i64)>> = RefCell::new(HashMap::new());
+    /// What is blocked, for the windows that pages open (delegate.rs).
+    static BLOCKING: RefCell<Option<Rules>> = const { RefCell::new(None) };
+    /// Windows that pages opened a moment ago: the page that did, and when.
+    static OPENED: RefCell<HashMap<usize, (String, Instant)>> = RefCell::new(HashMap::new());
     /// kalpa:// requests WebKit has given up on.
     pub(crate) static STOPPED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 }
@@ -37,6 +43,35 @@ pub(crate) fn tab_of(v: &WKWebView) -> Option<TabId> {
 
 pub(crate) fn register(v: &WKWebView, tab: TabId) {
     VIEW_TABS.with(|m| m.borrow_mut().insert(ptr(v), tab));
+}
+
+/// How long after a page opened a window it may still be sent to an ad:
+/// ad scripts open an empty or harmless one first, then redirect it.
+const REDIRECTED_WITHIN: Duration = Duration::from_secs(15);
+
+/// Whether the window that the page at `opener` is opening at `url` is an ad.
+pub(crate) fn is_ad_popup(opener: &str, url: &str, link: bool) -> bool {
+    BLOCKING.with(|b| b.borrow().as_ref().is_some_and(|r| r.is_ad_popup(opener, url, link)))
+}
+
+/// The page at `opener` opened `v`: where it goes next is watched.
+pub(crate) fn watch_opened(v: &WKWebView, opener: String) {
+    OPENED.with(|m| m.borrow_mut().insert(ptr(v), (opener, Instant::now())));
+}
+
+/// `v` is going to `url`, by a link in it or not: whether it is a window
+/// just opened that turns out to be an ad.
+pub(crate) fn turned_into_ad(v: &WKWebView, url: &str, link: bool) -> bool {
+    OPENED.with(|m| {
+        let mut m = m.borrow_mut();
+        let Some((opener, at)) = m.get(&ptr(v)) else { return false };
+        // Someone using the page follows links: it's theirs now.
+        let ad = !link && at.elapsed() < REDIRECTED_WITHIN && is_ad_popup(opener, url, false);
+        if ad || link || at.elapsed() >= REDIRECTED_WITHIN {
+            m.remove(&ptr(v));
+        }
+        ad
+    })
 }
 
 pub(crate) fn nsurl(s: &str) -> Option<Retained<NSURL>> {
@@ -165,13 +200,26 @@ impl MacEngine {
 
     /// Looks up the rule list `id` that WebKit compiled at an earlier
     /// launch, or compiles it (ADR-0033): Ev::RuleList once it's ready.
-    fn load_rules(&self, id: &str, json: &str) {
+    fn load_rules(&self, id: &str, rules: &Rules) {
         let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(self.mtm) }) else { return };
         let found = {
-            let (store, id, json) = (store.clone(), id.to_string(), json.to_string());
+            let (id, rules) = (id.to_string(), rules.clone());
             block2::RcBlock::new(move |list: *mut WKContentRuleList, _: *mut objc2_foundation::NSError| match unsafe { Retained::retain(list) } {
                 Some(list) => post(Ev::RuleList(list)),
-                None => compile_rules_now(&store, &id, &json),
+                None => {
+                    // Making them takes a while (EasyList): not on the
+                    // thread that draws the window.
+                    let (id, rules) = (id.clone(), rules.clone());
+                    std::thread::spawn(move || {
+                        let json = rules.json();
+                        dispatch2::DispatchQueue::main().exec_async(move || {
+                            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+                            if let Some(store) = unsafe { WKContentRuleListStore::defaultStore(mtm) } {
+                                compile_rules_now(&store, &id, &json);
+                            }
+                        });
+                    });
+                }
             })
         };
         unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(id)), Some(&found)) };
@@ -540,6 +588,7 @@ impl Engine for MacEngine {
             }
         }
         VIEW_TABS.with(|m| m.borrow_mut().remove(&ptr(&*v)));
+        OPENED.with(|m| m.borrow_mut().remove(&ptr(&*v)));
         unsafe {
             v.stopLoading();
             v.setNavigationDelegate(None);
@@ -701,14 +750,15 @@ impl Engine for MacEngine {
         super::icon::fetch(tab, v);
     }
 
-    fn set_blocking(&mut self, rules: Option<&kalpa_browser::blocklist::Rules>) {
+    fn set_blocking(&mut self, rules: Option<&Rules>) {
+        BLOCKING.with(|b| *b.borrow_mut() = rules.cloned());
         let id = rules.map(|r| format!("kalpa-rules-{}", r.id));
         if id == self.wanted_rules {
             return;
         }
         self.wanted_rules = id.clone();
         match (rules, id) {
-            (Some(r), Some(id)) => self.load_rules(&id, &r.json),
+            (Some(r), Some(id)) => self.load_rules(&id, r),
             _ => self.install_rules(None),
         }
     }
