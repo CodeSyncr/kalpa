@@ -1,0 +1,15 @@
+[package]
+name = "kalpa-get"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Downloads the apps Game Mode's library offers, from Flathub"
+publish = false
+
+[dependencies]
+libflatpak = "0.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

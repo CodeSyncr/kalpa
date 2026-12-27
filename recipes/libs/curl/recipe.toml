@@ -1,0 +1,18 @@
+name        = "curl"
+version     = "8.24.0"
+release     = 1
+license     = ["curl"]
+description = "HTTP client library and command"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-${version}.tar.xz"
+sha256 = "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
+
+[deps]
+build   = ["pkgconf", "openssl", "zlib", "zstd", "brotli", "nghttp2", "libpsl"]
+runtime = ["glibc", "openssl", "zlib", "zstd", "brotli", "nghttp2", "libpsl", "ca-certificates"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--with-openssl", "--with-nghttp2", "--with-libpsl", "--with-brotli", "--with-zstd", "--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt", "--without-ca-path", "--without-libssh2", "--without-libidn2", "--disable-ldap", "--disable-ldaps", "--disable-manual", "--disable-docs", "--disable-dict", "--disable-gopher", "--disable-imap", "--disable-mqtt", "--disable-pop3", "--disable-rtsp", "--disable-smtp", "--disable-telnet", "--disable-tftp"]

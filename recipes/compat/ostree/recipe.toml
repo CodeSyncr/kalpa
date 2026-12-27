@@ -1,0 +1,18 @@
+name        = "ostree"
+version     = "2026.8"
+release     = 1
+license     = ["LGPL-2.0-or-later"]
+description = "Git-like storage for file trees: how Flatpak keeps apps"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/ostreedev/ostree/releases/download/v${version}/libostree-${version}.tar.xz"
+sha256 = "d21add5ffaabfdbacfe267be3d6dfefb739935f07ae8e105ff0d3c1c32c6efb9"
+
+[deps]
+build   = ["pkgconf", "bison", "python", "glib", "curl", "gpgme", "libgpg-error", "libarchive", "xz", "zlib", "openssl", "e2fsprogs", "util-linux", "fuse3", "systemd"]
+runtime = ["glibc", "glib", "curl", "gpgme", "libgpg-error", "libarchive", "xz", "zlib", "openssl", "e2fsprogs", "util-linux", "fuse3", "systemd"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--with-curl", "--with-openssl", "--with-gpgme", "--without-soup", "--without-soup3", "--without-avahi", "--without-selinux", "--without-composefs", "--without-ed25519-libsodium", "--without-dracut", "--without-mkinitcpio", "--enable-introspection=no", "--disable-gtk-doc", "--disable-man", "--disable-rofiles-fuse"]

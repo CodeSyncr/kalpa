@@ -1,0 +1,19 @@
+name        = "appstream"
+version     = "1.2.4"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "What an app is called, looks like and does, for stores"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.freedesktop.org/software/appstream/releases/AppStream-${version}.tar.xz"
+sha256 = "2c47e781e9c51962bb4b37e5f016aa975f39be016d880878c5778215a737e551"
+patches = ["no-translations.patch"]
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "gperf", "glib", "curl", "libxml2", "libxmlb", "libfyaml", "zstd"]
+runtime = ["glibc", "glib", "curl", "libxml2", "libxmlb", "libfyaml", "zstd"]
+
+[build]
+system = "meson"
+configure_args = ["-Dstemming=false", "-Dsystemd=false", "-Dvapi=false", "-Dqt=false", "-Dcompose=false", "-Dbash-completion=false", "-Dapt-support=false", "-Dgir=false", "-Dzstd-support=true", "-Dblake3-support=false", "-Ddisplay-detection=none", "-Ddocs=false", "-Dapidocs=false", "-Dinstall-docs=false", "-Dman=false"]

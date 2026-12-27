@@ -1,0 +1,18 @@
+name        = "gnupg"
+version     = "2.5.25"
+release     = 1
+license     = ["GPL-3.0-or-later"]
+description = "OpenPGP signatures: Flatpak checks what it downloads with it"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gnupg.org/ftp/gcrypt/gnupg/gnupg-${version}.tar.bz2"
+sha256 = "cb92f9dd4815d2206682a0eb93e9dec884cf9bcead374ae6a7ca91df9f250091"
+
+[deps]
+build   = ["pkgconf", "libgpg-error", "libgcrypt", "libassuan", "libksba", "npth", "zlib", "bzip2", "sqlite"]
+runtime = ["glibc", "libgpg-error", "libgcrypt", "libassuan", "libksba", "npth", "zlib", "bzip2", "sqlite"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-doc", "--disable-nls", "--disable-tests", "--disable-dirmngr", "--disable-gpgsm", "--disable-scdaemon", "--disable-tpm2d", "--disable-wks-tools", "--disable-gpgtar", "--disable-photo-viewers", "--disable-ldap", "--disable-ntbtls", "--disable-gnutls"]

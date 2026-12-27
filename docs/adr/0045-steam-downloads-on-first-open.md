@@ -36,11 +36,12 @@ image include it hasn't been checked.
   from there.
 - Going to the desktop pauses a download. Playing a game doesn't.
 - Kalpa has to package Flatpak and what it needs: OSTree, libarchive, GPGME,
-  libcurl, json-glib, AppStream and polkit among them. The kernel needs 32-bit
-  support for Steam, on x86_64.
+  libcurl, json-glib and AppStream among them. Apps are for one user, so polkit
+  isn't needed. The kernel needs 32-bit support for Steam, on x86_64.
 
 ## Not yet
 
-- `kalpa-get` itself, and Flatpak. The test images have a stand-in that
-  downloads nothing (`recipes/test/kalpa-test-handheld`).
+- Steam itself, on an x86_64 PC. `kalpa-get` and Flatpak are built and tested for
+  ARM, with Heroic from Flathub.
+- A portal backend (xdg-desktop-portal), which apps use to open files.
 - Removing an app from the library.

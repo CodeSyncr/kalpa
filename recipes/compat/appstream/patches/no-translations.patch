@@ -1,0 +1,16 @@
+Translations need gettext and itstool, which Kalpa doesn't package, and the
+only file they make here describes AppStream's own command. Its settings
+file is still installed.
+
+--- a/meson.build
++++ b/meson.build
+@@ -276,8 +276,7 @@
+ subdir('src/')
+ subdir('compose/')
+ subdir('tools/')
+-subdir('po/')
+-subdir('data/')
++install_data('data/appstream.conf', install_dir: as_data_installdir)
+ subdir('contrib/')
+ subdir('docs/')
+ subdir('tests/')

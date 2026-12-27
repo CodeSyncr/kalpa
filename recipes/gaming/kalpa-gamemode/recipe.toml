@@ -1,8 +1,8 @@
 name        = "kalpa-gamemode"
 version     = "0.1"
-release     = 1
+release     = 2
 license     = ["MIT"]
-description = "Game Mode on handhelds: the kalpa-hw and kalpa-pad services, their D-Bus policy, and the session"
+description = "Game Mode on handhelds: the kalpa-hw and kalpa-pad services, their D-Bus policy, the session, and app downloads"
 arch        = ["x86_64", "aarch64"]
 
 [source]
@@ -10,7 +10,7 @@ url = "local:files"
 
 [deps]
 build   = []
-runtime = ["kalpa-hw", "kalpa-pad", "kalpa-desktop"]
+runtime = ["kalpa-hw", "kalpa-pad", "kalpa-get", "kalpa-desktop"]
 
 [build]
 system = "custom"

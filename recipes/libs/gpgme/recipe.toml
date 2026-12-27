@@ -1,0 +1,18 @@
+name        = "gpgme"
+version     = "2.3.1"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "GnuPG for programs"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-${version}.tar.bz2"
+sha256 = "2bf94e0e677e5a8fc31f79dd323f91c5416b36fb851058bc1e8bce39f2642434"
+
+[deps]
+build   = ["libgpg-error", "libassuan"]
+runtime = ["glibc", "libgpg-error", "libassuan", "gnupg"]
+
+[build]
+system = "autotools"
+configure_args = ["--disable-static", "--enable-languages=", "--disable-gpgconf-test", "--disable-gpg-test", "--disable-gpgsm-test", "--disable-g13-test"]

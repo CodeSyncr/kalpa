@@ -1,0 +1,18 @@
+name        = "libxmlb"
+version     = "0.3.30"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Fast lookups in XML (AppStream's catalogues)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/hughsie/libxmlb/releases/download/${version}/libxmlb-${version}.tar.xz"
+sha256 = "2cb894b873aac5fc9e9b6228d4e795f7236d16e429ed2de8f95179a131be3a68"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "xz", "zstd"]
+runtime = ["glibc", "glib", "xz", "zstd"]
+
+[build]
+system = "meson"
+configure_args = ["-Dgtkdoc=false", "-Dintrospection=false", "-Dtests=false", "-Dstemmer=false", "-Dcli=false", "-Dlzma=enabled", "-Dzstd=enabled"]

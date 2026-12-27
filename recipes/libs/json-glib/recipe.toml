@@ -1,0 +1,18 @@
+name        = "json-glib"
+version     = "1.10.8"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "JSON for GLib"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://download.gnome.org/sources/json-glib/1.10/json-glib-${version}.tar.xz"
+sha256 = "55c5c141a564245b8f8fbe7698663c87a45a7333c2a2c56f06f811ab73b212dd"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "glib"]
+runtime = ["glibc", "glib"]
+
+[build]
+system = "meson"
+configure_args = ["-Dintrospection=disabled", "-Ddocumentation=disabled", "-Dman=false", "-Dtests=false", "-Dconformance=false", "-Dnls=disabled", "-Dinstalled_tests=false"]

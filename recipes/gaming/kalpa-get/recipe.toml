@@ -1,0 +1,16 @@
+name        = "kalpa-get"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT", "Apache-2.0"]
+description = "Downloads Steam and Heroic from Flathub, for the tiles in Game Mode's library (ADR-0045)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:gamemode/kalpa-get"
+
+[deps]
+build   = ["rust", "pkgconf", "flatpak", "glib", "ostree", "xorgproto"]
+runtime = ["glibc", "gcc-libs", "glib", "flatpak"]
+
+[build]
+system = "cargo"
