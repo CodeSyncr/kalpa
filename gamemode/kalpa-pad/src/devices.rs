@@ -503,7 +503,7 @@ pub fn run(root: PathBuf, shared: Arc<Mutex<Shared>>) -> io::Result<()> {
 
         let (mode, active) = {
             let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-            (s.mode, s.active())
+            (s.mode, s.in_force())
         };
         if scanned.is_none_or(|t| t.elapsed() >= SCAN) {
             scanned = Some(Instant::now());

@@ -167,6 +167,7 @@ fn steam_deck() {
     assert_eq!(soon(&mut pad), []);
 
     // In a game: a gamepad, and only one
+    call("SetGame", &("steam:620",)).unwrap();
     mode("game");
     soon(&mut desk);
     soon(&mut raw);
@@ -327,6 +328,7 @@ fn rog_ally() {
     let d = daemon(&files.iter().map(|(f, t)| (f.as_str(), *t)).collect::<Vec<_>>());
     let (_, mut pad) = wait_for(PAD);
     let (_, mut desk) = wait_for(DESK);
+    call("SetGame", &("steam:620",)).unwrap();
     mode("game");
     event(&mut keys, KEY, 184, 1);
     event(&mut own, ABS, 2, 255);

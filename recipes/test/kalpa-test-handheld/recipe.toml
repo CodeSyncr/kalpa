@@ -1,0 +1,17 @@
+name        = "kalpa-test-handheld"
+version     = "1"
+release     = 2
+license     = ["MIT"]
+description = "Test images only: a virtual machine that takes itself for a Steam Deck, with the keyboard as its buttons"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["glibc", "kalpa-gamemode", "kalpa-test-autologin"]
+
+[build]
+system = "custom"
+script = "build.sh"

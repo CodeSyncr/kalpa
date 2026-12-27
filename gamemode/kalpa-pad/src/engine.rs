@@ -61,8 +61,12 @@ pub struct Engine {
     swapped: bool,
     menu: Option<f32>,
     launcher: f32,
+    /// Between a game and a screen of Kalpa's
+    in_menu: bool,
     /// Held when the mode changed: silent until let go
     stale: u32,
+    /// Held at the last step
+    before: u32,
     rpad: Option<(f32, f32)>,
     motion: (f32, f32),
     wheel: (f32, f32),
@@ -138,11 +142,18 @@ impl Engine {
     }
 
     pub fn step(&mut self, s: &State, a: &Active, mode: Mode, dt: f32) -> Out {
+        // A change may only be seen with the first press after it, which is a new one.
+        let still_held = std::mem::replace(&mut self.before, s.buttons);
         if mode != self.mode {
             self.mode = mode;
             self.swapped = false;
             self.menu = None;
-            self.stale = s.buttons;
+            self.stale = still_held;
+        }
+        // The B that closed the overlay may be another button in the game.
+        if a.menu != self.in_menu {
+            self.in_menu = a.menu;
+            self.stale = still_held;
         }
         self.stale &= s.buttons;
         let mut out = Out::default();

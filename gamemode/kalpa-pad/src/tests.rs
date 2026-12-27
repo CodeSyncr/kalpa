@@ -256,6 +256,24 @@ fn a_held_button_does_not_cross_modes() {
 }
 
 #[test]
+fn the_button_that_closes_the_overlay() {
+    let mut e = Engine::default();
+    let game = Active { buttons: [(Button::B, Target::Pad(Button::X))].into(), ..Active::default() };
+    let menu = Active { menu: true, ..Active::default() };
+    let b = held(&[Button::B]);
+    assert_eq!(run(&mut e, &State::default(), &menu, Mode::Game, 1).1.buttons, 0);
+    assert_eq!(run(&mut e, &b, &menu, Mode::Game, 2).1.buttons, bits(&[Button::B]));
+    assert_eq!(run(&mut e, &b, &game, Mode::Game, 2).1.buttons, 0, "not X, until pressed again");
+    run(&mut e, &State::default(), &game, Mode::Game, 1);
+    assert_eq!(run(&mut e, &b, &game, Mode::Game, 1).1.buttons, bits(&[Button::X]));
+    // Nothing happens between closing it and the next press: that one counts.
+    run(&mut e, &State::default(), &menu, Mode::Game, 1);
+    assert_eq!(run(&mut e, &b, &game, Mode::Game, 1).1.buttons, bits(&[Button::X]), "a new press");
+    run(&mut e, &State::default(), &game, Mode::Game, 1);
+    assert_eq!(run(&mut e, &b, &game, Mode::Desktop, 1).1.keys, [1].into(), "nor when the mode changes");
+}
+
+#[test]
 fn settings_per_game() {
     let dir = std::env::temp_dir().join(format!("kalpa-pad-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -267,6 +285,7 @@ fn settings_per_game() {
         settings: Settings::load(&path),
         path: path.clone(),
         connected: true,
+        menu: None,
     };
     s.set_button("l4", "a").unwrap();
     s.set_gyro("mouse", "lt", 1.5, false, true).unwrap();
@@ -281,6 +300,25 @@ fn settings_per_game() {
     assert_eq!(s.active().target(Button::L4), Target::Pad(Button::A));
     assert_eq!(s.active().target(Button::R4), Target::Pad(Button::R4));
     assert_eq!(Settings::load(&path), s.settings);
+
+    // In the library and under the overlay A is A.
+    s.set_button("a", "key-x").unwrap();
+    s.set_gyro("mouse", "", 1.0, false, false).unwrap();
+    let plain = Active { menu: true, ..Active::default() };
+    assert_eq!(s.in_force(), plain, "no game: the library");
+    s.set_game("app:tv").unwrap();
+    assert_eq!(s.in_force().target(Button::A), Target::Key(45));
+    s.menu(true);
+    assert_eq!(s.in_force(), plain);
+    let all = serde_json::to_value(s.everything()).unwrap();
+    assert_eq!((&all["buttons"]["a"], &all["gyro"]["as"], &all["extra"][0]), (&"key-x".into(), &"mouse".into(), &"l4".into()), "but it shows what is set");
+    s.menu = Some(std::time::Instant::now());
+    assert_eq!(s.in_force(), s.active(), "whoever opened it is gone");
+    s.menu(true);
+    s.menu(false);
+    assert_eq!(s.in_force(), s.active());
+    (s.mode, s.game) = (Mode::Desktop, String::new());
+    assert_eq!(s.in_force(), s.active(), "a game in a window on the desktop");
 
     for (b, t) in [("home", "a"), ("lt", "a"), ("l4", "home"), ("l4", "rm -rf"), ("l9", "a")] {
         assert!(s.set_button(b, t).is_err(), "{b} {t}");

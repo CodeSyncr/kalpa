@@ -71,6 +71,17 @@ impl Api {
         it.settings.games.contains_key(&it.game)
     }
 
+    /// All of the above that the Quick Access overlay shows, as JSON
+    fn everything(&self) -> String {
+        serde_json::to_string(&self.it().everything()).unwrap_or_default()
+    }
+
+    /// A screen of Kalpa's that the pad steers is open: every button does its
+    /// usual job. It ends by itself after three seconds; say it again before.
+    fn menu(&self, open: bool) {
+        self.it().menu(open);
+    }
+
     /// "game" or "desktop": kalpa-compositor calls this when it switches.
     fn set_mode(&self, mode: &str) -> fdo::Result<()> {
         reply(self.it().set_mode(mode))
@@ -97,9 +108,4 @@ impl Api {
     fn set_gyro(&self, mode: &str, hold: &str, sensitivity: f64, invert_x: bool, invert_y: bool) -> fdo::Result<()> {
         reply(self.it().set_gyro(mode, hold, sensitivity, invert_x, invert_y))
     }
-}
-
-/// `kalpa-pad mode` and `game`: ask the running daemon.
-pub async fn call(method: &str, arg: &str) -> zbus::Result<()> {
-    zbus::Connection::system().await?.call_method(Some(NAME), PATH, Some(NAME), method, &(arg,)).await.map(|_| ())
 }

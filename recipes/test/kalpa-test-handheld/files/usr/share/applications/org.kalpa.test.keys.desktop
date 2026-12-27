@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Button test
+Comment=Types what the buttons are set to
+Exec=kalpa-text
+Icon=org.kalpa.text
+Categories=Game;

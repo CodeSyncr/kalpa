@@ -9,7 +9,8 @@ export struct QuickRow {
     label: string,
     // What it is set to
     value: string,
-    // "slider", "choice" or "switch"
+    // "slider", "choice", "switch", "page" (opens one), "pick" (one of a
+    // list; the value is its group) or "action"
     kind: string,
     // The slider, 0 to 1
     at: float,
@@ -45,9 +46,18 @@ component Row inherits Rectangle {
         x: parent.width - self.width - 16px;
         y: root.item.kind == "slider" ? 12px : (parent.height - self.height) / 2;
         // The arrows say that left and right change it.
-        text: root.item.kind == "choice" && root.selected ? "‹  " + root.item.value + "  ›" : root.item.value;
+        text: root.item.kind == "choice" && root.selected ? "‹  " + root.item.value + "  ›"
+            : root.item.kind == "page" ? root.item.value + "  ›" : root.item.value;
         font-size: 17px;
-        color: root.selected ? Night.accent : Night.dim;
+        color: root.selected || (root.item.kind == "page" && root.item.on) ? Night.accent : Night.dim;
+    }
+    // What the button does now
+    if root.item.kind == "pick" && root.item.on: Rectangle {
+        x: 210px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Night.accent;
     }
     if root.item.kind == "slider": Rectangle {
         x: 16px;
@@ -107,6 +117,8 @@ export component QuickAccess inherits Window {
     in property <bool> battery-low;
     in property <[QuickRow]> rows;
     in property <int> selected;
+    // One of the pages, which B leaves for the first
+    in property <bool> page;
     // "58 fps   14.2 W   67 °C"
     in property <string> readings;
     in property <string> trouble;
@@ -121,6 +133,20 @@ export component QuickAccess inherits Window {
     init => {
         keys.focus();
         root.shown = true;
+    }
+
+    // Where the selected row is, for scrolling to it
+    in property <length> selected-top;
+    in property <length> selected-height;
+    changed selected-top => { root.reveal(); }
+    // Another page: its rows are there only now.
+    property <length> long: list.content-height;
+    changed long => { root.reveal(); }
+    changed heading => { root.reveal(); }
+    function reveal() {
+        list.content-y = clamp(
+            clamp(list.content-y, -root.selected-top, list.height - root.selected-top - root.selected-height),
+            min(0px, list.height - list.content-height), 0px);
     }
 
     keys := FocusScope {
@@ -182,14 +208,23 @@ export component QuickAccess inherits Window {
                     color: root.battery-low ? Tokens.clay : Night.dim;
                 }
             }
-            for row[i] in root.rows: Row {
-                item: row;
-                selected: i == root.selected;
-                moved(to) => { root.moved(i, to); }
-                step(by) => { root.step(i, by); }
+            list := Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    spacing: 5px;
+                    for row[i] in root.rows: Row {
+                        item: row;
+                        selected: i == root.selected;
+                        moved(to) => { root.moved(i, to); }
+                        step(by) => { root.step(i, by); }
+                    }
+                }
             }
-            Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
+                padding-top: 8px;
                 padding-left: 8px;
                 padding-right: 8px;
                 Text {
@@ -203,7 +238,7 @@ export component QuickAccess inherits Window {
                 padding-left: 8px;
                 padding-top: 6px;
                 alignment: start;
-                Hint { u: 1px; key: "B"; text: "Back to the game"; clicked => { root.nav("back"); } }
+                Hint { u: 1px; key: "B"; text: root.page ? "Back" : "Back to the game"; clicked => { root.nav("back"); } }
             }
         }
     }

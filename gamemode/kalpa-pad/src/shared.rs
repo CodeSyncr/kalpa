@@ -1,12 +1,19 @@
 //! What the D-Bus side and the device side both hold.
 
 use crate::{
+    client::Everything,
     engine::Mode,
     find::Model,
     pad::Button,
     settings::{Active, Gyro, GyroAs, Settings, Target},
 };
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// `Menu` holds this long.
+const MENU: Duration = Duration::from_secs(3);
 
 pub struct Shared {
     pub model: Model,
@@ -16,11 +23,39 @@ pub struct Shared {
     pub path: PathBuf,
     /// The built-in pad is there and in our hands.
     pub connected: bool,
+    /// One of Kalpa's screens is over the game until then.
+    pub menu: Option<Instant>,
 }
 
 impl Shared {
+    /// The player's settings for what is in front
     pub fn active(&self) -> Active {
         self.settings.active(&self.game)
+    }
+
+    /// The settings in force. The library and the overlay are steered with the
+    /// pad: a player who made A something else must still get around in them.
+    pub fn in_force(&self) -> Active {
+        let library = self.mode == Mode::Game && self.game.is_empty();
+        if library || self.menu.is_some_and(|t| Instant::now() < t) { Active { menu: true, ..Active::default() } } else { self.active() }
+    }
+
+    pub fn menu(&mut self, open: bool) {
+        self.menu = open.then(|| Instant::now() + MENU);
+    }
+
+    pub fn everything(&self) -> Everything {
+        let active = self.active();
+        Everything {
+            model: self.model.name(),
+            connected: self.connected,
+            own_profile: self.settings.games.contains_key(&self.game),
+            game: self.game.clone(),
+            extra: self.extra_buttons(),
+            // The declaration has an Xbox pad's first, then the back's.
+            buttons: Button::ALL.iter().filter(|b| b.remappable() && (**b < Button::L4 || self.extra_buttons().contains(b))).map(|b| (*b, active.target(*b))).collect(),
+            gyro: active.gyro,
+        }
     }
 
     /// The remappable buttons this device has beyond an Xbox pad's.

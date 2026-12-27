@@ -1,5 +1,6 @@
 //! kalpa-quick: the Quick Access overlay (ADR-0040): the power limit, the
-//! frame limit, brightness and the performance overlay, over a running game.
+//! frame limit, brightness, the performance overlay, and the built-in
+//! controls' buttons and gyro (ADR-0044), over a running game.
 //! The handheld's quick-access button opens and closes it (kalpa-compositor).
 //! `--hud` is the performance overlay itself.
 //!
@@ -7,6 +8,7 @@
 //! daemon the frame limit and the performance overlay are still here.
 
 use kalpa_shell::{
+    controls::{self, Controls},
     gamectl::{self, Status},
     pad::{self, Nav},
     platform::{App, LayerSpec},
@@ -29,6 +31,7 @@ use std::{
 };
 
 const HW: &str = "kalpa-hw";
+const PAD: &str = "kalpa-pad";
 const RATES: [u32; 9] = [30, 40, 45, 60, 72, 90, 120, 144, 165];
 /// Lines a game may be asked to draw
 const HEIGHTS: [u32; 7] = [480, 540, 720, 800, 900, 1080, 1200];
@@ -55,6 +58,9 @@ struct Hardware {
 enum Event {
     Pad(Nav),
     Hardware(Hardware),
+    Controls(controls::Pad),
+    /// kalpa-pad has gone.
+    NoControls,
     Status(Status),
     Trouble(String),
 }
@@ -70,6 +76,8 @@ enum Row {
     Brightness,
     Hud,
     Own,
+    /// Opens the pages of controls.rs
+    Controls,
 }
 
 /// What is set, and what may be.
@@ -77,6 +85,8 @@ enum Row {
 struct Settings {
     hw: Option<Hardware>,
     now: Status,
+    /// There are built-in controls to set up.
+    controls: bool,
     touched: HashMap<Row, Instant>,
 }
 
@@ -122,6 +132,7 @@ impl Settings {
             (Row::Brightness, hw.is_some_and(|h| h.brightness.is_some())),
             (Row::Hud, true),
             (Row::Own, hw.is_some() && !self.now.game.is_empty()),
+            (Row::Controls, self.controls),
         ]
         .into_iter()
         .filter_map(|(r, is)| is.then_some(r))
@@ -158,7 +169,8 @@ impl Settings {
                 let v = ["Off", "Frame rate", "Everything"][self.now.hud.min(2) as usize];
                 ("Performance overlay", v.into(), "choice", 0.0, false)
             }
-            Row::Own => ("Settings for this game only", String::new(), "switch", 0.0, hw.own_profile),
+            Row::Own => ("Power and picture per game", String::new(), "switch", 0.0, hw.own_profile),
+            Row::Controls => ("Buttons and gyro", String::new(), "page", 0.0, false),
         };
         QuickRow { label: label.into(), value: value.into(), kind: kind.into(), at, on }
     }
@@ -188,6 +200,7 @@ impl Settings {
             Row::Hud => (self.now.hud as i32 + by).clamp(0, 2) as u32,
             Row::Hdr => !self.hdr() as u32,
             Row::Own => !hw.own_profile as u32,
+            Row::Controls => return None,
         };
         self.set(row, to)
     }
@@ -234,6 +247,7 @@ impl Settings {
                 let h = self.hw.as_mut()?;
                 changed = std::mem::replace(&mut h.own_profile, to == 1) != (to == 1);
             }
+            Row::Controls => return None,
         }
         self.touched.insert(row, Instant::now());
         changed.then(|| self.value(row))
@@ -251,6 +265,7 @@ impl Settings {
             Row::Hdr => if self.hdr() { "on" } else { "off" }.into(),
             Row::Hud => self.now.hud.to_string(),
             Row::Own => if hw.own_profile { "on" } else { "off" }.into(),
+            Row::Controls => String::new(),
         }
     }
 
@@ -341,6 +356,52 @@ fn watch_hardware(tell: Sender<Event>) {
     });
 }
 
+/// Likewise what kalpa-pad says. It gives every button its usual job for as
+/// long as we hold its stdin, so that the player can find their way in here.
+fn watch_controls(tell: Sender<Event>) {
+    std::thread::spawn(move || {
+        let child = Command::new(PAD).arg("watch").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        let Ok(mut child) = child else { return };
+        let _held = child.stdin.take();
+        let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+        for line in lines.map_while(Result::ok) {
+            let Ok(p) = serde_json::from_str(&line) else { continue };
+            if tell.send(Event::Controls(p)).is_err() {
+                return;
+            }
+        }
+        let _ = tell.send(Event::NoControls);
+        let _ = child.wait();
+    });
+}
+
+/// `kalpa-pad set`, one after the other, and of the same thing only the last.
+fn pad_setter(tell: Sender<Event>) -> mpsc::Sender<controls::Command> {
+    let (to, from) = mpsc::channel::<controls::Command>();
+    std::thread::spawn(move || {
+        while let Ok(first) = from.recv() {
+            let mut all: Vec<controls::Command> = Vec::new();
+            for c in std::iter::once(first).chain(from.try_iter()) {
+                all.retain(|o| o[..o.len() - 1] != c[..c.len() - 1]);
+                all.push(c);
+            }
+            for c in all {
+                let _ = tell.send(Event::Trouble(run(PAD, &c)));
+            }
+        }
+    });
+    to
+}
+
+/// `PROGRAM set ARGS`: what went wrong, if anything
+fn run(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> String {
+    match Command::new(program).arg("set").args(args).stdin(Stdio::null()).output() {
+        Ok(o) if o.status.success() => String::new(),
+        Ok(o) => String::from_utf8_lossy(&o.stderr).trim().trim_start_matches(&format!("{program}: ")).to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
 fn watch_status(tell: Sender<Event>) {
     std::thread::spawn(move || loop {
         // A busy compositor may miss one: that says nothing about the game.
@@ -383,16 +444,12 @@ fn setter(tell: Sender<Event>) -> mpsc::Sender<(Row, String, bool)> {
                     Row::Tdp => "tdp",
                     Row::Brightness => "brightness",
                     Row::Own => "own-profile",
+                    Row::Controls => continue,
                 };
                 if !hw {
                     continue;
                 }
-                let trouble = match Command::new(HW).args(["set", what, &value]).stdin(Stdio::null()).output() {
-                    Ok(o) if o.status.success() => String::new(),
-                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("kalpa-hw: ").to_string(),
-                    Err(e) => e.to_string(),
-                };
-                let _ = tell.send(Event::Trouble(trouble));
+                let _ = tell.send(Event::Trouble(run(HW, &[what, &value])));
             }
         }
     });
@@ -407,16 +464,24 @@ struct Overlay {
     /// kalpa-hw's come a moment after the others.
     moved: bool,
     set: mpsc::Sender<(Row, String, bool)>,
+    controls: Controls,
+    set_controls: mpsc::Sender<controls::Command>,
     rows: Rc<VecModel<QuickRow>>,
 }
 
 impl Overlay {
     fn draw(&mut self) {
+        self.s.controls = self.controls.there();
         let rows = self.s.rows();
         if !self.moved || !rows.contains(&self.at) {
             self.at = rows[0];
         }
-        let shown: Vec<QuickRow> = rows.iter().map(|r| self.s.show(*r)).collect();
+        let page = self.controls.is_open();
+        let shown: Vec<QuickRow> = if page { self.controls.show() } else { rows.iter().map(|r| self.s.show(*r)).collect() };
+        let selected = if page { self.controls.selected() } else { rows.iter().position(|r| *r == self.at).unwrap_or(0) };
+        let height = |r: &QuickRow| if r.kind == "slider" { 72.0 } else { 46.0 };
+        self.ui.set_selected_top(shown[..selected].iter().map(|r| height(r) + 5.0).sum());
+        self.ui.set_selected_height(shown.get(selected).map_or(0.0, height));
         // Row by row, so that a slider being dragged stays the same one.
         if shown.len() == slint::Model::row_count(&*self.rows) {
             for (i, r) in shown.into_iter().enumerate() {
@@ -427,9 +492,14 @@ impl Overlay {
         } else {
             self.rows.set_vec(shown);
         }
-        self.ui.set_selected(rows.iter().position(|r| *r == self.at).unwrap_or(0) as i32);
+        self.ui.set_selected(selected as i32);
+        self.ui.set_page(page);
         let title = &self.s.now.title;
-        self.ui.set_heading(if title.is_empty() { "Quick Access".into() } else { title.as_str().into() });
+        self.ui.set_heading(match title.as_str() {
+            _ if page => self.controls.heading().into(),
+            "" => "Quick Access".into(),
+            t => t.into(),
+        });
         self.ui.set_clock(chrono::Local::now().format("%H:%M").to_string().into());
         let hw = self.s.hw.clone().unwrap_or_default();
         self.ui.set_battery(battery(&hw).into());
@@ -450,8 +520,40 @@ impl Overlay {
         self.draw();
     }
 
+    fn tell_pad(&mut self, all: Vec<controls::Command>) {
+        for c in all {
+            let _ = self.set_controls.send(c);
+        }
+        self.draw();
+    }
+
+    /// A finger on a row: `by` is -1 on a choice's left half.
+    fn press(&mut self, i: usize, by: i32) {
+        if self.controls.is_open() {
+            let all = self.controls.press(i, by);
+            return self.tell_pad(all);
+        }
+        match self.s.rows().get(i).copied() {
+            Some(Row::Controls) => self.open_controls(),
+            Some(row) => self.change(row, |s| s.step(row, by)),
+            None => {}
+        }
+    }
+
+    fn open_controls(&mut self) {
+        self.at = Row::Controls;
+        self.moved = true;
+        self.controls.open();
+        self.draw();
+    }
+
     /// False: close it.
     fn nav(&mut self, n: Nav) -> bool {
+        if self.controls.is_open() {
+            let all = self.controls.nav(n);
+            self.tell_pad(all);
+            return true;
+        }
         let rows = self.s.rows();
         let i = rows.iter().position(|r| *r == self.at).unwrap_or(0);
         let at = self.at;
@@ -464,6 +566,7 @@ impl Overlay {
             Nav::Right => self.change(at, |s| s.step(at, 1)),
             // A switch flips; a slider has nothing to press.
             Nav::Accept if matches!(at, Row::Hdr | Row::Own) => self.change(at, |s| s.step(at, 1)),
+            Nav::Accept if at == Row::Controls => self.open_controls(),
             _ => {}
         }
         self.draw();
@@ -517,12 +620,15 @@ fn quick() -> Result<(), Box<dyn std::error::Error>> {
         at: Row::Tdp,
         moved: false,
         set: setter(tell.clone()),
+        controls: Controls::default(),
+        set_controls: pad_setter(tell.clone()),
         rows,
     }));
     it.borrow_mut().draw();
     ui.show()?;
 
     watch_hardware(tell.clone());
+    watch_controls(tell.clone());
     watch_status(tell.clone());
     pad::watch_alone(move |n| {
         let _ = tell.send(Event::Pad(n));
@@ -540,6 +646,8 @@ fn quick() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     Event::Hardware(h) => o.s.read_hardware(h),
+                    Event::Controls(p) => o.controls.read(p),
+                    Event::NoControls => o.controls.lost(),
                     Event::Status(s) => o.s.read_status(s),
                     Event::Trouble(t) => o.ui.set_trouble(t.into()),
                 }
@@ -573,10 +681,7 @@ fn quick() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     ui.on_step(move |i, by| {
-        let mut o = it.borrow_mut();
-        if let Some(row) = o.s.rows().get(i as usize).copied() {
-            o.change(row, |s| s.step(row, by));
-        }
+        it.borrow_mut().press(i as usize, by);
     });
     app.run()
 }
@@ -643,6 +748,8 @@ mod tests {
         assert_eq!(ally.rows(), [Row::Tdp, Row::Fps, Row::Refresh, Row::Height, Row::Filter, Row::Brightness, Row::Hud, Row::Own]);
         let mut s = deck();
         assert_eq!(s.rows(), [Row::Tdp, Row::Fps, Row::Brightness, Row::Hud, Row::Own]);
+        s.controls = true;
+        assert_eq!(s.rows().last(), Some(&Row::Controls));
         s.now.game.clear();
         assert!(!s.rows().contains(&Row::Own), "nothing to keep them for");
     }

@@ -2,7 +2,8 @@
 
 Game Mode for handhelds, Phase 6B. Decisions: `docs/adr/0036-game-mode.md`,
 `docs/adr/0038-controller-stack.md`, `docs/adr/0040-quick-access-overlay.md`,
-`docs/adr/0042-refresh-rate-and-upscaling.md` and `docs/adr/0043-hdr-in-game-mode.md`.
+`docs/adr/0042-refresh-rate-and-upscaling.md`, `docs/adr/0043-hdr-in-game-mode.md` and
+`docs/adr/0044-buttons-and-gyro-in-quick-access.md`.
 
 | Where | What |
 |---|---|
@@ -37,15 +38,18 @@ kalpa-hw status                         # the device, what it can set, its readi
 kalpa-hw set tdp 12                     # also fps, refresh, height, filter, hdr, brightness, own-profile
 ```
 
-The controls, on the system bus:
+The controls:
 
 ```sh
-C="busctl call in.kalpa.Controller1 /in/kalpa/Controller1 in.kalpa.Controller1"
-$C SetButton ss r5 key-e                # a back button as a key; "none", or a pad's button: a, lt, l4
-$C SetGyro ssdbb mouse lt 1.0 false false   # off, mouse or stick; the button to hold, "" for always;
-                                        # sensitivity; invert x, y
+kalpa-pad set button r5 key-e           # a back button as a key; "none", or a pad's button: a, lt, l4
+kalpa-pad set buttons usual             # undo those
+kalpa-pad set gyro mouse                # off, mouse or stick
+kalpa-pad set gyro-hold lt              # "always", or the button to hold; also gyro-speed, gyro-invert-x, -y
+kalpa-pad set own-profile on            # the running game's own settings
 busctl introspect in.kalpa.Controller1 /in/kalpa/Controller1
 ```
+
+They apply in games. In the library and the Quick Access overlay every button does its usual job.
 
 On the desktop the right stick moves the pointer, the left one scrolls, the triggers click, A is
 Return and B is Escape. A tap of Menu opens the launcher; holding it for 0.7 s gives the gamepad to

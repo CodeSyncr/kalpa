@@ -98,12 +98,29 @@ pub struct Gyro {
     #[serde(rename = "as")]
     pub mode: GyroAs,
     /// Only while this is held; None is always.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "hold")]
     pub hold: Option<Button>,
     /// 1 is the usual, 0.1 to 10
     pub sensitivity: f32,
     pub invert_x: bool,
     pub invert_y: bool,
+}
+
+/// A button's name, or "always": left out, it would be read back as the default.
+mod hold {
+    use super::Button;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(b: &Option<Button>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(b.map_or("always", Button::name))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Button>, D::Error> {
+        match String::deserialize(d)?.as_str() {
+            "always" => Ok(None),
+            b => Button::parse(b).map(Some).ok_or_else(|| Error::custom(format!("no button {b:?}"))),
+        }
+    }
 }
 
 impl Default for Gyro {
@@ -125,6 +142,8 @@ pub struct Profile {
 /// The settings in force.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Active {
+    /// Kalpa's own screen is in front, not a game.
+    pub menu: bool,
     pub gyro: Gyro,
     pub buttons: BTreeMap<Button, Target>,
 }
@@ -168,7 +187,7 @@ impl Settings {
         let own = self.games.get(game);
         let mut buttons = self.default.buttons.clone();
         buttons.extend(own.iter().flat_map(|p| p.buttons.iter().map(|(b, t)| (*b, *t))));
-        Active { gyro: own.and_then(|p| p.gyro.clone()).or_else(|| self.default.gyro.clone()).unwrap_or_default(), buttons }
+        Active { menu: false, gyro: own.and_then(|p| p.gyro.clone()).or_else(|| self.default.gyro.clone()).unwrap_or_default(), buttons }
     }
 
     /// Where a change goes while `game` runs: its own profile if it has one.
