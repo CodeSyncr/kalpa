@@ -1,0 +1,14 @@
+winex11: Link without GLX, which Kalpa's Mesa leaves out.
+
+diff a/dlls/winex11.drv/opengl.c b/dlls/winex11.drv/opengl.c
+--- a/dlls/winex11.drv/opengl.c
++++ b/dlls/winex11.drv/opengl.c
+@@ -1581,6 +1581,8 @@
+ 
+ #else  /* no OpenGL includes */
+ 
++char *glx_renderer; /* window.c looks at it; NULL: there is no GLX */
++
+ /**********************************************************************
+  *           X11DRV_OpenglInit
+  */

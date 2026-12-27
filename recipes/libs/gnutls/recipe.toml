@@ -1,0 +1,24 @@
+name        = "gnutls"
+version     = "3.8.14"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "TLS library (secure connections in Windows programs)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-${version}.tar.xz"
+sha256 = "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a"
+
+[deps]
+build   = ["nettle", "gmp", "libtasn1", "pkgconf"]
+runtime = ["glibc", "nettle", "gmp", "libtasn1", "ca-certificates"]
+
+[build]
+system = "autotools"
+# The trust store is named, because configure looks for one on the build machine.
+configure_args = [
+  "--disable-static", "--disable-doc", "--disable-tools", "--disable-tests", "--disable-cxx", "--disable-nls", "--disable-libdane",
+  "--with-included-unistring", "--without-p11-kit", "--without-idn", "--without-tpm", "--without-tpm2",
+  "--without-zlib", "--without-brotli", "--without-zstd",
+  "--with-default-trust-store-file=/etc/ssl/certs/ca-certificates.crt",
+]

@@ -1,0 +1,15 @@
+[package]
+name = "kalpa-run"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Runs a Windows program in Kalpa Proton: sets up its prefix and its container, then becomes it"
+publish = false
+
+# Nothing but std: it stands between a downloaded program and the user's files.
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

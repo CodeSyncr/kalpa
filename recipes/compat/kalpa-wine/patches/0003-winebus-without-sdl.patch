@@ -1,0 +1,49 @@
+winebus: Link without SDL.
+
+diff a/dlls/winebus.sys/bus_sdl.c b/dlls/winebus.sys/bus_sdl.c
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -928,22 +928,6 @@
+     return FALSE;
+ }
+ 
+-/* logic from SDL2's SDL_ShouldIgnoreGameController */
+-BOOL is_sdl_ignored_device(WORD vid, WORD pid)
+-{
+-    const char *whitelist = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+-    const char *blacklist = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+-    char needle[16];
+-
+-    if (vid == 0x056a) return TRUE; /* all Wacom devices */
+-    if (vid == 0x28de && pid == 0x11ff) return TRUE; /* Steam Input virtual controller, handled with evdev */
+-
+-    sprintf(needle, "0x%04x/0x%04x", vid, pid);
+-    if (whitelist) return strcasestr(whitelist, needle) == NULL;
+-    if (blacklist) return strcasestr(blacklist, needle) != NULL;
+-    return FALSE;
+-}
+-
+ static void sdl_add_device(unsigned int index)
+ {
+     struct device_desc desc =
+@@ -1285,3 +1269,20 @@
+ }
+ 
+ #endif /* SONAME_LIBSDL2 */
++
++/* bus_udev.c needs this without SDL too */
++/* logic from SDL2's SDL_ShouldIgnoreGameController */
++BOOL is_sdl_ignored_device(WORD vid, WORD pid)
++{
++    const char *whitelist = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
++    const char *blacklist = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
++    char needle[16];
++
++    if (vid == 0x056a) return TRUE; /* all Wacom devices */
++    if (vid == 0x28de && pid == 0x11ff) return TRUE; /* Steam Input virtual controller, handled with evdev */
++
++    sprintf(needle, "0x%04x/0x%04x", vid, pid);
++    if (whitelist) return strcasestr(whitelist, needle) == NULL;
++    if (blacklist) return strcasestr(blacklist, needle) != NULL;
++    return FALSE;
++}

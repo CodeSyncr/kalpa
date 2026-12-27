@@ -1,0 +1,24 @@
+name        = "mingw-w64"
+version     = "14.0.0"
+release     = 1
+license     = ["ZPL-2.1", "LGPL-2.1-or-later", "Apache-2.0 WITH LLVM-exception"]
+description = "Windows headers and libraries, 32- and 64-bit, for building Windows programs with Kalpa's clang (ADR-0046)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v${version}.tar.gz"
+sha256 = "d71cc644cd5a37c337f2719f3e0c79d89e8d8d5fb9e2952a62d3fa23623dc137"
+
+# The compiler's own support code for Windows (builtins, libunwind, libc++abi
+# and libc++), from the same release as the llvm package.
+[[source.extra]]
+url    = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz"
+sha256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
+
+[deps]
+build   = ["cmake", "ninja", "python", "llvm", "lld"]
+runtime = ["glibc", "llvm", "lld"]
+
+[build]
+system = "custom"
+script = "build.sh"

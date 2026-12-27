@@ -1,0 +1,183 @@
+# Kalpa Proton
+
+Runs Windows programs on Kalpa, without Windows. Decisions are in ADR-0046. This page says
+how the parts fit, and what exists today.
+
+| Part | State |
+|---|---|
+| `kalpa-run` (`proton/kalpa-run`) | Written, unit-tested. Not yet run with a real container |
+| `ntsync` in the PC kernel | Built (linux 7.3.5-7) and booted in QEMU; Wine uses it |
+| Windows compiler | Built (`recipes/core/devel/mingw-w64`) |
+| Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller. Nothing drawn yet |
+| DXVK, VKD3D-Proton | Not started |
+| Container | Not started |
+| Our Wine patches | Four small ones so it builds and runs on Kalpa. The one in section 2 (no links to the home folder): not started |
+
+## 1. The stack
+
+```
+game.exe
+  │  calls kernel32, user32, d3d11, d3d12, xaudio2 …
+  ▼
+Wine's DLLs            d3d8–11.dll, dxgi.dll        d3d12.dll, d3d12core.dll
+(Windows code)         from DXVK (Windows code)     from VKD3D-Proton (Windows code)
+  │                          └────────────┬──────────────┘
+  │ system call                           ▼
+  ▼                               winevulkan ──► libvulkan ──► Mesa driver
+ntdll.so ◄──► wineserver                 (Linux code)              │
+  │  files, memory, threads                                        │
+  ▼                                                                ▼
+glibc ─────────────────────────► Linux kernel ◄──────────── /dev/dri, /dev/ntsync
+
+Windows and pictures: winewayland or winex11 + Xwayland ──► kalpa-compositor ──► screen
+```
+
+Everything above the kernel line, except the compositor, comes from the container.
+
+## 2. How a Windows call becomes a Linux one
+
+Nothing is emulated: an x86-64 game's own code runs on the processor. What changes is what it calls.
+
+1. Wine's loader maps the `.exe` and connects its imports to Wine's DLLs. These are real Windows DLLs,
+   compiled from Wine's C code.
+2. Most calls stay inside those DLLs. Those that need the system end in ntdll, which crosses to
+   `ntdll.so`, ordinary Linux code. A game that makes Windows system calls directly is caught and sent
+   the same way.
+3. `ntdll.so` uses glibc and the kernel: `NtCreateFile` becomes `openat`, `NtAllocateVirtualMemory`
+   becomes `mmap`.
+4. What processes share (handles, windows, the registry) is kept by `wineserver`, one for each prefix.
+
+**32-bit programs** use the new WoW64: their calls are widened to 64 bits inside Wine, so the container
+has no 32-bit Linux libraries.
+
+### Thread sync
+
+Windows programs wait on several objects at once, which Linux had no exact match for. Three answers
+have been used:
+
+| Method | How | In Proton 11 |
+|---|---|---|
+| esync | An eventfd for each object | Gone from ntdll |
+| fsync | Futexes in shared memory | The fallback |
+| ntsync | `/dev/ntsync`: the kernel does what Windows does | The default |
+
+Checked in Valve's `proton_11.0` Wine branch (`server/inproc_sync.c`; `dlls/ntdll/unix/esync.c` no
+longer exists). eventfd can't wait for *all* of several objects in one step, and uses a file descriptor
+for each. Putting it back would mean carrying a large patch to be slower and less exact. So we need no
+sync patch: only `CONFIG_NTSYNC`, and `/dev/ntsync` in the container.
+
+### Files
+
+| Windows | Kalpa |
+|---|---|
+| `C:\` | `~/.kalpa/pfx/<id>/drive_c` |
+| `C:\users\<name>\Documents`, `Saved Games`, `AppData` | Folders in the prefix |
+| `Z:\` | The container's `/`: the game's folder, and an empty home |
+
+Wine already does this with links in `<prefix>/dosdevices`, so no C code is needed. Our one patch here
+stops Wine from linking Documents and the like to the real home. `~/.kalpa` is on `/var`, the writable
+partition; `/usr` is never written to.
+
+### The registry
+
+It is three text files in the prefix, written by `wineserver`. Kalpa's settings (fonts, the graphics
+driver order, dark mode) go in Wine's own set-up file, `wine.inf`, and reach a prefix when it is made or
+updated. No shim in C is needed.
+
+## 3. Graphics
+
+**Which DLL wins.** The build marks DXVK's and VKD3D-Proton's DLLs as Wine's own. `kalpa-run` puts their
+folders ahead of Wine's in `WINEDLLPATH`, so `d3d11.dll` and `d3d12.dll` are found there. The prefix
+gets copies when it is set up, for games that look in `C:\windows\system32`. A game's own copy beside
+its `.exe` isn't used unless asked for with `WINEDLLOVERRIDES`. *To prove in P2: the log must name
+DXVK's `d3d11.dll`.*
+
+**Instance and device.** DXVK and VKD3D-Proton call `vulkan-1.dll`. Wine's `winevulkan` passes this to
+the container's `libvulkan`, and swaps `VK_KHR_win32_surface` for the Wayland or X11 one. The loader
+finds the driver from the container's `icd.d`. DXVK 3 and VKD3D-Proton choose the device; the game's
+shaders are translated to SPIR-V.
+
+**Swapchain to screen.**
+
+| | Wayland (first) | Xwayland (later, if games need it) |
+|---|---|---|
+| Window | `winewayland.drv` | `winex11.drv` |
+| Surface | `VK_KHR_wayland_surface` | `VK_KHR_xlib_surface` / `xcb` |
+| HDR | Yes, through color-management (ADR-0043) | No |
+
+Both give kalpa-compositor a dmabuf. It then does what gamescope does on SteamOS: full screen, direct
+scanout, the frame limit, refresh rate, FSR 1 and HDR.
+
+**Why Wayland first** (decided 2026-12-28). Kalpa's Mesa and Vulkan loader are built for Wayland only,
+without X11 surfaces or GLX, so a game under `winex11.drv` can open windows but Direct3D and OpenGL can't
+draw in them. Wayland needs no rebuild and carries HDR. The cost: Wine's Wayland driver is newer, and most
+games are tested on X11. If too many misbehave, Mesa and the loader gain X11 (ADR-0015 left it for later).
+
+**What the compositor lacks** and games want: `linux-drm-syncobj-v1` (explicit sync, needed for NVIDIA),
+`fifo-v1`, and `tearing-control-v1`.
+
+**Which game is it?** `kalpa-run` tells the compositor `starting kalpa:<id>`, as the library does, so
+per-game power, buttons and gyro work.
+
+## 4. The container
+
+An OCI image (image-spec 1.1) with one layer, made from Kalpa's own packages. Each package is pinned by
+hash, so the same inputs give the same image digest.
+
+| In it | Why |
+|---|---|
+| glibc, gcc-libs | Wine and the drivers match them |
+| libvulkan, Mesa's drivers | The Vulkan version a game sees doesn't change with an OS update |
+| GStreamer, FFmpeg | Cutscenes, from Kalpa's own packages, so there is one FFmpeg to patch |
+| PipeWire and PulseAudio clients, fonts, X11 and Wayland clients | Sound, text, windows |
+| `/opt/kalpa-proton` | Wine, DXVK, VKD3D-Proton |
+
+Unpacked, it is `/usr/lib/kalpa-proton/{version,rootfs}`. `kalpa-run` starts it with Bubblewrap:
+
+- `/usr`, `/opt` and `/etc` are read-only; `/tmp` and the home are empty and in memory;
+- writable: the prefix, and the folder the game is in. If that folder holds the user's whole home, only
+  the `.exe` is shown, read-only;
+- the environment is cleared, then only the display, language and game settings are let in;
+- empty files for `/etc/resolv.conf`, `hosts`, `localtime` and `machine-id` must be in the image, as the
+  real ones are laid over them.
+
+It is there to pin libraries. **It isn't a wall against malware:** a program still has the network, the
+screen and the graphics driver.
+
+Pinned drivers also have a cost: a new graphics card needs a new container, even if the OS already
+supports it. `KALPA_PROTON=<folder>` picks another container.
+
+## 5. Building it
+
+```
+proton/
+├── Makefile            fetch, patch, build, install, image
+├── wine/               submodule: ValveSoftware/wine
+├── dxvk/               submodule: doitsujin/dxvk
+├── vkd3d-proton/       submodule: HansKristian-Work/vkd3d-proton
+├── (Wine patches)      ours, in recipes/compat/kalpa-wine/patches
+├── container/          the package list and OCI config
+└── kalpa-run/
+```
+
+- `make -C proton sources` fetches the submodules, at the commits Valve's `proton-11.0-3` uses. A clone
+  of Kalpa skips them, even with `--recurse-submodules`, because Wine alone is 400 MB.
+- The Makefile calls `kalpa build`. Each part's steps sit with its recipe in `recipes/compat/`.
+- **The Windows compiler** is Kalpa's Clang and LLD, with mingw-w64's headers and runtime.
+- **Licences:** Wine and VKD3D-Proton are LGPL-2.1-or-later, DXVK is zlib, our code is MIT or Apache-2.0,
+  and our Wine patches are LGPL like Wine.
+
+## 6. Steps, each with a gate
+
+| Step | Done when |
+|---|---|
+| P0 `kalpa-run` | Unit tests pass, and it starts a stand-in container on Linux |
+| P1 Compiler and Wine | A small 64-bit and a 32-bit test program run in QEMU, and `ntsync` is in use |
+| P2 DXVK, VKD3D-Proton | A D3D11 and a D3D12 test draw a picture (Mesa's software driver, then a real GPU) |
+| P3 Container | Two builds give the same digest; P1 and P2 pass inside it |
+| P4 Kalpa | `.exe` files open with it, and per-game settings work in Game Mode |
+| P5 A real game | Gate 6: a Windows game on an x86_64 PC, with its frame rate logged |
+
+P5 needs an Intel or AMD PC. Nothing on the Mac can stand in for it.
+
+**Known limits:** games whose anti-cheat refuses Linux won't run, and Arm needs FEX.

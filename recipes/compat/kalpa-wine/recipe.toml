@@ -1,0 +1,36 @@
+name        = "kalpa-wine"
+version     = "11.0.3"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Kalpa Proton's Wine: Valve's, as in Proton 11.0-3, for 32- and 64-bit Windows programs (ADR-0046)"
+arch        = ["x86_64"]
+
+# A submodule: `make -C proton sources` fetches it. wine.mk holds the steps.
+[source]
+url = "repo:proton/wine"
+patches = [
+  "0001-ntdll-wow64-only-loader.patch", "0002-winedmo-ffmpeg-8.patch",
+  "0003-winebus-without-sdl.patch", "0004-winex11-without-glx.patch",
+]
+
+# The Vulkan specification Wine writes its Vulkan code from, in the version
+# dlls/winevulkan/make_vulkan names.
+[[source.extra]]
+url    = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Docs/v1.4.357/xml/vk.xml"
+sha256 = "264d0d7350e37d70c82407fb430d085040fc01a9a961d43dec8c2d6ed1dfd183"
+[[source.extra]]
+url    = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Docs/v1.4.357/xml/video.xml"
+sha256 = "d018b914014c06605e367a3b929670511e6f6de2f225c405a8b5e2d912408b76"
+
+[deps]
+build   = ["mingw-w64", "llvm", "lld", "autoconf", "automake", "perl", "python", "bison", "flex", "pkgconf",
+           "xorgproto", "libx11", "libxext", "libxrender", "libxrandr", "libxfixes", "libxi", "libxcursor",
+           "wayland", "wayland-protocols", "libxkbcommon", "libxkbregistry", "mesa", "libdrm", "vulkan-loader", "freetype", "fontconfig",
+           "alsa-lib", "libpulse", "gstreamer", "gst-plugins-base", "ffmpeg", "glib", "dbus", "systemd", "gnutls", "sdl2"]
+runtime = ["glibc", "gcc-libs", "libx11", "libxext", "libxrender", "libxrandr", "libxfixes", "libxi", "libxcursor",
+           "wayland", "libxkbcommon", "libxkbregistry", "mesa", "vulkan-loader", "freetype", "fontconfig",
+           "alsa-lib", "libpulse", "gstreamer", "gst-plugins-base", "ffmpeg", "glib", "dbus", "systemd", "gnutls", "sdl2"]
+
+[build]
+system = "custom"
+script = "build.sh"

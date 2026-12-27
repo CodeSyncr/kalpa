@@ -1,0 +1,7 @@
+# Kalpa Proton's parts, at the commits Valve's proton-11.0-3 uses. "update = none":
+# a clone of Kalpa skips them; `make -C proton sources` fetches them.
+[submodule "proton/wine"]
+	path = proton/wine
+	url = https://github.com/ValveSoftware/wine.git
+	shallow = true
+	update = none

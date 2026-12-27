@@ -1,0 +1,26 @@
+name        = "sdl2"
+version     = "2.32.10"
+release     = 1
+license     = ["Zlib"]
+description = "Controllers, sound and windows for games (SDL 2)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/libsdl-org/SDL/releases/download/release-${version}/SDL2-${version}.tar.gz"
+sha256 = "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+
+[deps]
+build   = ["cmake", "ninja", "pkgconf", "xorgproto", "libx11", "libxext", "libxcursor", "libxi", "libxfixes", "libxrandr",
+           "wayland", "wayland-protocols", "libxkbcommon", "mesa", "libdrm", "alsa-lib", "libpulse", "pipewire", "dbus", "systemd"]
+# SDL opens these when it runs, so nothing links to them.
+runtime = ["glibc", "libx11", "libxext", "libxcursor", "libxi", "libxfixes", "libxrandr",
+           "wayland", "libxkbcommon", "mesa", "libdrm", "alsa-lib", "libpulse", "pipewire", "dbus", "systemd"]
+
+[build]
+system = "cmake"
+configure_args = [
+  "-DSDL_STATIC=OFF", "-DSDL_TEST=OFF", "-DSDL_RPATH=OFF", "-DSDL_CCACHE=OFF",
+  "-DSDL_X11_XSCRNSAVER=OFF", "-DSDL_WAYLAND_LIBDECOR=OFF", "-DSDL_IBUS=OFF",
+  "-DSDL_OSS=OFF", "-DSDL_JACK=OFF", "-DSDL_ESD=OFF", "-DSDL_ARTS=OFF", "-DSDL_NAS=OFF", "-DSDL_SNDIO=OFF",
+  "-DSDL_LIBSAMPLERATE=OFF", "-DSDL_RPI=OFF", "-DSDL_VIVANTE=OFF",
+]
