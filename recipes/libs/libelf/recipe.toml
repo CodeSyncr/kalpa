@@ -1,0 +1,18 @@
+name        = "libelf"
+version     = "0.197"
+release     = 1
+license     = ["LGPL-3.0-or-later", "GPL-2.0-or-later"]
+description = "Reading and writing ELF files, from elfutils (Mesa's AMD driver loads its shaders with it)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://sourceware.org/elfutils/ftp/${version}/elfutils-${version}.tar.bz2"
+sha256 = "1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904"
+
+[deps]
+build   = ["pkgconf", "zlib", "zstd"]
+runtime = ["glibc", "zlib", "zstd"]
+
+[build]
+system = "custom"
+script = "build.sh"

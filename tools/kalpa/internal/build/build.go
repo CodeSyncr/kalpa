@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,8 +138,7 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 			case err == nil && strings.TrimSpace(string(prev)) != recipeHash:
 				o.logf("    resume: the work folder is from another recipe hash; starting clean")
 			case err != nil:
-				o.logf("    resume: no recipe hash recorded in the work folder; resuming anyway")
-				resume = true
+				o.logf("    resume: the work folder was never completely filled; starting clean")
 			default:
 				resume = true
 			}
@@ -158,9 +158,6 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		if err := os.MkdirAll(dirs[d], 0o755); err != nil {
 			return nil, err
 		}
-	}
-	if err := os.WriteFile(hashFile, []byte(recipeHash+"\n"), 0o644); err != nil {
-		return nil, err
 	}
 	// Keep the work folder when the build fails, so a long build (WebKit) can
 	// carry on with --resume instead of starting again.
@@ -204,6 +201,13 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	root, deps := "", filepath.Join(work, "deps")
 	if !resume {
 		if err := o.assembleSysroot(set, r, deps, o.HostTools); err != nil {
+			return nil, err
+		}
+		// Unpacking read every package (a couple of GB): the compilers need that
+		// memory more than this process does while it waits for them.
+		debug.FreeOSMemory()
+		// Written last: from here on the work folder can be resumed in.
+		if err := os.WriteFile(hashFile, []byte(recipeHash+"\n"), 0o644); err != nil {
 			return nil, err
 		}
 	}

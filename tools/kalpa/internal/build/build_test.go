@@ -218,7 +218,9 @@ func TestSysrootFromBuildDeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	sb := &fakeSandbox{}
-	o.Sandbox, o.KeepWork = sb, true
+	// With --resume too: the failures above left a work folder with no sysroot
+	// in it, which mustn't be resumed in.
+	o.Sandbox, o.KeepWork, o.Resume = sb, true, true
 	if _, err := Recipe(context.Background(), set, set.Recipes["world"], o); err != nil {
 		t.Fatal(err)
 	}
