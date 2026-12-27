@@ -8,7 +8,7 @@ use kalpa_shell::{
     platform::spawn,
     store, sysinfo, Icons, Section, SettingAction, SettingGroup, SettingRow, SettingsWindow,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 type Reader = fn() -> Vec<Group>;
@@ -56,6 +56,26 @@ const SECTIONS: [(&str, &str, Reader); 12] = [
     ("software", "Software", hwinfo::software),
 ];
 
+/// Each section's tile in the sidebar, in the order of SECTIONS.
+const TILES: [u32; 12] = [
+    0x8E8E93,
+    0x5E6AD8,
+    0x2FA36B,
+    0x3D8BF5,
+    0x8E8E93,
+    0x3D8BF5,
+    0xF59E3B,
+    0x22AFA3,
+    0xEB5B8C,
+    0x8E8E93,
+    0xEE5852,
+    0x9A6BE0,
+];
+
+fn rgb(c: u32) -> slint::Color {
+    slint::Color::from_argb_u8(255, (c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
 struct State {
     section: usize,
     message: String,
@@ -86,10 +106,13 @@ fn build(ui: &SettingsWindow, st: &State) {
     let mut groups: Vec<SettingGroup> = read()
         .into_iter()
         .map(|g| SettingGroup {
-            title: g.title.into(),
+            title: sysinfo::sentence_case(&g.title).into(),
             note: g.note.into(),
             rows: ModelRc::new(VecModel::from(
-                g.rows.into_iter().map(|(l, v)| SettingRow { label: l.into(), value: v.into() }).collect::<Vec<_>>(),
+                g.rows
+                    .into_iter()
+                    .map(|(l, v)| SettingRow { label: l.into(), value: v.into(), ..Default::default() })
+                    .collect::<Vec<_>>(),
             )),
             actions: ModelRc::default(),
         })
@@ -101,7 +124,7 @@ fn build(ui: &SettingsWindow, st: &State) {
     }
     groups.push(SettingGroup {
         title: "REPORT".into(),
-        note: "A text file with every section, to keep or send to someone helping you.".into(),
+        note: "A text file with every section, to keep or send to someone helping you".into(),
         rows: ModelRc::default(),
         actions: ModelRc::new(VecModel::from(actions)),
     });
@@ -152,9 +175,27 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         icons.get_power(),
         icons.get_gear(),
     ];
-    ui.set_sections(ModelRc::new(VecModel::from(
-        SECTIONS.iter().zip(section_icons).map(|((_, n, _), i)| Section { name: (*n).into(), icon: i }).collect::<Vec<_>>(),
-    )));
+    let sections = Rc::new(VecModel::from(
+        SECTIONS
+            .iter()
+            .zip(section_icons)
+            .enumerate()
+            .map(|(k, ((_, n, _), i))| Section { name: (*n).into(), icon: i, tile: rgb(TILES[k % TILES.len()]), hidden: false })
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_sections(sections.clone().into());
+    ui.on_search(move |q| {
+        let q = q.trim().to_lowercase();
+        for (k, (_, name, _)) in SECTIONS.iter().enumerate() {
+            if let Some(mut s) = sections.row_data(k) {
+                let hidden = !q.is_empty() && !name.to_lowercase().contains(&q);
+                if s.hidden != hidden {
+                    s.hidden = hidden;
+                    sections.set_row_data(k, s);
+                }
+            }
+        }
+    });
     let start = args
         .iter()
         .position(|a| a == "--section")

@@ -114,6 +114,18 @@ pub struct LayerSpec {
 /// The glass rectangles (x, y, w, h) of a surface of the given size.
 pub type GlassFn = Box<dyn Fn((u32, u32)) -> Vec<(i32, i32, i32, i32)>>;
 
+/// What a layer surface asks of the compositor that can change from frame to
+/// frame: where it takes the pointer (None for all of it; an empty rectangle
+/// for none) and the room it keeps at its edge. The dock's grow as it
+/// magnifies and shrink as it hides.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub input: Option<(i32, i32, i32, i32)>,
+    pub exclusive_zone: i32,
+}
+
+pub type ShapeFn = Box<dyn Fn((u32, u32)) -> Shape>;
+
 pub type Painter = Box<dyn FnMut(&mut [Bgra], u32, u32)>;
 
 enum Content {
@@ -134,10 +146,17 @@ struct Surface {
     effect: Option<ExtBackgroundEffectSurfaceV1>,
     /// The glass rectangles last sent.
     glass_sent: Vec<(i32, i32, i32, i32)>,
+    shape: Option<ShapeFn>,
+    shape_sent: Option<Shape>,
+    margin: (i32, i32, i32, i32),
 }
 
 /// What the shell learns about open windows (zwlr_foreign_toplevel).
 pub type ToplevelCallback = Box<dyn FnMut(&mut AppState, &[crate::toplevels::Toplevel])>;
+
+/// Told where the pointer is on the surface in a namespace (that surface's
+/// own coordinates), and None when it leaves. For surfaces that look at it.
+pub type PointerCallback = Box<dyn FnMut(&'static str, Option<(f32, f32)>)>;
 
 /// Work for the event loop, queued from Slint callbacks (which cannot reach
 /// the Wayland state themselves).
@@ -168,6 +187,7 @@ pub struct AppState {
     pub seat: Option<wl_seat::WlSeat>,
     pub toplevels: crate::toplevels::Toplevels,
     effects: Option<ExtBackgroundEffectManagerV1>,
+    on_pointer: Option<PointerCallback>,
     on_toplevels: Option<ToplevelCallback>,
     actions: Actions,
     quit: Rc<Cell<bool>>,
@@ -214,6 +234,7 @@ impl App {
             seat: None,
             toplevels,
             effects,
+            on_pointer: None,
             on_toplevels: None,
             actions: Actions::default(),
             quit: Rc::new(Cell::new(false)),
@@ -308,6 +329,9 @@ impl AppState {
             glass: spec.glass,
             effect: None,
             glass_sent: Vec::new(),
+            shape: None,
+            shape_sent: None,
+            margin: spec.margin,
         });
     }
 
@@ -332,8 +356,67 @@ impl AppState {
         self.surfaces[i].requested = size;
         let layer = self.surfaces[i].layer.clone();
         layer.set_size(size.0, size.1);
-        self.set_input(&layer, input);
+        if self.surfaces[i].shape.is_some() {
+            // Sent again for the new size.
+            self.surfaces[i].shape_sent = None;
+        } else {
+            self.set_input(&layer, input);
+        }
         layer.commit();
+    }
+
+    pub fn on_pointer(&mut self, cb: PointerCallback) {
+        self.on_pointer = Some(cb);
+    }
+
+    /// Put the surface in `namespace` at new margins (top, right, bottom, left).
+    pub fn move_layer(&mut self, namespace: &str, margin: (i32, i32, i32, i32)) {
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.namespace == namespace) else { return };
+        if s.margin != margin {
+            s.margin = margin;
+            s.layer.set_margin(margin.0, margin.1, margin.2, margin.3);
+            s.layer.commit();
+        }
+    }
+
+    /// The size and scale of the surface in `namespace`, once it has one.
+    pub fn layer_size(&self, namespace: &str) -> Option<((u32, u32), i32)> {
+        self.surfaces.iter().find(|s| s.namespace == namespace && s.configured).map(|s| (s.size, s.scale))
+    }
+
+    /// Have the painter of the surface in `namespace` paint it again.
+    pub fn repaint(&mut self, namespace: &str) {
+        for s in self.surfaces.iter_mut().filter(|s| s.namespace == namespace) {
+            if let Content::Paint { drawn, .. } = &mut s.content {
+                *drawn = (0, 0);
+            }
+        }
+    }
+
+    /// Where the surface in `namespace` takes the pointer, and the room it
+    /// keeps, follow `f` from now on; checked before every frame.
+    pub fn set_shape(&mut self, namespace: &str, f: ShapeFn) {
+        if let Some(s) = self.surfaces.iter_mut().find(|s| s.namespace == namespace) {
+            s.shape = Some(f);
+            s.shape_sent = None;
+        }
+    }
+
+    /// Sends surface `i`'s shape if it changed; true if it did.
+    fn update_shape(&mut self, i: usize) -> bool {
+        let s = &self.surfaces[i];
+        let Some(f) = &s.shape else { return false };
+        let shape = f(s.size);
+        if s.shape_sent.as_ref() == Some(&shape) {
+            return false;
+        }
+        let layer = s.layer.clone();
+        self.set_input(&layer, shape.input);
+        if s.shape_sent.as_ref().map(|o| o.exclusive_zone) != Some(shape.exclusive_zone) {
+            layer.set_exclusive_zone(shape.exclusive_zone);
+        }
+        self.surfaces[i].shape_sent = Some(shape);
+        true
     }
 
     pub fn toplevel_list(&self) -> Vec<crate::toplevels::Toplevel> {
@@ -353,6 +436,20 @@ impl AppState {
     }
 
     fn draw_all(&mut self) {
+        // Glass and shape follow what is drawn: they go with the next commit,
+        // so a surface whose glass or shape changed draws again.
+        for i in 0..self.surfaces.len() {
+            if !self.surfaces[i].configured {
+                continue;
+            }
+            let changed = self.update_glass(i) | self.update_shape(i);
+            if changed {
+                match &self.surfaces[i].content {
+                    Content::Slint(w) => w.request_redraw(),
+                    Content::Paint { .. } => self.surfaces[i].layer.commit(),
+                }
+            }
+        }
         let qh = self.qh.clone();
         for s in self.surfaces.iter_mut() {
             if !s.configured || s.frame_pending {
@@ -409,13 +506,13 @@ impl AppState {
 
     /// Tell the compositor which parts of surface `i` are glass, for its
     /// current size (sent with the next commit).
-    fn update_glass(&mut self, i: usize) {
-        let Some(mgr) = self.effects.clone() else { return };
+    fn update_glass(&mut self, i: usize) -> bool {
+        let Some(mgr) = self.effects.clone() else { return false };
         let s = &mut self.surfaces[i];
-        let Some(f) = &s.glass else { return };
+        let Some(f) = &s.glass else { return false };
         let rects = f(s.size);
         if rects == s.glass_sent {
-            return;
+            return false;
         }
         let surface = s.layer.wl_surface().clone();
         let effect = s.effect.get_or_insert_with(|| mgr.get_background_effect(&surface, &self.qh, GlassData));
@@ -426,6 +523,7 @@ impl AppState {
             effect.set_blur_region(Some(region.wl_region()));
         }
         s.glass_sent = rects;
+        true
     }
 
     /// The glass of the layer surface in `namespace` changed shape.
@@ -654,6 +752,13 @@ impl KeyboardHandler for AppState {
 impl PointerHandler for AppState {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
+            if let (Some(i), Some(cb)) = (self.surface_index(&e.surface), self.on_pointer.as_mut()) {
+                let at = match e.kind {
+                    PointerEventKind::Leave { .. } => None,
+                    _ => Some((e.position.0 as f32, e.position.1 as f32)),
+                };
+                cb(self.surfaces[i].namespace, at);
+            }
             let Some(w) = self.slint_window(&e.surface) else { continue };
             let position = LogicalPosition::new(e.position.0 as f32, e.position.1 as f32);
             let button = |b: u32| match b {

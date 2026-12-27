@@ -1,7 +1,8 @@
-//! Window decorations ("Kalpa Dawn"): a light title bar with round close /
-//! minimize / full-screen buttons on the left and the title centred, rounded
-//! corners (radius 14) and a soft shadow. Drawn with GLES shaders; the title
-//! text is rasterised with Inter into a texture.
+//! Window decorations: a light title bar with the window lights on the left
+//! (close in red, minimise in amber, full screen in green, 12 px, at the
+//! same place as in Kalpa's own apps) and the title centred, rounded corners
+//! and a soft shadow (ADR-0035). Drawn with GLES shaders; the title text is
+//! rasterised with Geist (Inter if Geist is missing) into a texture.
 
 use crate::{grabs::ResizeEdge, state::Kalpa};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
@@ -18,13 +19,15 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
-pub const TITLEBAR: i32 = 38;
-pub const RADIUS: f32 = 14.0;
+pub const TITLEBAR: i32 = 32;
+pub const RADIUS: f32 = 12.0;
 /// How far outside the frame the resize handles reach.
 pub const GRAB_BORDER: i32 = 6;
-const BTN_R: f64 = 11.0;
-const BTN_PITCH: f64 = 30.0;
-const BTN_PAD: f64 = 12.0;
+// The lights: 12 px across, 20 px apart, the first centred 24 px in, as
+// WindowControls in shell/ui/common.slint.
+const BTN_R: f64 = 6.0;
+const BTN_PITCH: f64 = 20.0;
+const BTN_PAD: f64 = 18.0;
 
 /// Do we draw this window's title bar and frame? Wayland windows that asked
 /// for server-side decorations; X11 windows that don't draw their own (and
@@ -99,7 +102,7 @@ pub fn frame_hit(state: &Kalpa, w: &Window, pos: Point<f64, Logical>) -> Option<
             for i in 1..=3u8 {
                 let dx = local.x - button_x(i);
                 let dy = local.y - tb as f64 / 2.0;
-                if dx * dx + dy * dy <= (BTN_R + 3.0) * (BTN_R + 3.0) {
+                if dx * dx + dy * dy <= (BTN_R + 4.0) * (BTN_R + 4.0) {
                     return Some(Hit::Button(i));
                 }
             }
@@ -193,8 +196,10 @@ void main() {
 "#;
 
 /// The title bar: base colour with rounded top corners, a bottom hairline,
-/// and three round buttons on the left: close (a cross), minimize (a minus)
-/// and full screen (two corner wedges).
+/// and the three lights on the left: close (red), minimise (amber) and full
+/// screen (green), grey in a window in the background. Their marks (a
+/// cross, a minus and two corner wedges) show while the pointer is on any of
+/// them, as on a Mac.
 const TITLEBAR_FRAG: &str = r#"
 uniform vec2 size;
 uniform float alpha;
@@ -220,47 +225,52 @@ void main() {
     vec2 half_size = vec2(size_px.x * 0.5, (size_px.y + radius) * 0.5);
     float d = sdRoundRect(p - half_size, half_size, radius);
     float bg_a = clamp(0.5 - d, 0.0, 1.0);
-    vec3 bg = mix(vec3(0.941, 0.929, 0.906), vec3(0.980, 0.980, 0.969), active);
+    // #F2F2F1 in the background, #F7F7F6 in front.
+    vec3 bg = mix(vec3(0.949, 0.949, 0.945), vec3(0.969, 0.969, 0.965), active);
     vec4 col = vec4(bg, 1.0) * bg_a;
     float hl = step(size_px.y - scale, p.y);
-    col = over(vec4(0.110, 0.106, 0.098, 1.0) * 0.07 * hl * bg_a, col);
-    float r = 11.0 * scale;
+    col = over(vec4(0.114, 0.114, 0.122, 1.0) * 0.08 * hl * bg_a, col);
+    float r = 6.0 * scale;
     float cy = size_px.y * 0.5;
+    bool marks = hover > 0.5;
     for (int i = 0; i < 3; i++) {
         float fi = float(i);
-        // Close first, then minimize, then full screen: see button_x.
+        // Close first, then minimise, then full screen: see button_x.
         float slot = (i == 2) ? 0.0 : fi + 1.0;
-        float cx = (12.0 + 11.0 + slot * 30.0) * scale;
+        float cx = (18.0 + 6.0 + slot * 20.0) * scale;
         vec2 q = p - vec2(cx, cy);
-        float a = clamp(0.5 - (length(q) - r), 0.0, 1.0);
-        bool hov = abs(hover - (fi + 1.0)) < 0.5;
-        vec3 fill = vec3(0.925, 0.914, 0.886);
-        if (hov) {
-            fill = (i == 2) ? vec3(0.725, 0.376, 0.239) : vec3(0.871, 0.855, 0.820);
+        float dist = length(q) - r;
+        float a = clamp(0.5 - dist, 0.0, 1.0);
+        // #F45F58, #F7BD3F, #33C25A; #D9D8D6 in a window in the background.
+        vec3 fill = (i == 2) ? vec3(0.957, 0.373, 0.345) : (i == 0) ? vec3(0.969, 0.741, 0.247) : vec3(0.200, 0.761, 0.353);
+        if (active < 0.5 && !marks) {
+            fill = vec3(0.851, 0.847, 0.839);
         }
         col = over(vec4(fill, 1.0) * a, col);
-        float s = 3.6 * scale;
-        float w = 0.7 * scale;
-        float g;
-        if (i == 0) {
-            g = sdSeg(q, vec2(-s, 0.0), vec2(s, 0.0)) - w;
-        } else if (i == 1) {
-            // Two wedges in opposite corners, pointing out.
-            float k = s * 0.9;
-            float l = k * 1.3;
-            vec2 u1 = q + vec2(k);
-            vec2 u2 = vec2(k) - q;
-            float t1 = max(max(-u1.x, -u1.y), (u1.x + u1.y - l) * 0.7071);
-            float t2 = max(max(-u2.x, -u2.y), (u2.x + u2.y - l) * 0.7071);
-            g = min(t1, t2) - w * 0.3;
-        } else {
-            float k = s * 0.85;
-            g = min(sdSeg(q, vec2(-k, -k), vec2(k, k)), sdSeg(q, vec2(-k, k), vec2(k, -k))) - w;
+        // A fine darker edge keeps each light crisp on the pale bar.
+        float ring = clamp(0.5 - abs(dist + 0.5 * scale), 0.0, 1.0) * a;
+        col = over(vec4(0.0, 0.0, 0.0, 1.0) * 0.14 * ring, col);
+        if (marks) {
+            float s = 2.4 * scale;
+            float w = 0.55 * scale;
+            float g;
+            if (i == 0) {
+                g = sdSeg(q, vec2(-s * 1.1, 0.0), vec2(s * 1.1, 0.0)) - w;
+            } else if (i == 1) {
+                // Two wedges in opposite corners, pointing out.
+                float k = s * 1.05;
+                float l = k * 1.35;
+                vec2 u1 = q + vec2(k);
+                vec2 u2 = vec2(k) - q;
+                float t1 = max(max(-u1.x, -u1.y), (u1.x + u1.y - l) * 0.7071);
+                float t2 = max(max(-u2.x, -u2.y), (u2.x + u2.y - l) * 0.7071);
+                g = min(t1, t2);
+            } else {
+                g = min(sdSeg(q, vec2(-s, -s), vec2(s, s)), sdSeg(q, vec2(-s, s), vec2(s, -s))) - w;
+            }
+            float ga = clamp(0.5 - g, 0.0, 1.0) * a;
+            col = over(vec4(0.0, 0.0, 0.0, 1.0) * 0.55 * ga, col);
         }
-        float ga = clamp(0.5 - g, 0.0, 1.0) * a;
-        vec3 gc = (hov && i == 2) ? vec3(1.0) : vec3(0.110, 0.106, 0.098);
-        float go = (hov && i == 2) ? 1.0 : mix(0.45, 0.78, active);
-        col = over(vec4(gc, 1.0) * ga * go, col);
     }
     gl_FragColor = col * alpha * fade;
 }
@@ -377,7 +387,9 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn load() -> Fonts {
+        // Geist, the system's typeface (ADR-0035); Inter if it is missing.
         let mut found = None;
+        let mut inter = None;
         let mut stack = vec![std::path::PathBuf::from("/usr/share/fonts")];
         while let Some(dir) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
@@ -386,18 +398,21 @@ impl Fonts {
                 if p.is_dir() {
                     stack.push(p);
                 } else if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
-                    if n.starts_with("Inter") && !n.contains("Italic") && (n.ends_with(".ttf") || n.ends_with(".otf")) {
+                    let font = !n.contains("Italic") && (n.ends_with(".ttf") || n.ends_with(".otf"));
+                    if font && n.starts_with("Geist") && !n.starts_with("GeistMono") {
                         found = Some(p);
+                    } else if font && n.starts_with("Inter") {
+                        inter = Some(p);
                     }
                 }
             }
         }
-        let title = found.and_then(|p| std::fs::read(&p).ok()).and_then(|d| FontVec::try_from_vec(d).ok()).map(|mut f| {
+        let title = found.or(inter).and_then(|p| std::fs::read(&p).ok()).and_then(|d| FontVec::try_from_vec(d).ok()).map(|mut f| {
             f.set_variation(b"wght", 600.0);
             f
         });
         if title.is_none() {
-            tracing::warn!("Inter not found under /usr/share/fonts: window titles are not drawn");
+            tracing::warn!("neither Geist nor Inter found under /usr/share/fonts: window titles are not drawn");
         }
         Fonts { title }
     }
@@ -462,9 +477,9 @@ pub fn title_texture(fonts: &Fonts, text: &str, scale: f64, max_w: i32, active: 
             });
         }
     }
-    // #1C1B19, dimmed for inactive windows.
-    let (r, g, b) = (28.0f32, 27.0f32, 25.0f32);
-    let op = if active { 0.92 } else { 0.55 };
+    // #1D1D1F, dimmed for inactive windows.
+    let (r, g, b) = (29.0f32, 29.0f32, 31.0f32);
+    let op = if active { 0.86 } else { 0.45 };
     let mut px_data = vec![0u8; w * h * 4];
     for (i, c) in cov.iter().enumerate() {
         let a = c * op;

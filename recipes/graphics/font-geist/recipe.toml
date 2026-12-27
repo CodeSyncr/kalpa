@@ -1,0 +1,18 @@
+name        = "font-geist"
+version     = "1.10.0"
+release     = 1
+license     = ["OFL-1.1"]
+description = "Geist and Geist Mono: Kalpa's interface and code typefaces (ADR-0035)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://github.com/vercel/geist-font/releases/download/v${version}/geist-font-v${version}.zip"
+sha256 = "d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232"
+
+[deps]
+build   = ["python"]
+runtime = ["fontconfig"]
+
+[build]
+system = "custom"
+script = "build.sh"

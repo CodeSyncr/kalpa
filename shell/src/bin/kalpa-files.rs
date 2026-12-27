@@ -29,17 +29,10 @@ fn trash_dir() -> PathBuf {
     data.join("Trash")
 }
 
-/// A folder's colour in the tile view, from the design's palette.
+/// A folder's colour in the tile view: the sand of the nearest hill, paler
+/// for hidden ones (ADR-0047).
 fn folder_tint(name: &str) -> Color {
-    hex(match name {
-        "Documents" => 0x8FB0C9,
-        "Downloads" => 0xE3B27F,
-        "Pictures" => 0xD99A86,
-        "Music" => 0xB4A2CF,
-        "Videos" => 0xA9B8D9,
-        n if n.starts_with('.') => 0xC9C2B4,
-        _ => 0x7FA88A,
-    })
+    hex(if name.starts_with('.') { 0xD3C8B8 } else { 0xDDAE78 })
 }
 
 /// The short type on a document's tile: its extension, as "TXT".

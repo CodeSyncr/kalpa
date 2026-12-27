@@ -16,6 +16,7 @@
 // the time.
 
 import { Tokens } from "tokens.slint";
+import { Motion } from "motion.slint";
 import { Glyph } from "common.slint";
 
 // The time and date the Clock and Calendar icons show.
@@ -24,12 +25,23 @@ export global IconTime {
     in-out property <int> minute: 9;
     in-out property <int> second: 30;
     in-out property <int> day: 24;
-    in-out property <string> weekday: "THU";
+    in-out property <string> weekday: "Thu";
 }
 
 // Path builders, in grid units.
 export global IconPaths {
-    // A four-pointed star with concave sides: the Kalpa sparkle.
+    // A leaf of the wish tree, r from its middle to its tip, pointing along
+    // `a`: Kalpa's own mark (ADR-0047).
+    pure public function leaf(cx: float, cy: float, r: float, a: angle) -> string {
+        return "M " + self.pt(cx, cy, r, a + 180deg)
+            + " C " + self.pt(cx, cy, r * 0.92, a + 232deg) + " " + self.pt(cx, cy, r * 0.74, a - 62deg) + " " + self.pt(cx, cy, r, a)
+            + " C " + self.pt(cx, cy, r * 0.74, a + 62deg) + " " + self.pt(cx, cy, r * 0.92, a + 128deg) + " " + self.pt(cx, cy, r, a + 180deg) + " Z";
+    }
+    // Its vein, from a short stalk.
+    pure public function vein(cx: float, cy: float, r: float, a: angle) -> string {
+        return "M " + self.pt(cx, cy, r * 1.22, a + 180deg) + " L " + self.pt(cx, cy, r * 0.42, a);
+    }
+    // A four-pointed star with concave sides: a wish, in Kalpa's leaves.
     pure public function star(cx: float, cy: float, r: float) -> string {
         return "M " + cx + " " + (cy - r)
             + " C " + (cx + r * 0.1) + " " + (cy - r * 0.38) + " " + (cx + r * 0.38) + " " + (cy - r * 0.1) + " " + (cx + r) + " " + cy
@@ -82,7 +94,7 @@ export global IconPaths {
 
 // A path in the 100-unit grid, over the box (bx, by, bw, bh) of the grid,
 // so a gradient spans the shape and not the whole tile. (dx, dy) moves it.
-component Shape inherits Path {
+export component Shape inherits Path {
     in property <length> u;
     in property <float> bx: 0;
     in property <float> by: 0;
@@ -105,7 +117,7 @@ component Shape inherits Path {
 }
 
 // A circle at (cx, cy) with radius r, in grid units.
-component Dot inherits Rectangle {
+export component Dot inherits Rectangle {
     in property <length> u;
     in property <float> cx;
     in property <float> cy;
@@ -146,12 +158,12 @@ component Art inherits Rectangle {
 
 component FilesArt inherits Art {
     property <string> front: "M 19 45 C 19 42.8 20.8 41 23 41 L 77 41 C 79.2 41 81 42.8 81 45 L 81 73 C 81 75.2 79.2 77 77 77 L 23 77 C 20.8 77 19 75.2 19 73 Z";
-    background: @linear-gradient(180deg, #7CC0F7 0%, #3A86E0 100%);
+    background: @linear-gradient(180deg, #E9BE86 0%, #C68A50 100%);
     // The folder's back, with its tab.
     Shape {
         u: root.u; bx: 19; by: 27; bw: 62; bh: 50;
         commands: "M 19 31 C 19 28.8 20.8 27 23 27 L 39.5 27 C 41.1 27 42.4 27.7 43.3 29 L 46 33 L 77 33 C 79.2 33 81 34.8 81 37 L 81 73 C 81 75.2 79.2 77 77 77 L 23 77 C 20.8 77 19 75.2 19 73 Z";
-        fill: #CCE3FA;
+        fill: #F7E3C6;
     }
     // A sheet in it, which rises on hover.
     Box {
@@ -160,31 +172,44 @@ component FilesArt inherits Art {
         background: #FFFFFF;
     }
     // The front, on a soft line of shadow.
-    Shape { u: root.u; bx: 19; by: 41; bw: 62; bh: 36; dy: 1.2; commands: root.front; fill: #154A8A33; }
+    Shape { u: root.u; bx: 19; by: 41; bw: 62; bh: 36; dy: 1.2; commands: root.front; fill: #6E431833; }
     Shape {
         u: root.u; bx: 19; by: 41; bw: 62; bh: 36;
         commands: root.front;
-        fill: @linear-gradient(180deg, #FFFFFF 0%, #E8F2FD 100%);
+        fill: @linear-gradient(180deg, #FFFFFF 0%, #FBF1E3 100%);
     }
 }
 
 // ------------------------------------------------------------------ Ask Kalpa
 
 component AssistantArt inherits Art {
-    property <float> r: root.hover ? 30 : 27;
-    property <float> s: root.hover ? 10.5 : 8.5;
-    animate r, s { duration: 420ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+    // Two leaves of the wish tree on one stem; they open on hover.
+    property <float> r: root.hover ? 24.5 : 22.5;
+    property <float> s: root.hover ? 15 : 13.5;
+    property <angle> open: root.hover ? 7deg : 0deg;
+    animate r, s, open { duration: 420ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
     background: @linear-gradient(180deg, #4E9C76 0%, #1E5440 100%);
-    Dot { u: root.u; cx: 46; cy: 54; r: 40; background: @radial-gradient(circle, #FFFFFF29 0%, #FFFFFF00 70%); }
     Shape {
-        u: root.u; bx: 14; by: 22; bw: 64; bh: 64;
-        commands: IconPaths.star(46, 54, root.r);
+        u: root.u; bx: 26; by: 40; bw: 40; bh: 44;
+        commands: "M 47 81 C 47 71 46 65 44.5 58";
+        stroke: #DDF1E5;
+        stroke-width: 3.6 * root.u;
+    }
+    Shape {
+        u: root.u; bx: 10; by: 10; bw: 84; bh: 72;
+        commands: IconPaths.leaf(56, 40, root.r, -58deg + root.open);
         fill: @linear-gradient(180deg, #FFFFFF 0%, #DDF1E5 100%);
     }
     Shape {
-        u: root.u; bx: 60; by: 16; bw: 24; bh: 24;
-        commands: IconPaths.star(72, 28, root.s);
-        fill: #FFFFFF;
+        u: root.u; bx: 10; by: 10; bw: 84; bh: 72;
+        commands: IconPaths.leaf(33, 55, root.s, -142deg - root.open);
+        fill: @linear-gradient(180deg, #DDF1E5 0%, #B9DFC8 100%);
+    }
+    if root.fine: Shape {
+        u: root.u; bx: 10; by: 10; bw: 84; bh: 72;
+        commands: IconPaths.vein(56, 40, root.r, -58deg + root.open);
+        stroke: #4E9C76;
+        stroke-width: 1.8 * root.u;
     }
 }
 
@@ -323,10 +348,10 @@ component StoreArt inherits Art {
         commands: root.bag;
         fill: @linear-gradient(180deg, #FFFFFF 0%, #F6E7DF 100%);
     }
-    // Kalpa's star on it.
+    // Kalpa's leaf on it.
     Shape {
         u: root.u; bx: 39; by: 49; bw: 22; bh: 22; dy: root.lift;
-        commands: IconPaths.star(50, 60, 10.5);
+        commands: IconPaths.leaf(50, 60, 11.5, -52deg);
         fill: #D9694A;
     }
 }
@@ -477,9 +502,8 @@ component CalendarArt inherits Art {
         height: 17 * root.u;
         text: IconTime.weekday;
         font-family: Tokens.font-ui;
-        font-size: 15 * root.u;
-        font-weight: 700;
-        letter-spacing: 0.5 * root.u;
+        font-size: 16 * root.u;
+        font-weight: 600;
         color: #D9694A;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -609,7 +633,7 @@ component ShortcutsArt inherits Art {
     Box { u: root.u; bx: 41 + root.s; by: 41 + root.s; bw: 38; bh: 38; br: 10; background: #FFFFFF; }
     Shape {
         u: root.u; bx: 46; by: 46; bw: 32; bh: 32;
-        commands: IconPaths.star(60 + root.s, 60 + root.s, 9.5);
+        commands: IconPaths.leaf(60 + root.s, 60 + root.s, 11, -52deg);
         fill: #D9694A;
     }
 }
@@ -633,6 +657,8 @@ export component AppIcon inherits Rectangle {
     in property <bool> filled;
     property <length> u: root.width / 100;
     property <length> r: root.width * 0.225;
+    // With Reduce motion on, the drawings hold still.
+    property <bool> live: root.hover && !Motion.reduced;
     width: 56px;
     height: 56px;
 
@@ -651,22 +677,22 @@ export component AppIcon inherits Rectangle {
     Rectangle {
         border-radius: root.r;
         clip: true;
-        if root.kind == "files": FilesArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "assistant": AssistantArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "browser": BrowserArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "terminal": TerminalArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "text": TextArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "store": StoreArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "games": GamesArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "setu": SetuArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "settings": SettingsArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "calculator": CalculatorArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "clock": ClockArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "calendar": CalendarArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "activity": ActivityArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "sysinfo": SysinfoArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "disks": DisksArt { u: root.u; hover: root.hover; pressed: root.pressed; }
-        if root.kind == "shortcuts": ShortcutsArt { u: root.u; hover: root.hover; pressed: root.pressed; }
+        if root.kind == "files": FilesArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "assistant": AssistantArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "browser": BrowserArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "terminal": TerminalArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "text": TextArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "store": StoreArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "games": GamesArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "setu": SetuArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "settings": SettingsArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "calculator": CalculatorArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "clock": ClockArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "calendar": CalendarArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "activity": ActivityArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "sysinfo": SysinfoArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "disks": DisksArt { u: root.u; hover: root.live; pressed: root.pressed; }
+        if root.kind == "shortcuts": ShortcutsArt { u: root.u; hover: root.live; pressed: root.pressed; }
 
         // Any other app: its colour, lit from above, and its icon or initial.
         if root.kind == "": Rectangle {

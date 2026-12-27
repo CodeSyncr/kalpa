@@ -58,6 +58,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new()?;
     let quit = app.quit_flag();
     let ui = ControlCentre::new()?;
+    ui.global::<kalpa_shell::Motion>().set_reduced(kalpa_shell::prefs::load().desktop.reduce_motion);
     let m = ui.global::<ControlMetrics>();
     let (w, h, margin) = (m.get_width() as u32, m.get_height() as u32, m.get_margin() as i32);
     app.add_slint_layer(LayerSpec {

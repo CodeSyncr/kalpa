@@ -23,6 +23,7 @@ fetch() { # recipe, then the zip members to keep
     done
 }
 
+fetch font-geist "geist-font/Geist/variable/Geist\\[wght\\].ttf" "geist-font/GeistMono/variable/GeistMono\\[wght\\].ttf"
 fetch font-inter "InterVariable.ttf"
 fetch font-fraunces "UnderCaseType_Fraunces_1.000/Fonts - Desktop/Fraunces\\[SOFT,WONK,opsz,wght\\].ttf"
 fetch font-jetbrains-mono "fonts/ttf/JetBrainsMono-Regular.ttf" "fonts/ttf/JetBrainsMono-Medium.ttf" "fonts/ttf/JetBrainsMono-Bold.ttf"

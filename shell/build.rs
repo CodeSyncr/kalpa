@@ -14,9 +14,9 @@ fn main() {
     println!("cargo:rerun-if-changed=ui");
 
     // The apps use a few standard widgets (list, text editor, scroll view);
-    // the light Fluent style is the closest to Dawn.
+    // the light Cupertino style is the closest to Kalpa's look (ADR-0035).
     let config = slint_build::CompilerConfiguration::new()
         .with_include_paths(vec![out.clone()])
-        .with_style("fluent-light".into());
+        .with_style("cupertino-light".into());
     slint_build::compile_with_config("ui/main.slint", config).expect("compiling the Slint UI");
 }

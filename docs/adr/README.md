@@ -39,10 +39,13 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0032](0032-go-toolchain.md) | Go as a Kalpa package | Accepted |
 | [0033](0033-kalpa-browser-speed-and-memory.md) | Kalpa Browser's speed and memory on the Mac | Accepted |
 | [0034](0034-kalpa-glass-and-app-icons.md) | Kalpa Glass, and an icon drawn for each of Kalpa's apps | Accepted |
+| [0035](0035-second-look-geist-and-dock-settings.md) | The second look: Geist, one place for the window lights, and a dock you can set | Accepted |
 | [0036](0036-game-mode.md) | Game Mode, one compositor with a switch, and kalpa-hw | Accepted |
 | [0037](0037-kalpa-browser-look-menu-and-ad-blocking.md) | Kalpa Browser's new look, its own menu, and ad blocking | Accepted |
 | [0038](0038-controller-stack.md) | The controller stack: kalpa-pad, and a library for a controller | Accepted |
 | [0039](0039-easylist-and-ad-popups.md) | EasyList in Kalpa Browser, and no ad pop-ups | Accepted |
 | [0040](0040-quick-access-overlay.md) | The Quick Access overlay, and settings that follow the game | Accepted |
+| [0041](0041-characters-and-a-living-sky.md) | Kalpa's characters, and a sky that follows the time | Accepted |
 | [0042](0042-refresh-rate-and-upscaling.md) | Refresh rate and upscaling in Game Mode | Accepted |
 | [0043](0043-hdr-in-game-mode.md) | HDR in Game Mode | Accepted |
+| [0047](0047-springs-reduced-motion-and-the-leaf.md) | Springs, Reduce motion, and the wish tree's leaf | Accepted |

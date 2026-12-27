@@ -1,12 +1,14 @@
 //! kalpa-settings, Settings: what this machine is and how it is set up, the
-//! keyboard layout, and Restart / Shut down. `kalpa-settings [--section
-//! about|network|display|keyboard|time|storage|power]`.
+//! dock and the desktop, the keyboard layout, and Restart / Shut down.
+//! `kalpa-settings [--section about|network|display|dock|keyboard|time|storage|power]`.
 
 use chrono::Local;
 use kalpa_shell::{
-    platform::spawn, sysinfo, Icons, Section, SettingAction, SettingGroup, SettingRow, SettingsWindow,
+    platform::spawn,
+    prefs::{self, DOCK_MAX, DOCK_MIN, MAGNIFIED_MAX},
+    sysinfo, Icons, Section, SettingAction, SettingGroup, SettingRow, SettingsWindow,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -14,14 +16,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SECTIONS: [(&str, &str); 7] = [
-    ("about", "About"),
-    ("network", "Network"),
-    ("display", "Display"),
-    ("keyboard", "Keyboard"),
-    ("time", "Date & Time"),
-    ("storage", "Storage"),
-    ("power", "Power"),
+// id, name, the words a search finds it by, and its tile.
+const SECTIONS: [(&str, &str, &str, u32); 8] = [
+    ("about", "About", "kalpa version build computer name processor memory", 0x8E8E93),
+    ("network", "Network", "wi-fi wifi ethernet internet ip address router", 0x3D8BF5),
+    ("display", "Display", "screen resolution scale", 0x3D8BF5),
+    ("dock", "Desktop & Dock", "dock size magnification hide indicators widgets desktop", 0x1D1D1F),
+    ("keyboard", "Keyboard", "layout repeat keys", 0x8E8E93),
+    ("time", "Date & Time", "clock time zone date", 0x8E8E93),
+    ("storage", "Storage", "disk space files", 0x8E8E93),
+    ("power", "Power", "restart shut down session uptime", 0x2FA36B),
 ];
 
 const LAYOUTS: [(&str, &str, &str); 5] = [
@@ -33,7 +37,58 @@ const LAYOUTS: [(&str, &str, &str); 5] = [
 ];
 
 fn row(label: &str, value: impl Into<String>) -> SettingRow {
-    SettingRow { label: label.into(), value: value.into().into() }
+    SettingRow { label: label.into(), value: value.into().into(), ..Default::default() }
+}
+
+fn switch(id: &str, label: &str, on: bool, hint: &str) -> SettingRow {
+    SettingRow { label: label.into(), kind: "switch".into(), id: id.into(), on, hint: hint.into(), ..Default::default() }
+}
+
+fn slider(id: &str, label: &str, level: f32, ends: (&str, &str), disabled: bool) -> SettingRow {
+    SettingRow {
+        label: label.into(),
+        kind: "slider".into(),
+        id: id.into(),
+        level: level.clamp(0.0, 1.0),
+        low: ends.0.into(),
+        high: ends.1.into(),
+        disabled,
+        ..Default::default()
+    }
+}
+
+fn rgb(c: u32) -> Color {
+    Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Settings ▸ Desktop & Dock: a switch or a slider moved.
+fn set_pref(id: &str, on: Option<bool>, level: Option<f32>) -> std::io::Result<()> {
+    let mut p = prefs::load();
+    let at = |lo: u32, hi: u32| level.map(|v| lo + ((hi - lo) as f32 * v.clamp(0.0, 1.0)).round() as u32);
+    match (id, on) {
+        ("dock.magnify", Some(v)) => p.dock.magnify = v,
+        ("dock.autohide", Some(v)) => p.dock.autohide = v,
+        ("dock.animate", Some(v)) => p.dock.animate = v,
+        ("dock.indicators", Some(v)) => p.dock.indicators = v,
+        ("desktop.widgets", Some(v)) => p.desktop.widgets = v,
+        ("desktop.characters", Some(v)) => p.desktop.characters = v,
+        ("desktop.reduce-motion", Some(v)) => p.desktop.reduce_motion = v,
+        ("dock.size", _) => {
+            if let Some(v) = at(DOCK_MIN, DOCK_MAX) {
+                // The magnified size keeps its lead over the tiles.
+                let lead = p.dock.magnified_size.saturating_sub(p.dock.size);
+                p.dock.size = v;
+                p.dock.magnified_size = v + lead;
+            }
+        }
+        ("dock.magnified", _) => {
+            if let Some(v) = at(DOCK_MIN, MAGNIFIED_MAX) {
+                p.dock.magnified_size = v;
+            }
+        }
+        _ => return Ok(()),
+    }
+    prefs::save(&p.clamped())
 }
 
 fn act(id: &str, label: &str, icon: SharedString, primary: bool, danger: bool) -> SettingAction {
@@ -147,7 +202,7 @@ struct State {
 
 fn build(ui: &SettingsWindow, st: &State) {
     let icons = ui.global::<Icons>();
-    let (id, name) = SECTIONS[st.section];
+    let (id, name, _, _) = SECTIONS[st.section];
     ui.set_heading(name.into());
     ui.set_hero(id == "about");
     let mut groups = Vec::new();
@@ -168,7 +223,7 @@ fn build(ui: &SettingsWindow, st: &State) {
                 .into(),
             );
             groups.push(group(
-                "THIS COMPUTER",
+                "This computer",
                 vec![
                     row("Name", sysinfo::hostname()),
                     row("Processor", sysinfo::processor()),
@@ -188,7 +243,7 @@ fn build(ui: &SettingsWindow, st: &State) {
                 sw.push(row("Build", build));
             }
             groups.push(group(
-                "SOFTWARE",
+                "Software",
                 sw,
                 vec![],
                 "Kalpa's own files are signed and read-only. Updates replace them whole, and if one fails, Kalpa goes back to the version before.",
@@ -224,10 +279,10 @@ fn build(ui: &SettingsWindow, st: &State) {
                 if !i.speed.is_empty() {
                     rows.push(row("Speed", i.speed.clone()));
                 }
-                groups.push(group(if i.wifi { "WI-FI" } else { "ETHERNET" }, rows, vec![], ""));
+                groups.push(group(if i.wifi { "Wi-Fi" } else { "Ethernet" }, rows, vec![], ""));
             }
             groups.push(group(
-                "INTERNET",
+                "Internet",
                 vec![row("Router", sysinfo::default_gateway().unwrap_or_else(|| "None".into()))],
                 vec![],
                 "Kalpa sets up wired networks by itself. Wi-Fi settings come in a later preview.",
@@ -253,7 +308,7 @@ fn build(ui: &SettingsWindow, st: &State) {
                     },
                 },
             ));
-            groups.push(group("", rows, vec![], "Changing the resolution and scale here comes in a later preview."));
+            groups.push(group("", rows, vec![], "Changing the resolution and scale here comes in a later preview"));
         }
         "keyboard" => {
             let cfg = compositor_config();
@@ -271,15 +326,43 @@ fn build(ui: &SettingsWindow, st: &State) {
                 "",
             ));
             groups.push(group(
-                "LAYOUT",
+                "Layout",
                 vec![],
                 LAYOUTS
                     .iter()
                     .map(|(l, v, n)| act(&format!("layout:{l}:{v}"), n, SharedString::new(), *l == layout && *v == variant, false))
                     .collect(),
-                "A new layout takes effect when the session restarts.",
+                "A new layout takes effect when the session restarts",
             ));
             groups.push(group("", vec![], vec![act("session", "Restart session", icons.get_restart(), false, false)], ""));
+        }
+        "dock" => {
+            let p = prefs::load();
+            let d = &p.dock;
+            let span = |v: u32, lo: u32, hi: u32| (v.saturating_sub(lo)) as f32 / (hi - lo) as f32;
+            groups.push(group(
+                "Dock",
+                vec![
+                    slider("dock.size", "Size", span(d.size, DOCK_MIN, DOCK_MAX), ("Small", "Large"), false),
+                    switch("dock.magnify", "Magnification", d.magnify, "Tiles grow as the pointer passes over them"),
+                    slider("dock.magnified", "Magnified size", span(d.magnified_size, DOCK_MIN, MAGNIFIED_MAX), ("Small", "Large"), !d.magnify),
+                    switch("dock.autohide", "Hide the dock until it's needed", d.autohide, ""),
+                    switch("dock.animate", "Animate opening apps", d.animate, ""),
+                    switch("dock.indicators", "Show indicators for open apps", d.indicators, ""),
+                ],
+                vec![],
+                "Right-clicking the dock opens these settings",
+            ));
+            groups.push(group(
+                "Desktop",
+                vec![
+                    switch("desktop.widgets", "Show widgets", p.desktop.widgets, "The clock, this month and Ask Kalpa"),
+                    switch("desktop.characters", "Show characters", p.desktop.characters, "Kalpa, Surya and Chandra, and a sky that follows the time"),
+                    switch("desktop.reduce-motion", "Reduce motion", p.desktop.reduce_motion, "Things change in place, and the dock doesn't magnify"),
+                ],
+                vec![],
+                "",
+            ));
         }
         "time" => {
             let now = Local::now();
@@ -292,7 +375,7 @@ fn build(ui: &SettingsWindow, st: &State) {
                     row("Clock", if sysinfo::clock_synced() { "Set from the internet" } else { "Not synchronised yet" }),
                 ],
                 vec![],
-                "The time zone is set when Kalpa is installed.",
+                "The time zone is set when Kalpa is installed",
             ));
         }
         "storage" => {
@@ -303,20 +386,20 @@ fn build(ui: &SettingsWindow, st: &State) {
                 rows.push(row("Available", sysinfo::human_size(free)));
                 rows.push(row("Size", sysinfo::human_size(total)));
             }
-            groups.push(group("YOUR FILES AND APPS", rows, vec![act("files", "Open Home in Files", icons.get_folder(), false, false)], ""));
+            groups.push(group("Your files and apps", rows, vec![act("files", "Open Home in Files", icons.get_folder(), false, false)], ""));
             if let Some((total, _)) = sysinfo::disk("/usr") {
                 groups.push(group(
-                    "SYSTEM",
+                    "System",
                     vec![row("Kalpa itself", sysinfo::human_size(total))],
                     vec![],
-                    "Kalpa's own files are read-only and checked as they are read; updates replace them whole.",
+                    "Kalpa's own files are read-only and checked as they are read; updates replace them whole",
                 ));
             }
         }
         _ => {
             let armed = st.armed.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(a, _)| a.as_str());
             groups.push(group(
-                "THIS COMPUTER",
+                "This computer",
                 vec![row("Turned on", format!("{} ago", sysinfo::human_duration(sysinfo::uptime())))],
                 vec![
                     act("power:reboot", if armed == Some("power:reboot") { "Restart now" } else { "Restart" }, icons.get_restart(), armed == Some("power:reboot"), false),
@@ -331,10 +414,10 @@ fn build(ui: &SettingsWindow, st: &State) {
                 "",
             ));
             groups.push(group(
-                "SESSION",
+                "Session",
                 vec![],
                 vec![act("session", "Restart session", icons.get_restart(), false, false)],
-                "Closes every app and starts the desktop again.",
+                "Closes every app and starts the desktop again",
             ));
         }
     }
@@ -355,6 +438,7 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ui = SettingsWindow::new()?;
+    ui.global::<kalpa_shell::Motion>().set_reduced(kalpa_shell::prefs::load().desktop.reduce_motion);
     // Only works once Slint's platform exists, and before the window shows.
     slint::set_xdg_app_id("org.kalpa.settings")?;
     let icons = ui.global::<Icons>();
@@ -362,20 +446,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         icons.get_info(),
         icons.get_wired(),
         icons.get_display(),
+        icons.get_dock(),
         icons.get_keyboard(),
         icons.get_clock(),
         icons.get_drive(),
         icons.get_power(),
     ];
-    ui.set_sections(ModelRc::new(VecModel::from(
-        SECTIONS.iter().zip(section_icons).map(|((_, n), i)| Section { name: (*n).into(), icon: i }).collect::<Vec<_>>(),
-    )));
+    let sections = Rc::new(VecModel::from(
+        SECTIONS
+            .iter()
+            .zip(section_icons)
+            .map(|((_, n, _, tile), i)| Section { name: (*n).into(), icon: i, tile: rgb(*tile), hidden: false })
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_sections(sections.clone().into());
+    // The search keeps the sections whose name or words match.
+    ui.on_search(move |q| {
+        let q = q.trim().to_lowercase();
+        for (k, (_, name, words, _)) in SECTIONS.iter().enumerate() {
+            if let Some(mut s) = sections.row_data(k) {
+                let hidden = !q.is_empty() && !name.to_lowercase().contains(&q) && !words.contains(&q);
+                if s.hidden != hidden {
+                    s.hidden = hidden;
+                    sections.set_row_data(k, s);
+                }
+            }
+        }
+    });
     let args: Vec<String> = std::env::args().collect();
     let start = args
         .iter()
         .position(|a| a == "--section")
         .and_then(|i| args.get(i + 1))
-        .and_then(|s| SECTIONS.iter().position(|(id, _)| id == s))
+        .and_then(|s| SECTIONS.iter().position(|(id, ..)| id == s))
         .unwrap_or(0);
     let state = Rc::new(RefCell::new(State { section: start, armed: None, message: String::new() }));
     ui.set_current(start as i32);
@@ -434,6 +537,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             build(&ui, &st);
         });
     }
+    // Desktop & Dock: saved at once; the shell picks it up.
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_toggle(move |id, on| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            st.message = match set_pref(&id, Some(on), None) {
+                Ok(()) => String::new(),
+                Err(e) => format!("Couldn't save it: {e}"),
+            };
+            build(&ui, &st);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_level(move |id, v| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            st.message = match set_pref(&id, None, Some(v)) {
+                Ok(()) => String::new(),
+                Err(e) => format!("Couldn't save it: {e}"),
+            };
+            build(&ui, &st);
+        });
+    }
 
     // Keep the time, addresses and uptime current.
     let tick = Timer::default();
@@ -447,7 +577,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     st.armed = None;
                     st.message.clear();
                 }
-                build(&ui, &st);
+                // Only what changes by itself; a slider being dragged stays.
+                if matches!(SECTIONS[st.section].0, "network" | "time" | "power") {
+                    build(&ui, &st);
+                }
             }
         });
     }

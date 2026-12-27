@@ -2,6 +2,7 @@
 // src/bin/kalpa-clock.rs; alarms ring from the shell even when Clock is closed.
 
 import { Tokens } from "tokens.slint";
+import { Kalpa } from "characters.slint";
 import { Icons } from "icons.slint";
 import { Glyph, KButton, IconButton, Card, Field, SectionLabel } from "common.slint";
 import { AppBar, Segmented, Switch, Stepper } from "kit.slint";
@@ -160,7 +161,7 @@ export component ClockWindow inherits Window {
                     }
                     Text {
                         text: root.local-place;
-                        font-size: 12.5px;
+                        font-size: 13px;
                         color: Tokens.secondary;
                         horizontal-alignment: right;
                     }
@@ -183,7 +184,7 @@ export component ClockWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
-                            Text { text: m.name; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: m.name; font-size: 13px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
                             Text { text: m.time; font-size: 13px; color: Tokens.secondary; vertical-alignment: center; }
                         }
                         mta := TouchArea { clicked => { root.add-city(i); } }
@@ -273,11 +274,11 @@ export component ClockWindow inherits Window {
                                     text: a.time;
                                     font-family: Tokens.font-display;
                                     font-size: 28px;
-                                    color: a.enabled ? Tokens.text : Tokens.tertiary;
+                                    color: a.enabled ? Tokens.text : Tokens.disabled;
                                 }
                                 Text {
                                     text: (a.label != "" ? a.label + " · " : "") + a.days;
-                                    font-size: 12.5px;
+                                    font-size: 13px;
                                     color: Tokens.secondary;
                                 }
                             }
@@ -312,7 +313,7 @@ export component ClockWindow inherits Window {
                 alignment: start;
                 VerticalLayout {
                     spacing: 4px;
-                    SectionLabel { text: "HOUR"; }
+                    SectionLabel { text: "Hour"; }
                     Stepper {
                         text: root.edit-hour;
                         up => { root.hour-step(1); }
@@ -321,7 +322,7 @@ export component ClockWindow inherits Window {
                 }
                 VerticalLayout {
                     spacing: 4px;
-                    SectionLabel { text: "MINUTE"; }
+                    SectionLabel { text: "Minute"; }
                     Stepper {
                         text: root.edit-minute;
                         up => { root.minute-step(1); }
@@ -331,7 +332,7 @@ export component ClockWindow inherits Window {
             }
             VerticalLayout {
                 spacing: 4px;
-                SectionLabel { text: "LABEL"; }
+                SectionLabel { text: "Label"; }
                 Field {
                     placeholder: "Alarm";
                     text <=> root.edit-label;
@@ -339,7 +340,7 @@ export component ClockWindow inherits Window {
             }
             VerticalLayout {
                 spacing: 6px;
-                SectionLabel { text: "REPEAT"; }
+                SectionLabel { text: "Repeat"; }
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
@@ -415,9 +416,9 @@ export component ClockWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
-                            Text { text: l.name; font-size: 13.5px; color: Tokens.secondary; vertical-alignment: center; horizontal-stretch: 1; }
-                            Text { text: l.split; font-family: Tokens.font-mono; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
-                            Text { text: l.total; font-family: Tokens.font-mono; font-size: 13.5px; color: Tokens.tertiary; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
+                            Text { text: l.name; font-size: 13px; color: Tokens.secondary; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: l.split; font-family: Tokens.font-mono; font-size: 13px; color: Tokens.text; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
+                            Text { text: l.total; font-family: Tokens.font-mono; font-size: 13px; color: Tokens.tertiary; vertical-alignment: center; width: 130px; horizontal-alignment: right; }
                         }
                     }
                 }
@@ -453,7 +454,7 @@ export component ClockWindow inherits Window {
                         height: 32px;
                         border-radius: 16px;
                         background: pta.has-hover ? Tokens.control-hover : Tokens.control;
-                        Text { text: p + " min"; font-size: 12.5px; color: Tokens.text; }
+                        Text { text: p + " min"; font-size: 13px; color: Tokens.text; }
                         pta := TouchArea { clicked => { root.tm-preset(p); } }
                     }
                 }
@@ -517,19 +518,17 @@ export component RingWindow inherits Window {
     callback snooze();
     title: "Alarm";
     preferred-width: 380px;
-    preferred-height: 300px;
+    preferred-height: 350px;
     background: Tokens.base;
     default-font-family: Tokens.font-ui;
     VerticalLayout {
         padding: 28px;
         spacing: 10px;
         alignment: center;
-        Glyph {
-            x: (parent.width - self.width) / 2;
-            width: 40px;
-            height: 40px;
-            icon: Icons.clock;
-            tint: Tokens.accent;
+        // Kalpa hops until you answer.
+        HorizontalLayout {
+            alignment: center;
+            Kalpa { width: 84px; excited: true; }
         }
         Text {
             text: root.time;

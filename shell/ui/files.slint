@@ -4,8 +4,9 @@
 // in src/bin/kalpa-files.rs.
 
 import { Tokens } from "tokens.slint";
+import { Kalpa } from "characters.slint";
 import { Icons } from "icons.slint";
-import { Glyph, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea, KButton } from "common.slint";
+import { Glyph, IconButton, SidebarItem, SectionLabel, Field, WindowControls, MoveArea, KButton, SidebarMetrics } from "common.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 
 export struct FileRow {
@@ -30,7 +31,7 @@ export struct Place {
 }
 
 component Column inherits Text {
-    font-size: 12.5px;
+    font-size: 13px;
     color: Tokens.secondary;
     vertical-alignment: center;
     overflow: elide;
@@ -140,14 +141,14 @@ component MenuRow inherits Rectangle {
         Text {
             text: root.text;
             font-size: 13px;
-            color: !root.enabled ? Tokens.tertiary : ta.has-hover ? #FFFFFF : Tokens.text;
+            color: !root.enabled ? Tokens.disabled : ta.has-hover ? #FFFFFF : Tokens.text;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
         Text {
             text: root.shortcut;
-            font-size: 11.5px;
-            color: !root.enabled ? Tokens.tertiary : ta.has-hover ? #FFFFFFCC : Tokens.tertiary;
+            font-size: 12px;
+            color: !root.enabled ? Tokens.disabled : ta.has-hover ? #FFFFFFCC : Tokens.tertiary;
             vertical-alignment: center;
         }
     }
@@ -319,7 +320,7 @@ export component FilesWindow inherits Window {
         HorizontalLayout {
             // Sidebar, the window's full height.
             Rectangle {
-                width: 212px;
+                width: SidebarMetrics.width;
                 background: Tokens.sidebar;
                 MoveArea {
                     height: 52px;
@@ -327,17 +328,13 @@ export component FilesWindow inherits Window {
                     start-move => { root.win-move(); }
                     toggle-maximize => { root.win-maximize(); }
                 }
-                // Close, minimise and full screen, at the top left.
-                HorizontalLayout {
-                    y: 0;
-                    height: 52px;
-                    padding-left: 16px;
-                    alignment: start;
-                    WindowControls {
-                        close => { root.win-close(); }
-                        minimize => { root.win-minimize(); }
-                        fullscreen => { root.win-fullscreen(); }
-                    }
+                // Close, minimise and full screen: where every window has them.
+                WindowControls {
+                    x: 18px;
+                    y: 20px;
+                    close => { root.win-close(); }
+                    minimize => { root.win-minimize(); }
+                    fullscreen => { root.win-fullscreen(); }
                 }
                 Rectangle {
                     x: parent.width - 1px;
@@ -349,7 +346,7 @@ export component FilesWindow inherits Window {
                     padding-top: 52px;
                     spacing: 2px;
                     SectionLabel {
-                        text: "FAVOURITES";
+                        text: "Favourites";
                     }
                     Rectangle { height: 6px; }
                     for p[i] in root.favourites: SidebarItem {
@@ -363,7 +360,7 @@ export component FilesWindow inherits Window {
                     }
                     Rectangle { height: 16px; }
                     SectionLabel {
-                        text: "LOCATIONS";
+                        text: "Locations";
                     }
                     Rectangle { height: 6px; }
                     for p[i] in root.locations: SidebarItem {
@@ -382,9 +379,10 @@ export component FilesWindow inherits Window {
             VerticalLayout {
                 horizontal-stretch: 1;
 
-                // Toolbar: also the window's handle.
+                // Toolbar: also the window's handle, as tall as the
+                // sidebar's head.
                 Rectangle {
-                    height: 56px;
+                    height: 52px;
                     MoveArea {
                         start-move => { root.win-move(); }
                         toggle-maximize => { root.win-maximize(); }
@@ -585,7 +583,7 @@ export component FilesWindow inherits Window {
                                     width: parent.width - 12px;
                                     height: Math.min(self.preferred-height, 32px);
                                     text: r.name;
-                                    font-size: 12.5px;
+                                    font-size: 13px;
                                     font-weight: 500;
                                     color: i == root.selected ? #FFFFFF : Tokens.text;
                                     horizontal-alignment: center;
@@ -606,7 +604,7 @@ export component FilesWindow inherits Window {
                                     x: 5px;
                                     width: parent.width - 10px;
                                     text: r.name;
-                                    font-size: 12.5px;
+                                    font-size: 13px;
                                     color: Tokens.text;
                                     horizontal-alignment: center;
                                     selection-background-color: Tokens.accent-soft;
@@ -701,7 +699,7 @@ export component FilesWindow inherits Window {
                                         }
                                         if root.renaming != i: Text {
                                             text: r.name;
-                                            font-size: 13.5px;
+                                            font-size: 13px;
                                             color: r.dimmed ? Tokens.secondary : Tokens.text;
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -719,7 +717,7 @@ export component FilesWindow inherits Window {
                                                 x: 6px;
                                                 width: parent.width - 12px;
                                                 text: r.name;
-                                                font-size: 13.5px;
+                                                font-size: 13px;
                                                 color: Tokens.text;
                                                 selection-background-color: Tokens.accent-soft;
                                                 single-line: true;
@@ -754,7 +752,15 @@ export component FilesWindow inherits Window {
                         }
                     }
 
+                    if root.rows.length == 0: Kalpa {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height / 2 - self.height - 6px;
+                        width: 92px;
+                    }
                     if root.rows.length == 0: Text {
+                        y: parent.height / 2 + 6px;
+                        height: 24px;
+                        width: parent.width;
                         text: root.empty-text;
                         font-size: 14px;
                         color: Tokens.tertiary;

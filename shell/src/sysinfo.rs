@@ -380,3 +380,27 @@ pub fn compositor_pid() -> Option<i32> {
     }
     None
 }
+
+/// "SOUND CARDS" as "Sound cards", for group titles written in capitals;
+/// names that are acronyms keep theirs.
+pub fn sentence_case(s: &str) -> String {
+    if s.chars().any(|c| c.is_lowercase()) {
+        return s.to_string();
+    }
+    const KEEP: [&str; 10] = ["BIOS", "UEFI", "NVIDIA", "QEMU", "USB", "CPU", "GPU", "PCI", "IP", "OS"];
+    let words: Vec<String> = s
+        .split(' ')
+        .map(|w| match w {
+            w if KEEP.contains(&w) => w.to_string(),
+            "KALPA" => "Kalpa".into(),
+            "WI-FI" => "Wi-Fi".into(),
+            w => w.to_lowercase(),
+        })
+        .collect();
+    let joined = words.join(" ");
+    let mut c = joined.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => joined,
+    }
+}

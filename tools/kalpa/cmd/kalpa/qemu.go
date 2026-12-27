@@ -158,8 +158,12 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 		if zoom {
 			display = []string{"-display", "cocoa,zoom-to-fit=on,full-screen=on"}
 		}
+		// Sound plays through the Mac. Output only, so macOS never asks to use
+		// the microphone; without a window it goes nowhere.
+		sound := "coreaudio"
 		if *headless {
 			display = []string{"-display", "none"}
+			sound = "none"
 		}
 		// The disk file may sit on a drive that drops out while the Mac
 		// sleeps: on a host read or write error the VM pauses instead of
@@ -172,6 +176,7 @@ func cmdQemu(args []string, stdout, stderr io.Writer) error {
 			"-device", "virtio-rng-pci",
 			"-device", fmt.Sprintf("virtio-gpu-pci,xres=%d,yres=%d", xres, yres),
 			"-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet",
+			"-audiodev", sound+",id=sound", "-device", "intel-hda", "-device", "hda-output,audiodev=sound",
 			"-monitor", "unix:"+monitor+",server=on,wait=off",
 			"-qmp", "unix:"+filepath.Join(work, "qmp.sock")+",server=on,wait=off",
 			"-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console="+serial+",,115200"+pin+qemuEscape(" "+*extra))

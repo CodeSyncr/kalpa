@@ -131,7 +131,7 @@ export component CalculatorWindow inherits Window {
                             HorizontalLayout {
                                 if root.mode == 1: Text {
                                     text: root.angle;
-                                    font-size: 11.5px;
+                                    font-size: 12px;
                                     font-weight: 700;
                                     color: Tokens.tertiary;
                                     vertical-alignment: center;
@@ -213,8 +213,8 @@ export component CalculatorWindow inherits Window {
                         HorizontalLayout {
                             Text {
                                 horizontal-stretch: 1;
-                                text: "TAPE";
-                                font-size: 11.5px;
+                                text: "Tape";
+                                font-size: 12px;
                                 font-weight: 700;
                                 letter-spacing: 0.6px;
                                 color: Tokens.tertiary;
@@ -229,7 +229,7 @@ export component CalculatorWindow inherits Window {
                         }
                         if root.tape.length == 0: Text {
                             text: "Sums you work out show here. Click one to use its answer.";
-                            font-size: 12.5px;
+                            font-size: 13px;
                             color: Tokens.tertiary;
                             wrap: word-wrap;
                         }

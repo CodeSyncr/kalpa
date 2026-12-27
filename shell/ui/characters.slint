@@ -1,0 +1,514 @@
+// Kalpa's characters (ADR-0041): Kalpa, a small wish tree; Surya, the sun of
+// the wallpaper; and Chandra, a sleepy moon. Drawn for Kalpa, on the same
+// 100-unit grid as the app icons.
+//
+// They move in short gestures (a breath, a blink, a wave) with rests in
+// between, because a surface that animates is redrawn whole every frame.
+// `calm` leaves only the blinks, for while someone is working.
+
+import { Tokens } from "tokens.slint";
+import { IconPaths, Shape, Dot } from "appicons.slint";
+
+export global CharacterPaths {
+    pure function bump(cx: float, cy: float, r: float, a: angle) -> string {
+        return " A " + r * 0.4 + " " + r * 0.4 + " 0 0 1 " + IconPaths.pt(cx, cy, r, a);
+    }
+    // A leafy crown: nine round bumps, turned by `spin`.
+    pure public function crown(cx: float, cy: float, r: float, spin: angle) -> string {
+        return "M " + IconPaths.pt(cx, cy, r, spin)
+            + self.bump(cx, cy, r, spin + 40deg) + self.bump(cx, cy, r, spin + 80deg) + self.bump(cx, cy, r, spin + 120deg)
+            + self.bump(cx, cy, r, spin + 160deg) + self.bump(cx, cy, r, spin + 200deg) + self.bump(cx, cy, r, spin + 240deg)
+            + self.bump(cx, cy, r, spin + 280deg) + self.bump(cx, cy, r, spin + 320deg) + self.bump(cx, cy, r, spin + 360deg) + " Z";
+    }
+    // One of Surya's rays: a soft flame pointing along `a`.
+    pure function ray(r: float, len: float, a: angle) -> string {
+        return " M " + IconPaths.pt(50, 50, r, a - 10deg)
+            + " Q " + IconPaths.pt(50, 50, r + len * 0.55, a - 5deg) + " " + IconPaths.pt(50, 50, r + len, a)
+            + " Q " + IconPaths.pt(50, 50, r + len * 0.55, a + 5deg) + " " + IconPaths.pt(50, 50, r, a + 10deg) + " Z";
+    }
+    pure public function rays(r: float, len: float, s: angle) -> string {
+        return self.ray(r, len, s) + self.ray(r, len, s + 45deg) + self.ray(r, len, s + 90deg) + self.ray(r, len, s + 135deg)
+            + self.ray(r, len, s + 180deg) + self.ray(r, len, s + 225deg) + self.ray(r, len, s + 270deg) + self.ray(r, len, s + 315deg);
+    }
+}
+
+// An ellipse, in grid units.
+component Oval inherits Shape {
+    in property <float> cx;
+    in property <float> cy;
+    in property <float> rx;
+    in property <float> ry;
+    bx: root.cx - root.rx;
+    by: root.cy - root.ry;
+    bw: root.rx * 2;
+    bh: root.ry * 2;
+    commands: "M " + (root.cx - root.rx) + " " + root.cy + " A " + root.rx + " " + root.ry + " 0 1 1 " + (root.cx + root.rx) + " " + root.cy
+        + " A " + root.rx + " " + root.ry + " 0 1 1 " + (root.cx - root.rx) + " " + root.cy + " Z";
+}
+
+// An eye that looks about and closes to a curved lash.
+component Eye inherits Rectangle {
+    in property <length> u;
+    in property <float> cx;
+    in property <float> cy;
+    in property <float> r: 4;
+    in property <float> open: 1;
+    in property <float> look-x;
+    in property <float> look-y;
+    in property <color> ink: #1F2B25;
+    property <float> px: root.cx + root.look-x * root.r * 0.55;
+    property <float> py: root.cy + root.look-y * root.r * 0.45;
+    if root.open > 0.18: Oval {
+        u: root.u; cx: root.px; cy: root.py; rx: root.r * 0.86; ry: root.r * 1.15 * root.open;
+        fill: root.ink;
+    }
+    if root.open > 0.18: Oval {
+        u: root.u; cx: root.px + root.r * (0.24 + root.look-x * 0.12); cy: root.py - root.r * 0.45 * root.open; rx: root.r * 0.3; ry: root.r * 0.34 * root.open;
+        fill: #FFFFFF;
+    }
+    if root.open <= 0.18: Shape {
+        u: root.u;
+        bx: root.cx - root.r;
+        by: root.cy - root.r;
+        bw: root.r * 2;
+        bh: root.r * 2;
+        commands: "M " + (root.cx - root.r) + " " + root.cy + " Q " + root.cx + " " + (root.cy + root.r * 0.9) + " " + (root.cx + root.r) + " " + root.cy;
+        stroke: root.ink;
+        stroke-width: root.r * 0.5 * root.u;
+    }
+}
+
+// Blinks every few seconds.
+component Blinker inherits Rectangle {
+    in property <duration> every: 4200ms;
+    out property <float> open: root.shut ? 0 : 1;
+    property <bool> shut;
+    animate open { duration: 80ms; easing: ease-in-out; }
+    width: 0px;
+    height: 0px;
+    Timer {
+        interval: root.every;
+        running: true;
+        triggered => { root.shut = true; }
+    }
+    Timer {
+        interval: 130ms;
+        running: root.shut;
+        triggered => { root.shut = false; }
+    }
+}
+
+// Kalpa's head alone, for small places: Ask Kalpa and Kalpa Search.
+export component KalpaFace inherits Rectangle {
+    in property <bool> thinking;
+    in property <bool> happy;
+    in property <float> look-x;
+    property <length> u: root.width / 100;
+    property <float> lx: root.thinking ? 0.9 : root.look-x;
+    property <float> ly: root.thinking ? -1 : 0;
+    property <float> glow: root.thinking || root.happy ? 13 : 9;
+    animate lx, ly { duration: 180ms; easing: ease-out; }
+    animate glow { duration: 260ms; easing: ease-out; }
+    height: self.width;
+    b := Blinker { every: 5200ms; }
+    Shape {
+        u: root.u;
+        commands: CharacterPaths.crown(50, 56, 35, 10deg);
+        fill: @linear-gradient(180deg, #6DBB88 0%, #2F8159 100%);
+    }
+    Shape {
+        u: root.u;
+        commands: IconPaths.leaf(64, 14, root.glow * 1.6, -32deg) + " " + IconPaths.leaf(38, 13, root.glow * 1.35, -146deg);
+        fill: #8CC97C;
+    }
+    Eye { u: root.u; cx: 37; cy: 55; r: 6.5; open: b.open; look-x: root.lx; look-y: root.ly; }
+    Eye { u: root.u; cx: 63; cy: 55; r: 6.5; open: b.open; look-x: root.lx; look-y: root.ly; }
+    Shape {
+        u: root.u;
+        commands: root.thinking ? "M 45 72 Q 50 71 55 72" : "M 42 69 Q 50 78 58 69";
+        stroke: #1F2B25;
+        stroke-width: 4 * root.u;
+    }
+}
+
+// Kalpa, whole: a crown of leaves with a face, on a small trunk. The grid is
+// 100 wide and 118 tall, with the feet at 116.
+export component Kalpa inherits Rectangle {
+    in property <float> look-x;
+    in property <float> look-y;
+    in property <bool> calm;
+    in property <bool> asleep;
+    // Hops until told otherwise: an alarm, a finished timer.
+    in property <bool> excited;
+    out property <bool> waving;
+    property <length> u: root.width / 100;
+    property <bool> inhale;
+    property <bool> arm-out;
+    property <int> beats;
+    property <bool> up;
+    property <float> breath: root.inhale ? 1 : 0;
+    property <float> arm: root.waving ? (root.arm-out ? 1 : 0.55) : 0;
+    property <float> hop: root.up ? 7 : 0;
+    property <float> lift: root.waving || root.excited ? 1 : 0;
+    property <float> lx: root.look-x;
+    property <float> ly: root.look-y;
+    // The middle of the crown.
+    property <float> cy: 46 - root.breath * 1.6 - root.hop;
+    property <float> sway: root.breath * 1.2;
+    property <float> open: root.asleep && !root.waving ? 0 : b.open;
+    animate breath { duration: 1300ms; easing: ease-in-out; }
+    animate arm { duration: 170ms; easing: ease-in-out; }
+    animate hop { duration: 190ms; easing: ease-out; }
+    animate lift { duration: 220ms; easing: ease-out; }
+    animate lx, ly { duration: 160ms; easing: ease-out; }
+    height: self.width * 1.18;
+
+    public function wave() {
+        root.beats = 0;
+        root.waving = true;
+        root.up = true;
+    }
+
+    b := Blinker { }
+    Timer {
+        interval: 6500ms;
+        running: !root.calm;
+        triggered => { root.inhale = true; }
+    }
+    Timer {
+        interval: 1400ms;
+        running: root.inhale;
+        triggered => { root.inhale = false; }
+    }
+    Timer {
+        interval: 190ms;
+        running: root.waving;
+        triggered => {
+            root.arm-out = !root.arm-out;
+            root.up = false;
+            root.beats += 1;
+            if (root.beats >= 9) { root.waving = false; }
+        }
+    }
+    Timer {
+        interval: 260ms;
+        running: root.excited;
+        triggered => { root.up = !root.up; }
+    }
+
+    // On the ground: a shadow that shrinks as Kalpa hops.
+    Oval { u: root.u; cx: 50; cy: 114.5; rx: 25 - root.hop; ry: 3; fill: #1C2B2333; }
+    // Arms: twigs with a leaf for a hand. The right one waves.
+    Shape {
+        u: root.u; bh: 118; dy: -root.hop;
+        commands: "M 43 90 Q 30 92 25 " + (99 - root.lift * 3);
+        stroke: #7A4E34;
+        stroke-width: 4.5 * root.u;
+    }
+    Shape {
+        u: root.u; bh: 118; dy: -root.hop;
+        commands: "M 25 " + (98 - root.lift * 3) + " Q 14 95 15 " + (106 - root.lift * 3) + " Q 25 109 25 " + (98 - root.lift * 3) + " Z";
+        fill: #4F9E70;
+    }
+    // Which way the waving leaf points: down at rest, up in a wave.
+    property <angle> turn: 80deg - root.arm * 135deg;
+    property <float> hx: 75 + root.arm * 13;
+    property <float> hy: 99 - root.arm * 25;
+    Shape {
+        u: root.u; bh: 118; dy: -root.hop;
+        commands: "M 57 90 Q " + (68 + root.arm * 8) + " " + (93 - root.arm * 1) + " " + root.hx + " " + root.hy;
+        stroke: #7A4E34;
+        stroke-width: 4.5 * root.u;
+    }
+    Shape {
+        u: root.u; bh: 118; bw: 110; dy: -root.hop;
+        commands: "M " + root.hx + " " + root.hy
+            + " Q " + IconPaths.pt(root.hx, root.hy, 9, root.turn - 55deg) + " " + IconPaths.pt(root.hx, root.hy, 12, root.turn)
+            + " Q " + IconPaths.pt(root.hx, root.hy, 9, root.turn + 55deg) + " " + root.hx + " " + root.hy + " Z";
+        fill: #4F9E70;
+    }
+    // The trunk, spreading into two root feet.
+    Shape {
+        u: root.u; by: 70; bh: 48; dy: -root.hop;
+        commands: "M 41 74 Q 43 96 35 112 Q 33 116 39 116 L 47 116 Q 50 109 53 116 L 61 116 Q 67 116 65 112 Q 57 96 59 74 Z";
+        fill: @linear-gradient(90deg, #A06C48 0%, #7A4E34 100%);
+    }
+    // The crown: a darker ring of leaves behind a lighter one.
+    Shape {
+        u: root.u; bh: 90; by: -4;
+        commands: CharacterPaths.crown(50 + root.sway, root.cy + 2, 34, 28deg + root.sway * 1deg);
+        fill: #2B7450;
+    }
+    Shape {
+        u: root.u; bh: 90; by: -4;
+        commands: CharacterPaths.crown(50 + root.sway, root.cy, 32 + root.breath * 0.8, 8deg - root.sway * 1deg);
+        fill: @linear-gradient(180deg, #7CC795 0%, #3C9468 78%);
+    }
+    // A sprout, and the wishes hanging in the leaves.
+    Shape {
+        u: root.u; by: -8; bh: 40;
+        commands: "M " + (50 + root.sway) + " " + (root.cy - 34) + " Q " + (38 + root.sway) + " " + (root.cy - 36) + " " + (37 + root.sway) + " " + (root.cy - 47)
+            + " Q " + (49 + root.sway) + " " + (root.cy - 47) + " " + (50 + root.sway) + " " + (root.cy - 34)
+            + " Q " + (52 + root.sway) + " " + (root.cy - 45) + " " + (63 + root.sway) + " " + (root.cy - 45)
+            + " Q " + (62 + root.sway) + " " + (root.cy - 34) + " " + (50 + root.sway) + " " + (root.cy - 34) + " Z";
+        fill: #A5D98C;
+    }
+    Shape {
+        u: root.u; bh: 90;
+        commands: IconPaths.star(25 + root.sway, root.cy - 17, 5 + root.breath * 1.5 + root.lift * 2) + " "
+            + IconPaths.star(76 + root.sway, root.cy - 13, 6 + root.breath * 1.5 + root.lift * 2) + " "
+            + IconPaths.star(71 + root.sway, root.cy + 23, 4 + root.breath + root.lift * 2);
+        fill: #FFD166;
+    }
+    // The face.
+    Dot { u: root.u; cx: 31 + root.lx * 1.5 + root.sway; cy: root.cy + 12; r: 4.6; background: #F2A07B99; }
+    Dot { u: root.u; cx: 69 + root.lx * 1.5 + root.sway; cy: root.cy + 12; r: 4.6; background: #F2A07B99; }
+    Eye { u: root.u; cx: 40 + root.lx * 1.5 + root.sway; cy: root.cy + 4; r: 4.8; open: root.open; look-x: root.lx; look-y: root.ly; }
+    Eye { u: root.u; cx: 60 + root.lx * 1.5 + root.sway; cy: root.cy + 4; r: 4.8; open: root.open; look-x: root.lx; look-y: root.ly; }
+    Shape {
+        u: root.u; bh: 90;
+        commands: "M " + (44 + root.lx * 1.5 + root.sway) + " " + (root.cy + 12)
+            + " Q " + (50 + root.lx * 1.5 + root.sway) + " " + (root.cy + 19 + root.lift * 6) + " " + (56 + root.lx * 1.5 + root.sway) + " " + (root.cy + 12)
+            + (root.lift > 0.3 ? " Z" : "");
+        stroke: #1F2B25;
+        stroke-width: 2.2 * root.u;
+        fill: root.lift > 0.3 ? #8E3B3B : transparent;
+    }
+}
+
+// Surya: a warm face among rays that turn a little and settle.
+component Surya inherits Rectangle {
+    in property <length> u;
+    in property <float> look-x;
+    in property <float> look-y;
+    in property <bool> hover;
+    in property <bool> calm;
+    // Late in the day: heavy eyes, and a yawn now and then.
+    in property <bool> tired;
+    property <bool> beat;
+    property <bool> yawning;
+    property <angle> spin: root.hover ? 45deg : root.beat ? 22.5deg : 0deg;
+    property <float> len: root.hover ? 15 : 11;
+    property <float> yawn: root.yawning ? 1 : 0;
+    property <float> open: b.open * (root.yawning ? 0 : root.tired && !root.hover ? 0.5 : 1);
+    property <float> lx: root.look-x;
+    property <float> ly: root.look-y;
+    animate spin { duration: 1600ms; easing: ease-in-out; }
+    animate len { duration: 300ms; easing: ease-out; }
+    animate yawn { duration: 500ms; easing: ease-in-out; }
+    animate lx, ly { duration: 160ms; easing: ease-out; }
+    b := Blinker { every: 4700ms; }
+    Timer {
+        interval: 9s;
+        running: !root.calm;
+        triggered => {
+            root.beat = !root.beat;
+            root.yawning = root.tired;
+        }
+    }
+    Timer {
+        interval: 1500ms;
+        running: root.yawning;
+        triggered => { root.yawning = false; }
+    }
+    // The glow ends at 69%: the gradient is measured to the box's corners.
+    Rectangle {
+        background: @radial-gradient(circle, #F6BE7A70 0%, #F6BE7A50 40%, #F6BE7A00 69%);
+        border-radius: self.width / 2;
+    }
+    Shape { u: root.u; commands: CharacterPaths.rays(29, root.len, root.spin); fill: #E9964F; }
+    Shape { u: root.u; commands: CharacterPaths.rays(29, root.len * 0.66, root.spin + 22.5deg); fill: #F3B45F; }
+    Dot { u: root.u; cx: 50; cy: 50; r: 30; background: @linear-gradient(180deg, #FBCB74 0%, #F0A052 100%); }
+    Dot { u: root.u; cx: 33 + root.lx * 2; cy: 57; r: 4.4; background: #E8734A80; }
+    Dot { u: root.u; cx: 67 + root.lx * 2; cy: 57; r: 4.4; background: #E8734A80; }
+    Eye { u: root.u; cx: 40 + root.lx * 2; cy: 47 + root.ly * 1.5; r: 4; open: root.open; look-x: root.lx; look-y: root.ly; ink: #5A2E1A; }
+    Eye { u: root.u; cx: 60 + root.lx * 2; cy: 47 + root.ly * 1.5; r: 4; open: root.open; look-x: root.lx; look-y: root.ly; ink: #5A2E1A; }
+    if root.yawn <= 0.05: Shape {
+        u: root.u;
+        commands: "M " + (42 + root.lx * 2) + " 58 Q " + (50 + root.lx * 2) + " " + (root.hover ? 69 : root.tired ? 61 : 66) + " " + (58 + root.lx * 2) + " 58";
+        stroke: #5A2E1A;
+        stroke-width: 2.2 * root.u;
+    }
+    if root.yawn > 0.05: Oval { u: root.u; cx: 50; cy: 61; rx: 4.5; ry: 6 * root.yawn; fill: #7C3522; }
+}
+
+// Chandra: a pale moon in a nightcap, asleep until you come near.
+component Chandra inherits Rectangle {
+    in property <length> u;
+    in property <float> look-x;
+    in property <float> look-y;
+    in property <bool> hover;
+    in property <bool> calm;
+    property <bool> inhale;
+    property <float> breath: root.inhale ? 1 : 0;
+    // One eye opens; the other stays asleep.
+    property <float> peek: root.hover ? 1 : 0;
+    animate breath { duration: 1700ms; easing: ease-in-out; }
+    animate peek { duration: 240ms; easing: ease-out; }
+    Timer {
+        interval: 5500ms;
+        running: !root.calm;
+        triggered => { root.inhale = true; }
+    }
+    Timer {
+        interval: 1900ms;
+        running: root.inhale;
+        triggered => { root.inhale = false; }
+    }
+    // The glow ends at 69%: the gradient is measured to the box's corners.
+    Rectangle {
+        background: @radial-gradient(circle, #FFF6DC90 0%, #FFF6DC60 40%, #FFF6DC00 69%);
+        border-radius: self.width / 2;
+    }
+    Dot { u: root.u; cx: 50; cy: 52; r: 29 + root.breath * 0.8; background: @linear-gradient(150deg, #FFFBEF 0%, #E3DDCF 100%); }
+    Dot { u: root.u; cx: 70; cy: 60; r: 4; background: #D3CCBC99; }
+    Dot { u: root.u; cx: 62; cy: 72; r: 2.6; background: #D3CCBC99; }
+    Dot { u: root.u; cx: 29; cy: 66; r: 3; background: #D3CCBC99; }
+    // The nightcap, its tip nodding as Chandra breathes.
+    Shape {
+        u: root.u;
+        commands: "M 25 38 Q 30 8 58 9 Q 82 10 " + (86 - root.breath * 2) + " " + (34 + root.breath * 3) + " Q 76 24 73 34 Q 50 24 25 38 Z";
+        fill: @linear-gradient(160deg, #7A82C4 0%, #4E568F 100%);
+    }
+    Shape {
+        u: root.u;
+        commands: "M 25 38 Q 50 23 74 35";
+        stroke: #F4F1FA;
+        stroke-width: 5.5 * root.u;
+    }
+    Shape {
+        u: root.u;
+        commands: IconPaths.star(86 - root.breath * 2, 37 + root.breath * 3, 7);
+        fill: #FFD98A;
+    }
+    Dot { u: root.u; cx: 33; cy: 59; r: 4; background: #E9B7A680; }
+    Dot { u: root.u; cx: 63; cy: 59; r: 4; background: #E9B7A680; }
+    Eye { u: root.u; cx: 39; cy: 51; r: 4.4; open: 0; ink: #4A4868; }
+    Eye { u: root.u; cx: 58; cy: 51; r: 4.4; open: root.peek; look-x: root.look-x; look-y: root.look-y; ink: #4A4868; }
+    Shape {
+        u: root.u;
+        commands: "M 44 61 Q 48.5 " + (64 + root.peek * 3) + " 53 61";
+        stroke: #4A4868;
+        stroke-width: 2 * root.u;
+    }
+    // Sleep, drifting off with each breath.
+    if root.peek < 0.5: Text {
+        x: (78 + root.breath * 3) * root.u;
+        y: (52 - root.breath * 7) * root.u;
+        text: "z";
+        font-size: 11 * root.u;
+        font-weight: 700;
+        color: #6F76AE;
+        opacity: 0.35 + root.breath * 0.65;
+    }
+}
+
+// Who is in the sky, on a square surface kalpa-shell moves along with the
+// time. `hills` is the wallpaper's hills at that place, drawn over the
+// character so it rises from behind them.
+export component SkyFriend inherits Window {
+    in property <bool> night;
+    in property <bool> tired;
+    in property <bool> calm;
+    in property <bool> shown: true;
+    in property <float> look-x;
+    in property <float> look-y;
+    in property <image> hills;
+    background: transparent;
+    default-font-family: Tokens.font-ui;
+    if root.shown && !root.night: Surya {
+        width: root.width;
+        height: root.height;
+        u: root.width / 100;
+        look-x: root.look-x;
+        look-y: root.look-y;
+        tired: root.tired;
+        calm: root.calm;
+        hover: ta.has-hover;
+    }
+    if root.shown && root.night: Chandra {
+        width: root.width;
+        height: root.height;
+        u: root.width / 100;
+        look-x: root.look-x;
+        look-y: root.look-y;
+        calm: root.calm;
+        hover: ta.has-hover;
+    }
+    if root.shown: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.hills;
+        image-fit: fill;
+    }
+    ta := TouchArea {
+        x: root.width * 0.2;
+        y: root.height * 0.2;
+        width: root.width * 0.6;
+        height: root.height * 0.6;
+    }
+}
+
+// Kalpa on the wallpaper's hills. A click gets a wave and a greeting.
+export component KalpaFriend inherits Window {
+    in property <string> greeting: "Hello";
+    in property <bool> night;
+    in property <bool> calm;
+    in property <bool> shown: true;
+    in property <float> look-x;
+    in property <float> look-y;
+    // Where the feet are, for kalpa-shell to put on the hill.
+    out property <length> feet: kalpa.y + kalpa.width * 1.15;
+    property <bool> talking;
+    background: transparent;
+    default-font-family: Tokens.font-ui;
+
+    public function greet() {
+        root.talking = true;
+        kalpa.wave();
+    }
+
+    kalpa := Kalpa {
+        x: (root.width - self.width) / 2;
+        y: 52px;
+        width: 128px;
+        visible: root.shown;
+        look-x: root.look-x;
+        look-y: root.look-y;
+        calm: root.calm;
+        asleep: root.night && !ta.has-hover;
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.talking ? 4px : 12px;
+        width: words.preferred-width + 28px;
+        height: 32px;
+        border-radius: 16px;
+        background: #FFFFFFF2;
+        visible: root.shown;
+        opacity: root.talking ? 1 : 0;
+        animate opacity { duration: 180ms; easing: ease-out; }
+        animate y { duration: 220ms; easing: ease-out; }
+        words := Text {
+            text: root.greeting;
+            font-size: 13px;
+            font-weight: 600;
+            color: Tokens.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        x: kalpa.x;
+        y: kalpa.y;
+        width: kalpa.width;
+        height: kalpa.height;
+        mouse-cursor: pointer;
+        clicked => { root.greet(); }
+    }
+    Timer {
+        interval: 3200ms;
+        running: root.talking;
+        triggered => { root.talking = false; }
+    }
+}

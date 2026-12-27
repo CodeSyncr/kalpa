@@ -173,7 +173,7 @@ fn live_time(t: &IconTime, now: &chrono::DateTime<chrono::Local>) {
     t.set_minute(now.minute() as i32);
     t.set_second(now.second() as i32);
     t.set_day(now.day() as i32);
-    t.set_weekday(now.format("%a").to_string().to_uppercase().into());
+    t.set_weekday(now.format("%a").to_string().into());
 }
 
 /// The Kalpa Bar's rows for a query, as kalpa-launcher finds them.
@@ -219,11 +219,11 @@ fn live_results(q: &str) -> (Vec<LaunchResult>, &'static str) {
         });
     }
     let section = if q.is_empty() {
-        "APPS"
+        "Apps"
     } else if found {
-        "RESULTS"
+        "Result"
     } else {
-        "TOP HITS"
+        "Top Hits"
     };
     (rows, section)
 }
@@ -236,7 +236,6 @@ struct Live {
     l_bar: Layer,
     l_widgets: Layer,
     l_dock: Layer,
-    pill: (i32, i32, i32, i32),
     backdrop: Canvas,
     base: Vec<u32>,
     launcher: Option<(Launcher, Layer)>,
@@ -255,14 +254,14 @@ impl Live {
     fn new(scale: f32) -> Live {
         let d = desktop(scale);
         let backdrop = d.backdrop(scale);
-        let pill = d.dock_pill();
         let Desktop { bar, bar_s, widgets, widgets_s, dock, dock_s, dock_at, widgets_at } = d;
         let base: Vec<u32> = backdrop.px.iter().map(|p| rgb(*p)).collect();
         // The Kalpa Bar's glass, as kalpa-launcher asks for it: only Dawn is
         // under it, so it is made once.
         let sc = |v: i32| (v as f32 * scale) as i32;
-        let (lx, ly) = (((sw() - 880) / 2) as i32, (BAR_H + 96) as i32);
-        let launcher_patch = Patch::new(&backdrop, sc(lx + 24), sc(ly + 8), sc(880 - 48), sc(560 - 16 - 24), 22.0, scale);
+        let (lw, lh, m, top) = LAUNCHER;
+        let (lx, ly) = (((sw() - lw) / 2) as i32, (BAR_H + top) as i32);
+        let launcher_patch = Patch::new(&backdrop, sc(lx + m), sc(ly + 8), sc(lw as i32 - 2 * m), sc(lh as i32 - 16 - m), 20.0, scale);
         let asks: Rc<RefCell<Vec<Ask>>> = Rc::default();
         {
             let a = asks.clone();
@@ -273,6 +272,13 @@ impl Live {
             widgets.on_ask(move || a.borrow_mut().push(Ask::Launcher));
             let a = asks.clone();
             let weak = dock.as_weak();
+            let model = dock.get_items();
+            dock.on_reordered(move |a, b| {
+                let mut v: Vec<DockItem> = slint::Model::iter(&model).collect();
+                let it = v.remove(a as usize);
+                v.insert(b as usize, it);
+                v.into_iter().enumerate().for_each(|(i, it)| slint::Model::set_row_data(&model, i, it));
+            });
             dock.on_activate(move |i| {
                 let Some(dock) = weak.upgrade() else { return };
                 let items = dock.get_items();
@@ -293,7 +299,6 @@ impl Live {
             l_bar: Layer::new(bar_s, (0, 0)),
             l_widgets: Layer::new(widgets_s, widgets_at),
             l_dock: Layer::new(dock_s, dock_at),
-            pill,
             backdrop,
             base,
             launcher: None,
@@ -335,7 +340,8 @@ impl Live {
         self.bar.set_clock(now.format("%a %-d %b  %-I:%M %p").to_string().into());
         self.widgets.set_time(now.format("%-I:%M").to_string().into());
         let c = city();
-        let date = now.format("%A, %-d %B").to_string();
+        self.widgets.set_weekday(now.format("%A").to_string().into());
+        let date = now.format("%-d %B").to_string();
         self.widgets.set_date(if c.is_empty() { date } else { format!("{date} · {c}") }.into());
         let first = now.date_naive().with_day(1).unwrap_or(now.date_naive());
         let next = if first.month() == 12 {
@@ -385,9 +391,10 @@ impl Live {
         let a = self.asks.clone();
         ui.on_dismiss(move || a.borrow_mut().push(Ask::CloseLauncher));
         ui.show().unwrap();
-        let s = Surface::take(880, 560, self.scale);
+        let (lw, lh, _, top) = LAUNCHER;
+        let s = Surface::take(lw, lh, self.scale);
         s.win.dispatch_event(WindowEvent::WindowActiveChanged(true));
-        let at = (((sw() - 880) / 2) as i32, (BAR_H + 96) as i32);
+        let at = (((sw() - lw) / 2) as i32, (BAR_H + top) as i32);
         self.launcher = Some((ui, Layer::new(s, at)));
         self.changed = true;
     }
@@ -501,7 +508,8 @@ impl Live {
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Hit> {
         let inside = |r: (i32, i32, i32, i32)| x >= r.0 as f32 && y >= r.1 as f32 && x < (r.0 + r.2) as f32 && y < (r.1 + r.3) as f32;
         if let Some((_, l)) = &self.launcher {
-            if inside((l.at.0 + 24, l.at.1, 880 - 48, 560 - 24)) {
+            let (lw, lh, m, _) = LAUNCHER;
+            if inside((l.at.0 + m, l.at.1, lw as i32 - 2 * m, lh as i32 - m)) {
                 return Some(Hit::Launcher);
             }
         }
@@ -511,7 +519,10 @@ impl Live {
                 return Some(Hit::Control);
             }
         }
-        if inside(self.pill) {
+        let d = &self.dock;
+        let r = |v: f32| v.round() as i32;
+        let at = self.l_dock.at;
+        if inside((at.0 + r(d.get_input_x()), at.1 + r(d.get_input_y()), r(d.get_input_w()), r(d.get_input_h()))) {
             return Some(Hit::Dock);
         }
         if y < BAR_H as f32 {
@@ -779,8 +790,14 @@ impl LiveApp {
     fn selftest(&mut self, el: &ActiveEventLoop) {
         let Some(live) = self.live.as_mut() else { return };
         let t = self.start.elapsed().as_secs_f32();
-        let (px, py, _, ph) = live.pill;
-        let tile = move |i: i32| ((px + PAD as i32 + i * (TILE + GAP) as i32 + TILE as i32 / 2) as f32, (py + ph / 2) as f32);
+        let at = live.l_dock.at;
+        let tile = {
+            let dock = live.dock.clone_strong();
+            move |i: i32| {
+                let (x, y) = tile_at(&dock, i);
+                (at.0 as f32 + x, at.1 as f32 + y)
+            }
+        };
         let steps: &[f32] = &[2.0, 3.0, 5.0, 6.0, 8.0, 9.0, 9.2, 11.0, 13.0];
         if self.step >= steps.len() || t < steps[self.step] {
             return;

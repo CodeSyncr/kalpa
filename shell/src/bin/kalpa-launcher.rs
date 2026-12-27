@@ -14,8 +14,8 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use std::{cell::RefCell, rc::Rc};
 
 // Must match LauncherMetrics in ui/main.slint.
-const WIDTH: u32 = 880;
-const HEIGHT: u32 = 560;
+const WIDTH: u32 = 768;
+const HEIGHT: u32 = 450;
 const MARGIN: i32 = 24;
 const ROWS: usize = 7;
 
@@ -204,13 +204,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new()?;
     let quit = app.quit_flag();
     let ui = Launcher::new()?;
+    ui.global::<kalpa_shell::Motion>().set_reduced(kalpa_shell::prefs::load().desktop.reduce_motion);
     apps::set_icon_time(&ui.global::<IconTime>(), &chrono::Local::now());
     app.add_slint_layer(LayerSpec {
         layer: Layer::Overlay,
         anchor: Anchor::TOP,
         size: (WIDTH, HEIGHT),
         exclusive_zone: 0,
-        margin: (96, 0, 0, 0),
+        margin: (120, 0, 0, 0),
         keyboard: KeyboardInteractivity::Exclusive,
         namespace: "kalpa-launcher",
         input: Some((MARGIN, 0, WIDTH as i32 - 2 * MARGIN, HEIGHT as i32 - MARGIN)),
@@ -299,11 +300,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ch.push(shortcut_choice(s));
             }
             let section = if q.is_empty() {
-                "APPS"
+                "Apps"
             } else if matches!(ch.first(), Some(Choice::Nothing)) {
-                "RESULTS"
+                "Result"
             } else {
-                "TOP HITS"
+                "Top Hits"
             };
             ui.set_section(section.into());
             model.set_vec(rows);

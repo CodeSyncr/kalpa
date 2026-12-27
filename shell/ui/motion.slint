@@ -1,0 +1,85 @@
+// How Kalpa moves (ADR-0047): springs that start from what is on the screen
+// and keep its speed, so any movement can be turned round half way, and one
+// switch that calms all of it.
+
+export global Motion {
+    // Settings ▸ Desktop & Dock ▸ Reduce motion.
+    in-out property <bool> reduced;
+}
+
+// A critically damped spring: `value` goes to `target` without overshooting.
+// When the target changes on the way, it carries on from the value and the
+// speed it has. `response` is how long it takes to feel settled.
+//
+// Each move is worked out from the time since it began, so it is the same at
+// any frame rate, and nothing is drawn once it has settled.
+export component Spring inherits Rectangle {
+    in property <float> target;
+    in property <duration> response: 300ms;
+    // Off, a new target is taken at once.
+    in property <bool> live: true;
+    out property <float> value: root.moving ? root.at(root.since()) : root.goal;
+    property <bool> moving;
+    property <float> goal;
+    // Where the move began: how far from the goal, and its speed there, a second.
+    property <float> from;
+    property <float> speed;
+    property <duration> began;
+    // Set when a move begins, so a response that changes along with the
+    // target cannot make the value jump.
+    property <float> w: 1;
+    width: 0px;
+    height: 0px;
+
+    pure function since() -> float {
+        Math.max(0, (animation-tick() - root.began) / 1s)
+    }
+    pure function at(t: float) -> float {
+        root.goal + (root.from + (root.speed + root.w * root.from) * t) * Math.exp(-root.w * t)
+    }
+    pure function speed-at(t: float) -> float {
+        (root.speed - root.w * (root.speed + root.w * root.from) * t) * Math.exp(-root.w * t)
+    }
+    function go(goal: float, push: float) {
+        if (Motion.reduced || !root.live) {
+            root.moving = false;
+            root.goal = goal;
+        } else {
+            let t = root.since();
+            let x = root.moving ? root.at(t) : root.goal;
+            let v = (root.moving ? root.speed-at(t) : 0) + push * 6.2832 / (root.response / 1s);
+            root.w = 6.2832 / (root.response / 1s);
+            root.goal = goal;
+            root.from = x - goal;
+            root.speed = v;
+            root.began = animation-tick();
+            root.moving = true;
+        }
+    }
+    // One push away from rest and back: 1 at its highest.
+    public function nudge() {
+        root.go(root.goal, 2.71828);
+    }
+    // Let go at `from` with a speed, a second: it carries on into the target.
+    public function throw(from: float, speed: float) {
+        if (!Motion.reduced && root.live) {
+            root.w = 6.2832 / (root.response / 1s);
+            root.goal = root.target;
+            root.from = from - root.target;
+            root.speed = speed;
+            root.began = animation-tick();
+            root.moving = true;
+        }
+    }
+    init => { root.goal = root.target; }
+    changed target => { root.go(root.target, 0); }
+    Timer {
+        interval: 100ms;
+        running: root.moving;
+        triggered => {
+            if (root.since() > 2 * root.response / 1s) {
+                root.moving = false;
+            }
+        }
+    }
+}

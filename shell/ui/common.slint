@@ -26,7 +26,9 @@ export component Glyph inherits Path {
 
 // A rounded rectangle's outline as a path, so the stroke can be a gradient:
 // light along the top edge that fades down the sides. `inset` moves it in,
-// to sit inside a border.
+// to sit inside a border. The viewbox is the stroke's centre line: Slint fits
+// it into the box less one stroke, so anything bigger comes out scaled down,
+// and on a wide panel that left the line well short of both ends.
 export component Rim inherits Path {
     in property <length> radius: 10px;
     in property <length> line: 1px;
@@ -35,10 +37,10 @@ export component Rim inherits Path {
     property <float> h: root.height / 1px;
     property <float> i: (root.inset + root.line / 2) / 1px;
     property <float> r: Math.max(0, Math.min(root.radius / 1px - root.i, Math.min(root.w, root.h) / 2 - root.i));
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: root.w;
-    viewbox-height: root.h;
+    viewbox-x: root.line / 2px;
+    viewbox-y: root.line / 2px;
+    viewbox-width: root.w - root.line / 1px;
+    viewbox-height: root.h - root.line / 1px;
     fill: transparent;
     stroke-width: root.line;
     commands: "M " + (root.i + root.r) + " " + root.i
@@ -120,27 +122,27 @@ export component GlassChip inherits Rectangle {
 // A keyboard key, for hints such as "↩ Open".
 export component Keycap inherits Rectangle {
     in property <string> text;
-    height: 20px;
-    width: Math.max(20px, label.preferred-width + 10px);
+    height: 18px;
+    width: Math.max(18px, label.preferred-width + 10px);
     border-radius: 5px;
-    background: @linear-gradient(180deg, #FFFFFFE6 0%, #F3F0EAD9 100%);
+    background: #FFFFFF;
     border-width: 1px;
     border-color: Tokens.hairline-strong;
     drop-shadow-offset-y: 1px;
     drop-shadow-blur: 0px;
-    drop-shadow-color: #1C1B1921;
+    drop-shadow-color: #0000000F;
     label := Text {
         text: root.text;
         font-size: 11px;
-        font-weight: 600;
+        font-weight: 500;
         color: Tokens.secondary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
-// A text button, optionally with an icon. `primary` is the green one;
-// `danger` tints the label for actions such as Shut down.
+// A push button: white with a hairline, or the accent when `primary`, as
+// the default button of a sheet or a pane. `danger` turns the label red.
 export component KButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
@@ -148,81 +150,70 @@ export component KButton inherits Rectangle {
     in property <bool> danger;
     in property <bool> enabled: true;
     callback clicked();
-    height: 32px;
-    min-width: lay.preferred-width;
-    preferred-width: lay.preferred-width;
+    height: 28px;
+    min-width: Math.max(lay.preferred-width, 72px);
+    preferred-width: Math.max(lay.preferred-width, 72px);
     horizontal-stretch: 0;
-    border-radius: 9px;
+    border-radius: Tokens.radius-control;
     background: !root.enabled ? Tokens.control
-        : root.primary ? (ta.pressed ? Tokens.accent-hover : ta.has-hover ? Tokens.accent-light : Tokens.accent)
-        : (ta.pressed ? Tokens.control-hover : ta.has-hover ? #FFFFFF : Tokens.control-top);
+        : root.primary ? (ta.pressed ? Tokens.accent-hover : Tokens.accent)
+        : (ta.pressed ? #ECECEB : #FFFFFF);
     animate background { duration: Tokens.quick; easing: ease-out; }
-    border-width: 1px;
-    border-color: root.primary ? #1F4A3766 : Tokens.hairline-strong;
-    drop-shadow-blur: root.primary && root.enabled ? 10px : 2px;
-    drop-shadow-offset-y: root.primary && root.enabled ? 3px : 1px;
-    drop-shadow-color: root.primary && root.enabled ? Tokens.accent-glow : Tokens.shadow-key;
-    opacity: root.enabled ? 1 : 0.55;
-    // Gloss: lighter at the top, as if lit from above.
-    Rectangle {
+    border-width: root.primary ? 0px : 1px;
+    border-color: Tokens.hairline-strong;
+    drop-shadow-blur: root.enabled ? 1.5px : 0px;
+    drop-shadow-offset-y: 0.5px;
+    drop-shadow-color: root.primary ? #0B3B2659 : #0000001A;
+    opacity: root.enabled ? 1 : 0.5;
+    // The accent button is lit a touch from above.
+    if root.primary: Rectangle {
         border-radius: root.border-radius;
-        background: root.primary ? @linear-gradient(180deg, #FFFFFF2E 0%, #FFFFFF00 100%)
-            : @linear-gradient(180deg, #FFFFFF00 0%, #1C1B190A 100%);
-    }
-    Rim {
-        width: parent.width;
-        height: parent.height;
-        radius: root.border-radius;
-        inset: 1px;
-        stroke: @linear-gradient(180deg, #FFFFFFB3 0%, #FFFFFF00 55%);
+        background: @linear-gradient(180deg, #FFFFFF1F 0%, #FFFFFF00 100%);
     }
     lay := HorizontalLayout {
-        padding-left: 13px;
-        padding-right: 13px;
-        spacing: 7px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
         alignment: center;
-        y: ta.pressed ? 0.5px : 0px;
         if root.icon != "": Glyph {
             y: (parent.height - self.height) / 2;
-            width: 15px;
-            height: 15px;
+            width: 14px;
+            height: 14px;
             icon: root.icon;
             tint: root.primary ? #FFFFFF : root.danger ? Tokens.warning : Tokens.text;
         }
         Text {
             text: root.text;
             font-size: 13px;
-            font-weight: 600;
+            font-weight: 500;
             color: root.primary ? #FFFFFF : root.danger ? Tokens.warning : Tokens.text;
             vertical-alignment: center;
         }
     }
     ta := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
 
-// A square toolbar button with only an icon.
+// A toolbar button with only an icon: no frame until the pointer is on it.
 export component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> enabled: true;
     in property <bool> active;
     callback clicked();
-    width: 32px;
-    height: 30px;
-    border-radius: 8px;
-    background: root.active ? Tokens.accent-soft
-        : root.enabled && ta.pressed ? Tokens.hairline-strong
-        : root.enabled && ta.has-hover ? Tokens.selection : #1C1B1900;
+    width: 30px;
+    height: 28px;
+    border-radius: Tokens.radius-control;
+    background: root.active ? Tokens.control-hover
+        : root.enabled && ta.pressed ? Tokens.control-hover
+        : root.enabled && ta.has-hover ? Tokens.control : #1D1D1F00;
     animate background { duration: Tokens.quick; easing: ease-out; }
     Glyph {
-        width: 17px;
-        height: 17px;
-        y: (parent.height - self.height) / 2 + (ta.pressed ? 0.5px : 0px);
+        width: 16px;
+        height: 16px;
         icon: root.icon;
-        tint: !root.enabled ? Tokens.tertiary : root.active ? Tokens.accent : Tokens.text;
+        tint: !root.enabled ? Tokens.disabled : root.active ? Tokens.accent : #48484D;
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -230,71 +221,96 @@ export component IconButton inherits Rectangle {
     }
 }
 
-// One row of a sidebar: icon and name; green when it is the current one.
+// One row of a sidebar. With a `tile` colour the icon sits white on a small
+// rounded square of it, as in Settings; without, it is a line icon in the
+// accent. The current row is filled with the accent.
 export component SidebarItem inherits Rectangle {
     in property <string> icon;
     in property <string> text;
     in property <bool> selected;
+    in property <color> tile: transparent;
+    in property <string> badge;
     callback clicked();
-    height: 32px;
-    border-radius: 8px;
-    background: root.selected ? Tokens.accent-soft : ta.has-hover ? Tokens.selection : #1C1B1900;
-    animate background { duration: Tokens.quick; easing: ease-out; }
-    // The current row's marker: a short green bar that grows in.
-    Rectangle {
-        x: 0;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.selected ? 14px : 0px;
-        animate height { duration: Tokens.glide; easing: ease-out-back; }
-        border-radius: 1.5px;
-        background: Tokens.accent;
-    }
+    property <bool> tiled: root.tile.alpha > 0;
+    height: 28px;
+    border-radius: Tokens.radius-control;
+    background: root.selected ? Tokens.accent : ta.has-hover ? Tokens.control : #1D1D1F00;
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 8px;
         padding-right: 8px;
-        spacing: 10px;
-        Glyph {
+        spacing: 8px;
+        if root.tiled: Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 17px;
-            height: 17px;
+            width: 20px;
+            height: 20px;
+            border-radius: 5px;
+            background: @linear-gradient(180deg, root.tile.brighter(0.12) 0%, root.tile 100%);
+            Glyph {
+                width: 13px;
+                height: 13px;
+                icon: root.icon;
+                tint: #FFFFFF;
+            }
+        }
+        if !root.tiled: Glyph {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
             icon: root.icon;
-            tint: root.selected ? Tokens.accent : Tokens.secondary;
+            tint: root.selected ? #FFFFFF : Tokens.accent;
         }
         Text {
             text: root.text;
-            font-size: 13.5px;
-            font-weight: root.selected ? 600 : 500;
-            color: root.selected ? Tokens.accent-hover : Tokens.text;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.selected ? #FFFFFF : Tokens.text;
             vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.badge != "": Text {
+            text: root.badge;
+            font-size: 12px;
+            color: root.selected ? #FFFFFFCC : Tokens.tertiary;
+            vertical-alignment: center;
         }
     }
     ta := TouchArea {
-        clicked => { root.clicked(); }
+        // It answers the press, not the release.
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.clicked();
+            }
+        }
     }
 }
 
+// Every sidebar is this wide, with this much room at its sides.
+export global SidebarMetrics {
+    out property <length> width: 224px;
+    out property <length> pad: 12px;
+}
+
+// The heading over a group of rows or a sidebar's section.
 export component SectionLabel inherits Text {
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 0.6px;
+    font-size: 11px;
+    font-weight: 600;
     color: Tokens.tertiary;
 }
 
-// A white card with a hairline border and a whisper of shadow, for grouped rows.
+// A white card for grouped rows: a hairline and the faintest shadow.
 export component Card inherits Rectangle {
     background: #FFFFFF;
-    border-radius: 12px;
+    border-radius: Tokens.radius-card;
     border-width: 1px;
-    border-color: Tokens.hairline-strong;
-    drop-shadow-blur: 4px;
-    drop-shadow-offset-y: 1px;
-    drop-shadow-color: #1C1B190D;
+    border-color: Tokens.hairline;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 0.5px;
+    drop-shadow-color: #0000000A;
 }
 
-// A single-line text field with a placeholder. Focus draws a soft green
-// ring around it.
+// A single-line text field with a placeholder: a soft grey well that turns
+// white with an accent ring when it has the focus.
 export component Field inherits Rectangle {
     in property <string> placeholder;
     in property <string> icon;
@@ -302,12 +318,11 @@ export component Field inherits Rectangle {
     out property <bool> focused: input.has-focus;
     callback edited(string);
     callback accepted(string);
-    height: 30px;
-    border-radius: 8px;
+    height: 28px;
+    border-radius: Tokens.radius-field;
     background: input.has-focus ? #FFFFFF : Tokens.control;
-    animate background { duration: Tokens.quick; easing: ease-out; }
-    border-width: input.has-focus ? 1.5px : 1px;
-    border-color: input.has-focus ? Tokens.accent : Tokens.hairline;
+    border-width: input.has-focus ? 1px : 0px;
+    border-color: Tokens.accent;
     public function focus-input() {
         input.focus();
     }
@@ -319,23 +334,25 @@ export component Field inherits Rectangle {
         height: parent.height + 6px;
         border-radius: root.border-radius + 3px;
         border-width: 3px;
-        border-color: input.has-focus ? Tokens.accent-soft : #2F6B4F00;
+        border-color: input.has-focus ? Tokens.accent-soft : #1F7A5500;
         animate border-color { duration: Tokens.fade; easing: ease-out; }
     }
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 7px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
         if root.icon != "": Glyph {
             y: (parent.height - self.height) / 2;
-            width: 15px;
-            height: 15px;
+            width: 14px;
+            height: 14px;
             icon: root.icon;
-            tint: input.has-focus ? Tokens.accent : Tokens.secondary;
+            tint: Tokens.secondary;
         }
         Rectangle {
             horizontal-stretch: 1;
             input := TextInput {
+                x: 0;
+                width: parent.width;
                 font-size: 13px;
                 color: Tokens.text;
                 selection-background-color: Tokens.accent-soft;
@@ -345,6 +362,8 @@ export component Field inherits Rectangle {
                 accepted => { root.accepted(self.text); }
             }
             Text {
+                x: 0;
+                width: parent.width;
                 visible: input.text == "";
                 text: root.placeholder;
                 font-size: 13px;
@@ -355,69 +374,63 @@ export component Field inherits Rectangle {
     }
 }
 
-// One of the three window buttons: a 26px circle with a minus, two wedges
-// or a cross. Close turns clay on hover, as in the compositor's bar.
-component WindowButton inherits Rectangle {
-    in property <int> kind; // 0 minimise, 1 full screen, 2 close
-    callback clicked();
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: root.kind == 2 && ta.has-hover ? (ta.pressed ? #A04F30 : Tokens.warning)
-        : ta.pressed ? #1C1B1929
-        : ta.has-hover ? #1C1B191A : #1C1B190F;
-    animate background { duration: Tokens.quick; easing: ease-out; }
-    // A little light on the top of each button.
-    Rectangle {
-        border-radius: 13px;
-        background: @linear-gradient(180deg, #FFFFFF4D 0%, #FFFFFF00 60%);
-    }
-    Path {
-        width: 10px;
-        height: 10px;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        // Full screen: two wedges in opposite corners, pointing out.
-        commands: root.kind == 0 ? "M2 5h6"
-            : root.kind == 1 ? "M2.2 2.2h3.6L2.2 5.8zM7.8 7.8H4.2L7.8 4.2z"
-            : "M2.5 2.5l5 5M7.5 2.5l-5 5";
-        stroke: root.kind == 2 && ta.has-hover ? #FFFFFF : #4A4740;
-        stroke-width: root.kind == 1 ? 0.8px : 1.5px;
-        stroke-line-cap: round;
-        fill: root.kind == 1 ? #4A4740 : transparent;
-    }
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-// Close, minimise and full screen, at the top left of an app's own toolbar
-// or sidebar, as on a Mac: Kalpa's apps have no separate title bar (ADR-0019).
-export component WindowControls inherits HorizontalLayout {
+// Close, minimise and zoom: three 12 px lights in red, amber and green,
+// whose marks show when the pointer is over any of them. Every window of
+// Kalpa's has them in the same place: 18 px in from the left, centred on
+// the 52 px toolbar or sidebar head (ADR-0035). The compositor draws the
+// same ones on the title bars it makes for other apps.
+export component WindowControls inherits Rectangle {
     callback minimize();
     callback fullscreen();
     callback close();
-    spacing: 6px;
-    alignment: center;
-    VerticalLayout {
-        alignment: center;
-        WindowButton {
-            kind: 2;
-            clicked => { root.close(); }
-        }
+    width: 52px;
+    height: 12px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    property <bool> near: ta.has-hover;
+    ta := TouchArea {
+        x: -4px;
+        y: -6px;
+        width: parent.width + 8px;
+        height: parent.height + 12px;
     }
-    VerticalLayout {
-        alignment: center;
-        WindowButton {
-            kind: 0;
-            clicked => { root.minimize(); }
+    for k[i] in 3: Rectangle {
+        x: i * 20px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        // Close, then minimise, then zoom.
+        background: i == 0 ? Tokens.close : i == 1 ? Tokens.minimize : Tokens.zoom;
+        border-width: 1px;
+        border-color: Tokens.light-edge;
+        Rectangle {
+            border-radius: 6px;
+            background: b.pressed ? #00000033 : transparent;
         }
-    }
-    VerticalLayout {
-        alignment: center;
-        WindowButton {
-            kind: 1;
-            clicked => { root.fullscreen(); }
+        Path {
+            width: 8px;
+            height: 8px;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            opacity: root.near ? 1 : 0;
+            commands: i == 0 ? "M2 2L6 6M6 2L2 6"
+                : i == 1 ? "M1.6 4H6.4"
+                : "M1.5 1.5H5L1.5 5Z M6.5 6.5H3L6.5 3Z";
+            stroke: i == 2 ? transparent : #00000099;
+            fill: i == 2 ? #00000099 : transparent;
+            stroke-width: 1.2px;
+            stroke-line-cap: round;
+        }
+        b := TouchArea {
+            clicked => {
+                if (i == 0) {
+                    root.close();
+                } else if (i == 1) {
+                    root.minimize();
+                } else {
+                    root.fullscreen();
+                }
+            }
         }
     }
 }
@@ -442,4 +455,68 @@ export component MoveArea inherits TouchArea {
         }
     }
     double-clicked => { root.toggle-maximize(); }
+}
+
+// A level, as in Settings and the control centre: a thin track filled with
+// the accent up to a round white knob.
+export component Slider inherits Rectangle {
+    in-out property <float> value; // 0 to 1
+    in property <float> step: 0;
+    in property <bool> enabled: true;
+    callback changed-value(float);
+    // When the knob is let go: for saving.
+    callback released(float);
+    height: 20px;
+    min-width: 120px;
+    property <length> knob: 18px;
+    property <float> shown: root.value;
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Tokens.control-hover;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        width: root.knob / 2 + (parent.width - root.knob) * root.shown;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Tokens.accent : Tokens.disabled;
+    }
+    Rectangle {
+        x: (parent.width - root.knob) * root.shown;
+        y: (parent.height - root.knob) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: #FFFFFF;
+        border-width: 1px;
+        border-color: Tokens.hairline;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000033;
+    }
+    opacity: root.enabled ? 1 : 0.5;
+    TouchArea {
+        enabled: root.enabled;
+        function set(x: length) {
+            let v = Math.clamp((x - root.knob / 2) / (root.width - root.knob), 0, 1);
+            root.value = root.step > 0 ? Math.round(v / root.step) * root.step : v;
+            root.changed-value(root.value);
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                self.set(self.mouse-x);
+            }
+            if (e.kind == PointerEventKind.up) {
+                root.released(root.value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                self.set(self.mouse-x);
+            }
+        }
+    }
 }

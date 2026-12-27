@@ -2,11 +2,11 @@
 
 Renders kalpa-shell's surfaces to PNG on the Mac, with no VM. It uses the same Slint software
 renderer and the same fonts as the shell, over the Dawn wallpaper, and blurs behind glass about as
-the compositor does (ADR-0022, ADR-0034). Its clock is virtual, so an animation can be captured
+the compositor does (ADR-0022, ADR-0034, ADR-0035). Its clock is virtual, so an animation can be captured
 frame by frame.
 
 ```sh
-./fetch-fonts.sh                       # once: Inter, Fraunces, JetBrains Mono, Noto Sans Devanagari
+./fetch-fonts.sh                       # once: Geist, Inter, Fraunces, JetBrains Mono, Noto Sans Devanagari
 cargo run --release -- out             # every scene into out/
 cargo run --release -- out --scale 2   # at 2x, for a close look
 cargo run --release -- out --only dock
@@ -28,8 +28,11 @@ shell. `LIVE_SELFTEST=1` runs a scripted tour of those steps and quits.
 | `desktop` | Menu bar, widgets and dock over the wallpaper |
 | `launcher` | The Kalpa Bar, open |
 | `control` | The control centre, open |
-| `dock` | The dock as the pointer comes onto a tile, clicks it and moves on |
-| `settings` | Settings' About page, to check the controls the apps share |
+| `dock` | The dock as the pointer comes onto it and sweeps along (the tiles magnify and part), clicks a tile and leaves |
+| `settings` | Settings' Desktop & Dock pane: the sidebar's tiles, switches and sliders |
+| `apps` | Files and Text, to check the window lights and toolbars |
+| `characters` | Kalpa, Surya and Chandra through their motions, and the desktop at dawn, noon, dusk and night |
+| `calendar` | Calendar on December 2026, to check its grid of days |
 
 The shell's own files are compiled straight from `shell/ui` and `shell/design-system`. A scene
 places each surface as kalpa-shell, kalpa-launcher and kalpa-control place theirs, so if one of

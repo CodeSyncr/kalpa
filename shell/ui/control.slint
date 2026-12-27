@@ -3,6 +3,7 @@
 // like the launcher (src/bin/kalpa-control.rs). Kalpa Glass (ADR-0034).
 
 import { Tokens } from "tokens.slint";
+import { Motion } from "motion.slint";
 import { Icons } from "icons.slint";
 import { Glyph, KButton, IconButton, GlassPanel, GlassChip, Rim } from "common.slint";
 
@@ -70,7 +71,7 @@ component Tile inherits GlassChip {
             spacing: 1px;
             Text {
                 text: root.title;
-                font-size: 13.5px;
+                font-size: 13px;
                 font-weight: 600;
                 color: Tokens.text;
                 overflow: elide;
@@ -209,7 +210,7 @@ export component ControlCentre inherits Window {
                 padding: 14px;
                 spacing: 10px;
                 y: root.shown ? 0px : -6px;
-                animate y { duration: Tokens.glide; easing: ease-out-quart; }
+                animate y { duration: Motion.reduced ? 0ms : Tokens.glide; easing: ease-out-quart; }
 
                 HorizontalLayout {
                     spacing: 10px;
@@ -241,7 +242,7 @@ export component ControlCentre inherits Window {
                             spacing: 8px;
                             Text {
                                 text: "Sound";
-                                font-size: 13.5px;
+                                font-size: 13px;
                                 font-weight: 600;
                                 color: Tokens.text;
                             }

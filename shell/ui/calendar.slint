@@ -117,15 +117,24 @@ export component CalendarWindow inherits Window {
                     color: Tokens.text;
                 }
                 HorizontalLayout {
-                    for d in ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]: Text {
+                    for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]: Rectangle {
+                        // A preferred width of 0, not a fixed one: a fixed
+                        // width is also the most it may have, and would keep
+                        // every column 0 wide instead of sharing the row.
                         horizontal-stretch: 1;
-                        width: 0px;
-                        text: d;
-                        font-size: 11px;
-                        font-weight: 700;
-                        letter-spacing: 0.6px;
-                        color: Tokens.tertiary;
-                        horizontal-alignment: right;
+                        preferred-width: 0px;
+                        height: label.preferred-height;
+                        // Ending over the day numbers, which sit inside
+                        // their cells' padding.
+                        label := Text {
+                            x: 0;
+                            width: parent.width - 13px;
+                            text: d;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Tokens.secondary;
+                            horizontal-alignment: right;
+                        }
                     }
                 }
                 Rectangle {
@@ -140,8 +149,8 @@ export component CalendarWindow inherits Window {
                             vertical-stretch: 1;
                             for c[k] in w.days: Rectangle {
                                 horizontal-stretch: 1;
-                                width: 0px;
-                                background: c.selected ? Tokens.accent-soft.with-alpha(0.5) : cta.has-hover ? Tokens.sidebar : transparent;
+                                preferred-width: 0px;
+                                background: c.selected ? Tokens.accent-soft.with-alpha(0.22) : cta.has-hover ? Tokens.sidebar : transparent;
                                 if r > 0: Rectangle { y: 0; height: 1px; background: Tokens.hairline; }
                                 if k > 0: Rectangle { x: 0; width: 1px; background: Tokens.hairline; }
                                 cta := TouchArea {
@@ -166,7 +175,7 @@ export component CalendarWindow inherits Window {
                                                 text: c.day;
                                                 font-size: 13px;
                                                 font-weight: c.today ? 700 : 500;
-                                                color: c.today ? #FFFFFF : c.in-month ? Tokens.text : Tokens.tertiary;
+                                                color: c.today ? #FFFFFF : c.in-month ? Tokens.text : Tokens.disabled;
                                             }
                                         }
                                     }
@@ -197,7 +206,7 @@ export component CalendarWindow inherits Window {
                                     }
                                     if c.more > 0: Text {
                                         text: c.more + " more";
-                                        font-size: 10.5px;
+                                        font-size: 11px;
                                         color: Tokens.secondary;
                                     }
                                 }
@@ -228,7 +237,7 @@ export component CalendarWindow inherits Window {
                     }
                     if root.day-events.length == 0: Text {
                         text: "Nothing planned. Double-click a day, or New event, to add one.";
-                        font-size: 12.5px;
+                        font-size: 13px;
                         color: Tokens.tertiary;
                         wrap: word-wrap;
                     }
@@ -271,7 +280,7 @@ export component CalendarWindow inherits Window {
                     }
                     Text {
                         text: root.day-name + ", " + root.day-date;
-                        font-size: 12.5px;
+                        font-size: 13px;
                         color: Tokens.secondary;
                     }
                     Field {
@@ -279,28 +288,28 @@ export component CalendarWindow inherits Window {
                         text <=> root.edit-title;
                     }
                     HorizontalLayout {
-                        Text { text: "All day"; font-size: 13.5px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: "All day"; font-size: 13px; color: Tokens.text; vertical-alignment: center; horizontal-stretch: 1; }
                         Switch { on <=> root.edit-all-day; }
                     }
                     if !root.edit-all-day: HorizontalLayout {
                         spacing: 8px;
                         VerticalLayout {
                             spacing: 4px;
-                            SectionLabel { text: "STARTS"; }
+                            SectionLabel { text: "Starts"; }
                             Stepper { text: root.edit-start; up => { root.start-step(1); } down => { root.start-step(-1); } }
                         }
                         VerticalLayout {
                             spacing: 4px;
-                            SectionLabel { text: "ENDS"; }
+                            SectionLabel { text: "Ends"; }
                             Stepper { text: root.edit-end; up => { root.end-step(1); } down => { root.end-step(-1); } }
                         }
                     }
-                    SectionLabel { text: "REPEAT"; }
+                    SectionLabel { text: "Repeat"; }
                     Segmented {
                         items: ["Never", "Day", "Week", "Month", "Year"];
                         current <=> root.edit-repeat;
                     }
-                    SectionLabel { text: "COLOUR"; }
+                    SectionLabel { text: "Colour"; }
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: start;

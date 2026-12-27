@@ -31,6 +31,14 @@ use platform::Bgra;
 #[path = "../../../shell/src/wallpaper.rs"]
 mod wallpaper;
 
+// Where the characters are, by the time of day.
+#[allow(dead_code)]
+#[path = "../../../shell/src/friends.rs"]
+mod friends;
+#[allow(dead_code)] // the shell uses it
+#[path = "../../../shell/src/dockorder.rs"]
+mod dockorder;
+
 // The Kalpa Bar's sums, for the live window.
 #[allow(dead_code)]
 #[path = "../../../shell/src/calc.rs"]
@@ -144,8 +152,11 @@ impl Canvas {
         Canvas { w, h, px: vec![fill; (w * h) as usize] }
     }
     fn wallpaper(w: u32, h: u32) -> Canvas {
+        Canvas::sky(w, h, wallpaper::Sky::PLAIN)
+    }
+    fn sky(w: u32, h: u32, sky: wallpaper::Sky) -> Canvas {
         let mut buf = vec![Bgra::default(); (w * h) as usize];
-        wallpaper::paint(&mut buf, w, h);
+        wallpaper::paint(&mut buf, w, h, sky);
         Canvas { w, h, px: buf.iter().map(|p| [p.r as f32 / 255.0, p.g as f32 / 255.0, p.b as f32 / 255.0]).collect() }
     }
 
@@ -357,7 +368,7 @@ fn main() {
         }
     }
     let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fonts");
-    if !fonts.join("InterVariable.ttf").exists() {
+    if !fonts.join("Geist[wght].ttf").exists() {
         eprintln!("No fonts: run tools/shell-preview/fetch-fonts.sh first.");
         std::process::exit(1);
     }
@@ -371,4 +382,177 @@ fn main() {
     }
     std::fs::create_dir_all(&out).expect("output folder");
     run_scenes(&out, scale, only.as_deref());
+}
+
+#[cfg(test)]
+mod dock_feel {
+    use super::*;
+
+    /// docs/design/dock-feel.md: a swell turned round half way carries on from
+    /// where it is, at the speed it had, and Reduce motion takes it away. One
+    /// test, because Slint has one platform a thread.
+    #[test]
+    fn the_swell_turns_round_smoothly() {
+        slint::platform::set_platform(Box::new(Preview)).unwrap();
+        settle(16);
+        let dock = Dock::new().unwrap();
+        let item = DockItem { installed: true, ..Default::default() };
+        dock.set_items(std::rc::Rc::new(slint::VecModel::from(vec![item; 9])).into());
+        dock.show().unwrap();
+        let s = Surface::take(dock.get_wanted_width().ceil() as u32, dock.get_wanted_height().ceil() as u32, 1.0);
+        settle(400);
+        let rest = dock.get_pill_w();
+        let at = (dock.get_wanted_width() / 2.0, dock.get_pill_y() + 30.0);
+        let mut widths = vec![rest];
+        let mut run = |frames: usize| {
+            for _ in 0..frames {
+                advance(4);
+                widths.push(dock.get_pill_w());
+            }
+        };
+        s.hover(at.0, at.1);
+        run(20);
+        s.leave();
+        run(15);
+        s.hover(at.0, at.1);
+        run(300);
+        let full = *widths.last().unwrap();
+        assert!(full > rest + 20.0, "{rest} to {full}");
+        // No jump in place, and none in speed.
+        let step: Vec<f32> = widths.windows(2).map(|w| w[1] - w[0]).collect();
+        let range = full - rest;
+        assert!(step.iter().all(|d| d.abs() < range * 0.05), "a jump: {step:?}");
+        assert!(step.windows(2).all(|d| (d[1] - d[0]).abs() < range * 0.02), "a jerk: {step:?}");
+        assert!(widths.iter().all(|w| *w <= full + 0.1), "it went past");
+        // It turned round before it was full.
+        assert!(step[20..35].iter().any(|d| *d < 0.0));
+
+        s.leave();
+        settle(1000);
+        assert!((dock.get_pill_w() - rest).abs() < 0.01);
+        dock.global::<Motion>().set_reduced(true);
+        s.hover(at.0, at.1);
+        settle(400);
+        assert!((dock.get_pill_w() - rest).abs() < 0.01, "Reduce motion still swells");
+    }
+
+    /// A dock of six pinned tiles, and three open apps after the divider,
+    /// which writes down what it was asked to do.
+    struct Bench {
+        dock: Dock,
+        s: Surface,
+        moves: Rc<RefCell<Vec<(i32, i32)>>>,
+        clicks: Rc<RefCell<Vec<i32>>>,
+        /// Where the middle of each tile is at rest.
+        at: Vec<f32>,
+        y: f32,
+    }
+
+    fn bench() -> Bench {
+        slint::platform::set_platform(Box::new(Preview)).unwrap();
+        settle(16);
+        let dock = Dock::new().unwrap();
+        let item = |n: usize| DockItem { installed: true, running: true, name: format!("{n}").into(), ..Default::default() };
+        let model = Rc::new(slint::VecModel::from((0..9).map(item).collect::<Vec<_>>()));
+        dock.set_items(model.clone().into());
+        dock.set_split(6);
+        let (moves, clicks) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let (m, c) = (moves.clone(), clicks.clone());
+        dock.on_reordered(move |a, b| {
+            let it = model.remove(a as usize);
+            model.insert(b as usize, it);
+            m.borrow_mut().push((a, b));
+        });
+        dock.on_activate(move |i| c.borrow_mut().push(i));
+        dock.show().unwrap();
+        let s = Surface::take(dock.get_wanted_width().ceil() as u32, dock.get_wanted_height().ceil() as u32, 1.0);
+        settle(400);
+        let (t, g) = (dock.get_tile(), dock.get_gap());
+        let at = (0..9).map(|i| dock.get_base_x() + dock.get_pad() + i as f32 * (t + g) + t / 2.0 + if i >= 6 { dock.get_sep() } else { 0.0 }).collect();
+        let y = dock.get_pill_y() + dock.get_pad() + t / 2.0;
+        Bench { dock, s, moves, clicks, at, y }
+    }
+
+    impl Bench {
+        /// Presses at `from`, moves to `to` in `ms`, waits, and lets go.
+        fn drag(&self, from: f32, to: f32, ms: u64, wait: u64) {
+            self.s.press(from, self.y);
+            let n = ms / 8;
+            for i in 1..=n {
+                advance(8);
+                self.s.hover(from + (to - from) * i as f32 / n as f32, self.y);
+            }
+            settle(wait);
+            self.s.release(to, self.y);
+            assert!(self.moves.borrow().is_empty(), "the items move once it has landed");
+            settle(700);
+            assert!(!self.dock.get_dragging());
+        }
+        fn took(&self) -> (Vec<(i32, i32)>, Vec<i32>) {
+            (self.moves.take(), self.clicks.take())
+        }
+    }
+
+    #[test]
+    fn a_dragged_tile_lands_where_it_is_let_go() {
+        let b = bench();
+        // Slowly, with a pause: right there.
+        b.drag(b.at[1], b.at[3], 400, 200);
+        assert_eq!(b.took(), (vec![(1, 3)], vec![]));
+        b.drag(b.at[4], b.at[0], 400, 200);
+        assert_eq!(b.took(), (vec![(4, 0)], vec![]));
+        // Past an end, and across the divider: the last place on its side.
+        b.drag(b.at[2], b.at[8] + 60.0, 500, 200);
+        assert_eq!(b.took(), (vec![(2, 5)], vec![]));
+        b.drag(b.at[8], b.at[0], 500, 200);
+        assert_eq!(b.took(), (vec![(8, 6)], vec![]));
+        // Flicked: it goes on past where it was let go.
+        b.drag(b.at[0], b.at[1], 64, 0);
+        let (m, c) = b.took();
+        assert!(m.len() == 1 && m[0].0 == 0 && m[0].1 > 1, "{m:?}");
+        assert!(c.is_empty());
+        // A wobble is still a click, on that tile.
+        b.drag(b.at[3], b.at[3] + 6.0, 80, 0);
+        assert_eq!(b.took(), (vec![], vec![3]));
+        // And with less motion it still works.
+        b.dock.global::<Motion>().set_reduced(true);
+        b.drag(b.at[1], b.at[3], 400, 200);
+        assert_eq!(b.took(), (vec![(1, 3)], vec![]));
+    }
+
+    /// Nothing on the screen jumps when the items move at the end: the frame
+    /// before looks like the frame after.
+    #[test]
+    fn the_drop_is_seamless() {
+        let b = bench();
+        // Give the tiles colours, to tell them apart.
+        let m = b.dock.get_items();
+        for i in 0..9 {
+            let mut it = slint::Model::row_data(&m, i).unwrap();
+            it.tile = slint::Color::from_rgb_u8(28 * i as u8, 90, 255 - 28 * i as u8);
+            slint::Model::set_row_data(&m, i, it);
+        }
+        b.s.press(b.at[1], b.y);
+        for i in 1..=40 {
+            advance(8);
+            b.s.hover(b.at[1] + (b.at[3] - b.at[1]) * i as f32 / 40.0, b.y);
+        }
+        settle(200);
+        b.s.release(b.at[3], b.y);
+        b.s.leave();
+        let mut before = b.s.render();
+        for _ in 0..100 {
+            advance(8);
+            let now = b.s.render();
+            if !b.moves.borrow().is_empty() {
+                // The dots fade in and the shadow settles; the tiles stay.
+                let far = |a: &Bgra, b: &Bgra| (a.r as i32 - b.r as i32).abs().max((a.g as i32 - b.g as i32).abs()).max((a.b as i32 - b.b as i32).abs()) > 24;
+                let n = before.iter().zip(&now).filter(|(a, b)| far(a, b)).count();
+                assert!(n < 40, "{n} pixels changed as it dropped");
+                return;
+            }
+            before = now;
+        }
+        panic!("it never landed");
+    }
 }

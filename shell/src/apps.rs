@@ -178,5 +178,5 @@ pub fn set_icon_time(t: &crate::IconTime, now: &chrono::DateTime<chrono::Local>)
     t.set_minute(now.minute() as i32);
     t.set_second(now.second() as i32);
     t.set_day(now.day() as i32);
-    t.set_weekday(now.format("%a").to_string().to_uppercase().into());
+    t.set_weekday(now.format("%a").to_string().into());
 }

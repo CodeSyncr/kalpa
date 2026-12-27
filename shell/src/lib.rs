@@ -16,10 +16,13 @@ pub mod pad;
 pub mod platform;
 pub mod chrome;
 pub mod popup;
+pub mod prefs;
 pub mod procs;
 pub mod shortcuts;
 pub mod sysinfo;
 pub mod toplevels;
 pub mod wallpaper;
+pub mod dockorder;
+pub mod friends;
 
 slint::include_modules!();

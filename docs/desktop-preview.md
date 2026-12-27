@@ -54,17 +54,24 @@ macOS keeps Cmd+Space for Spotlight. So use Option+Space for Kalpa Bar. Your own
 ## What there is to use
 
 - **Dock:** Files, Ask Kalpa (Kalpa Bar), Terminal, Text and Settings open apps. Browser, Store, Games
-  and Setu say "not installed yet".
-- **Windows:** Files, Text and Settings have no title bar. Their toolbar holds the window buttons,
-  dragging it moves the window, and double-clicking it maximises. The terminal keeps Kalpa's title bar.
+  and Setu say "not installed yet". Tiles magnify under the pointer; right-click the dock for
+  Settings ▸ Desktop & Dock, which sets its size, magnification, hiding, launch hop and dots.
+- **Windows:** Files, Text and Settings have no title bar. Their toolbar holds the window lights
+  (close, minimise, full screen) at the same place as every other window's, dragging it moves the
+  window, and double-clicking it maximises. The terminal keeps Kalpa's title bar, with the same
+  lights (ADR-0035).
 - **Files:** Favourites and Locations in the sidebar, folders as tiles (Ctrl+1) or a list (Ctrl+2).
   Double-click or Return opens a folder or text file, and Backspace goes up. The actions button (⋯)
   makes a folder (Ctrl+Shift+N), renames (F2), moves to the Trash (Delete), shows hidden files
   (Ctrl+H) and opens a terminal in the folder. Search is Ctrl+F.
-- **Desktop:** the time and date, this month, and Ask Kalpa (Alt+Space opens Kalpa Bar).
+- **Desktop:** the time and date, this month, and Ask Kalpa (Alt+Space opens Kalpa Bar). Kalpa stands
+  on the hills and waves when clicked; Surya crosses the sky by day and Chandra by night (ADR-0041).
+- **Dock:** drag a tile to move it; a right-click opens its settings.
+- **Sound** plays through the Mac. The VM has no microphone.
 - **Text:** a plain-text editor. Ctrl+S saves; a new document goes into Documents. Closing the window
   saves what was typed.
-- **Settings:** About, Network, Display, Keyboard (choose a layout), Date & Time, Storage and Power.
+- **Settings:** About, Network, Display, Desktop & Dock (with Reduce motion), Keyboard (choose a layout), Date & Time,
+  Storage and Power, with a search field over them.
 - **Control centre** (the toggles button at the top right): network, Bluetooth and sound, plus Restart
   and Shut down. Click twice to confirm.
 

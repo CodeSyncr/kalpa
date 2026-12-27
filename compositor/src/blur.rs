@@ -6,13 +6,16 @@
 //! size) and a little more saturated (vibrancy), clipped to a rounded
 //! rectangle. The client draws its own translucent tint on top.
 //!
-//! The protocol has no corner radius, so Kalpa Dawn's apply: 24 for the dock,
-//! 22 for other panels, never more than half the rectangle's width or height,
-//! and square where a corner touches the edge of the screen (the menu bar).
+//! The protocol has no corner radius, so Kalpa Dawn's apply (`corner`): the
+//! dock's follows its height, the other panels have their own, never more than
+//! half the rectangle's width or height, and square where a corner touches the
+//! edge of the screen (the menu bar).
 //! A region made of thin strips therefore keeps its own shape.
 //!
 //! The blur is redone only when something under it changed: each glass area
-//! remembers the ids, commit counters and places of the elements it saw.
+//! remembers the ids, commit counters and places of the elements it saw. It
+//! also keeps the area it blurred while the glass moves or grows inside it, so
+//! the dock can widen under the pointer without a new blur for every frame.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -56,6 +59,9 @@ const OFFSET: f32 = 1.6;
 /// Extra pixels of what is behind, around the glass, so its edges blur
 /// with what is really next to them.
 const PAD: i32 = 64;
+/// Room added around an area once its glass moved or grew out of it, so the
+/// next few pixels cost nothing.
+const SLACK: i32 = 96;
 /// Saturation behind the glass (1 = unchanged).
 const VIBRANCY: f32 = 1.2;
 
@@ -299,6 +305,22 @@ pub struct Spot {
     radius: f64,
 }
 
+/// The corners of a panel's glass, the same as the shell draws them: a
+/// different radius shows as a second edge at each end. The dock's comes from
+/// its height as in shell/ui/main.slint: tiles of 1 with a pad of 0.15 above
+/// and below, and a corner of 0.225 plus the pad.
+fn corner(namespace: &str, height: i32) -> f64 {
+    match namespace {
+        "kalpa-dock" => {
+            let tile = ((height - 1) as f64 / 1.3).round();
+            (tile * 0.225 + (tile * 0.15).round()).round()
+        }
+        "kalpa-control" => 18.0,
+        "kalpa-launcher" => 20.0,
+        _ => 22.0,
+    }
+}
+
 /// The glass rectangles of a layer surface at `geo` (logical, on the output),
 /// kept inside it. `index` is the element list's length right after the
 /// surface's elements.
@@ -314,8 +336,8 @@ pub fn layer_spots(
     if rects.is_empty() {
         return;
     }
-    let radius = if namespace == "kalpa-dock" { 24.0 } else { 22.0 };
     for (n, r) in rects.into_iter().enumerate() {
+        let radius = corner(namespace, r.size.h);
         let Some(r) = Rectangle::<i32, Logical>::new(geo.loc + r.loc, r.size).intersection(geo) else { continue };
         let r = r.to_f64().to_physical(scale);
         let x0 = r.loc.x.floor() as i32;
@@ -344,6 +366,34 @@ struct Area {
     up: Vec<GlesTexture>,
     seen: Vec<(Id, CommitCounter, Rectangle<i32, Physical>)>,
     at: Rectangle<i32, Physical>,
+}
+
+/// The part of the screen to blur for glass that needs `need`: the last one
+/// while it still covers that and isn't far too big, or else a new one. Glass
+/// that never moves gets exactly what it needs.
+fn area_for(last: Option<Rectangle<i32, Physical>>, need: Rectangle<i32, Physical>, screen: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
+    let pixels = |r: Rectangle<i32, Physical>| r.size.w as i64 * r.size.h as i64;
+    let Some(last) = last else { return need };
+    let fits = |r: Rectangle<i32, Physical>| pixels(r) <= 3 * pixels(need);
+    if last.contains_rect(need) && screen.contains_rect(last) && fits(last) {
+        return last;
+    }
+    if !last.overlaps(need) {
+        return need;
+    }
+    // Only the sides it went past get more room.
+    let (l, n) = (last, need);
+    let less = |last: i32, need: i32| if need < last { need - SLACK } else { last };
+    let more = |last: i32, need: i32| if need > last { need + SLACK } else { last };
+    let x0 = less(l.loc.x, n.loc.x);
+    let y0 = less(l.loc.y, n.loc.y);
+    let x1 = more(l.loc.x + l.size.w, n.loc.x + n.size.w);
+    let y1 = more(l.loc.y + l.size.h, n.loc.y + n.size.h);
+    let grown = Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into());
+    match grown.intersection(screen) {
+        Some(g) if fits(g) => g,
+        _ => need,
+    }
 }
 
 fn texture(r: &mut GlesRenderer, s: Size<i32, Physical>) -> Result<GlesTexture, GlesError> {
@@ -442,9 +492,10 @@ pub fn insert(r: &mut GlesRenderer, p: &Programs, output: &Output, scale: f64, e
     for spot in spots {
         let Some(rect) = spot.rect.intersection(screen) else { continue };
         let grown = Rectangle::new(rect.loc - Point::from((PAD, PAD)), rect.size + Size::from((2 * PAD, 2 * PAD)));
-        let Some(at) = grown.intersection(screen) else { continue };
+        let Some(need) = grown.intersection(screen) else { continue };
         let key: Key = (name.clone(), spot.surface.clone(), spot.n);
         used.insert(key.clone());
+        let at = area_for(cache.get(&key).map(|a| a.at), need, screen);
         let behind = &elems[spot.index..];
         let seen: Vec<_> = behind
             .iter()
@@ -563,5 +614,70 @@ impl RenderElement<GlesRenderer> for GlassElement {
 
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    const SCREEN: (i32, i32) = (1920, 1200);
+
+    fn screen() -> Rectangle<i32, Physical> {
+        rect(0, 0, SCREEN.0, SCREEN.1)
+    }
+
+    #[test]
+    fn still_glass_blurs_only_what_it_needs() {
+        let need = rect(500, 1000, 800, 200);
+        assert_eq!(area_for(None, need, screen()), need);
+        assert_eq!(area_for(Some(need), need, screen()), need);
+    }
+
+    /// The dock widening under the pointer and settling again.
+    #[test]
+    fn a_growing_dock_blurs_again_once() {
+        let mut at = rect(500, 1000, 800, 200);
+        let mut changes = 0;
+        for grow in (0..=60).chain((0..=60).rev()).chain(0..=60) {
+            let need = rect(500 - grow, 1000, 800 + 2 * grow, 200);
+            let next = area_for(Some(at), need, screen());
+            assert!(next.contains_rect(need) && screen().contains_rect(next));
+            changes += (next != at) as i32;
+            at = next;
+        }
+        assert_eq!(changes, 1);
+    }
+
+    #[test]
+    fn a_far_too_big_or_distant_area_is_dropped() {
+        let need = rect(100, 100, 200, 200);
+        assert_eq!(area_for(Some(rect(0, 0, 1900, 1100)), need, screen()), need);
+        assert_eq!(area_for(Some(rect(1500, 900, 200, 200)), need, screen()), need);
+    }
+
+    /// Every dock size Settings offers, against the shell's own sums.
+    #[test]
+    fn the_dock_s_corners_match_the_shell_s() {
+        for tile in 36..=80 {
+            let pad = (tile as f64 * 0.15).round();
+            let drawn = (tile as f64 * 0.225 + pad).round();
+            let got = corner("kalpa-dock", tile + 2 * pad as i32 + 1);
+            assert!((got - drawn).abs() <= 1.0, "{tile}: {got} for {drawn}");
+        }
+        assert_eq!(corner("kalpa-dock", 69), 20.0);
+    }
+
+    /// After the output got smaller, an area past its edge can't be kept.
+    #[test]
+    fn the_area_stays_on_the_screen() {
+        let need = rect(1000, 100, 200, 200);
+        let small = rect(0, 0, 1280, 800);
+        let at = area_for(Some(rect(1000, 100, 400, 200)), need, small);
+        assert!(small.contains_rect(at) && at.contains_rect(need));
     }
 }
