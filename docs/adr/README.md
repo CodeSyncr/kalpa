@@ -49,4 +49,5 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0042](0042-refresh-rate-and-upscaling.md) | Refresh rate and upscaling in Game Mode | Accepted |
 | [0043](0043-hdr-in-game-mode.md) | HDR in Game Mode | Accepted |
 | [0044](0044-buttons-and-gyro-in-quick-access.md) | Buttons and gyro in the Quick Access overlay | Accepted |
+| [0045](0045-steam-downloads-on-first-open.md) | Steam downloads the first time it is opened | Accepted |
 | [0047](0047-springs-reduced-motion-and-the-leaf.md) | Springs, Reduce motion, and the wish tree's leaf | Accepted |

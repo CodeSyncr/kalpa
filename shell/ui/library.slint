@@ -15,8 +15,64 @@ export global Night {
     out property <color> accent: Tokens.saffron;
 }
 
+// How far an app that isn't installed yet has got (src/getapps.rs).
+export struct Fetch {
+    // 0 installed, 1 not downloaded, 2 waiting, 3 downloading, 4 paused
+    state: int,
+    percent: int,
+}
+
+// The ring that fills as an app downloads, clockwise from the top.
+component Ring inherits Rectangle {
+    in property <Fetch> fetch;
+    in property <length> u;
+    property <float> done: root.fetch.percent / 100;
+    animate done { duration: Tokens.glide; easing: ease-out; }
+    // A whole circle would end where it starts, and draw nothing.
+    property <angle> turn: 360deg * Math.min(0.9999, Math.max(0.0001, root.done));
+    Rectangle {
+        border-radius: self.width / 2;
+        background: Night.base.with-alpha(0.62);
+        border-width: 5 * root.u;
+        border-color: #FFFFFF38;
+    }
+    if root.fetch.state >= 3: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        property <float> r: 50 - 250 * root.u / root.width;
+        commands: "M 50 " + (50 - self.r) + " A " + self.r + " " + self.r + " 0 " + (root.turn > 180deg ? 1 : 0) + " 1 "
+            + (50 + self.r * Math.sin(root.turn)) + " " + (50 - self.r * Math.cos(root.turn));
+        stroke: Night.accent;
+        stroke-width: 5 * root.u;
+        stroke-line-cap: round;
+    }
+    if root.fetch.state == 1 || root.fetch.state == 4: Glyph {
+        width: root.width * 0.46;
+        height: self.width;
+        icon: root.fetch.state == 1 ? Icons.download : "M9 6 L9 18 M15 6 L15 18";
+        tint: #FFFFFF;
+    }
+    if root.fetch.state == 3: Text {
+        text: root.fetch.percent + "%";
+        font-family: Tokens.font-ui;
+        font-size: 15 * root.u;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+    if root.fetch.state == 2: Text {
+        text: "Waiting";
+        font-family: Tokens.font-ui;
+        font-size: 11 * root.u;
+        font-weight: 600;
+        color: #FFFFFF;
+    }
+}
+
 component Cover inherits Rectangle {
     in property <GameTile> game;
+    in property <Fetch> fetch;
     in property <bool> on;
     in property <length> u;
     callback clicked();
@@ -73,6 +129,18 @@ component Cover inherits Rectangle {
             height: min(self.preferred-height, 58 * root.u);
             overflow: elide;
         }
+        // Dimmed until it is here
+        if root.fetch.state != 0: Rectangle {
+            background: Night.base.with-alpha(0.45);
+            Ring {
+                width: 64 * root.u;
+                height: self.width;
+                // Between the icon and the name
+                y: parent.height * 0.575;
+                u: root.u;
+                fetch: root.fetch;
+            }
+        }
     }
     TouchArea {
         clicked => { root.clicked(); }
@@ -114,6 +182,10 @@ export component Hint inherits HorizontalLayout {
 
 export component LibraryWindow inherits Window {
     in property <[GameTile]> games;
+    // The same length as games
+    in property <[Fetch]> fetches;
+    // What A does to the selected one
+    in property <string> verb: "Play";
     in property <int> selected;
     in property <int> columns: 6;
     in property <[string]> sources;
@@ -186,6 +258,7 @@ export component LibraryWindow inherits Window {
             u: root.u;
             visible: self.y < view.height && self.y + self.height > 0;
             game: game;
+            fetch: root.fetches[i];
             on: i == root.selected && !root.menu;
             clicked => { root.pick(i); }
         }
@@ -278,7 +351,7 @@ export component LibraryWindow inherits Window {
         width: self.preferred-width;
         height: 26 * root.u;
         spacing: 28 * root.u;
-        if root.trouble == "" && root.games.length > 0: Hint { u: root.u; key: "A"; text: "Play"; clicked => { root.nav("accept"); } }
+        if root.trouble == "" && root.games.length > 0: Hint { u: root.u; key: "A"; text: root.verb; clicked => { root.nav("accept"); } }
         if root.trouble == "" && root.sources.length > 1: Hint { u: root.u; key: "LB  RB"; text: "Source"; clicked => { root.nav("next"); } }
         if root.trouble == "": Hint { u: root.u; key: "Menu"; text: "More"; clicked => { root.nav("menu"); } }
         if root.trouble != "": Text {

@@ -10,6 +10,7 @@ pub mod diskinfo;
 pub mod gamelib;
 pub mod gamectl;
 pub mod games;
+pub mod getapps;
 pub mod hwinfo;
 pub mod kit;
 pub mod store;

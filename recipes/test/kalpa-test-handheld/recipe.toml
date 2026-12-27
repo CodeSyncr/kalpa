@@ -1,6 +1,6 @@
 name        = "kalpa-test-handheld"
 version     = "1"
-release     = 2
+release     = 3
 license     = ["MIT"]
 description = "Test images only: a virtual machine that takes itself for a Steam Deck, with the keyboard as its buttons"
 arch        = ["x86_64", "aarch64"]
