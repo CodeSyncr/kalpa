@@ -242,6 +242,18 @@
       "payload_sha256": "93b97f0e4274468ecb1aa824e9063e6fcb848427915eb6bf7229df76ba49dfa8"
     },
     {
+      "name": "kalpa-wine-gecko",
+      "version": "2.47.4",
+      "release": 1,
+      "payload_sha256": "6432ade961f35b24d6eca2fe3e57e7a1f7880f9bf5786e3a7b0b778c25c1dd97"
+    },
+    {
+      "name": "kalpa-wine-mono",
+      "version": "11.3.0",
+      "release": 1,
+      "payload_sha256": "755b09ce21f605c897934ee39c43fd5189b7e30a6a10a564661f49d950ecac1c"
+    },
+    {
       "name": "kmod",
       "version": "34",
       "release": 1,

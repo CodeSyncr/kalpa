@@ -1,0 +1,19 @@
+name        = "kalpa-wine-mono"
+version     = "11.3.0"
+release     = 1
+license     = ["LGPL-2.1-only", "MIT", "MS-PL", "Zlib", "GPL-2.0-only WITH Classpath-exception-2.0"]
+description = "Kalpa Proton's .NET Framework (Wine Mono), as the Wine project builds it (ADR-0050)"
+arch        = ["x86_64"]
+
+# The version in Valve's Proton 11.0-3. It holds both 32- and 64-bit code.
+[source]
+url    = "https://github.com/wine-mono/wine-mono/releases/download/wine-mono-11.3.0/wine-mono-11.3.0-x86.tar.xz"
+sha256 = "54a1b0111c3fe4b785eae688af94d27e64995707ad648b6fee8000381b80d298"
+
+[deps]
+build   = []
+runtime = ["kalpa-wine"]
+
+[build]
+system = "custom"
+script = "build.sh"

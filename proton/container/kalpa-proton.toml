@@ -10,6 +10,8 @@ description = "Kalpa Proton: Wine, DXVK and VKD3D-Proton, with the libraries the
 # What they need comes too: glibc, Mesa, the Vulkan loader, sound, SDL.
 packages = [
   "kalpa-wine", "kalpa-dxvk", "kalpa-vkd3d-proton",
+  # .NET, and web pages inside programs (ADR-0050)
+  "kalpa-wine-mono", "kalpa-wine-gecko",
   # Cutscenes: the containers and codecs GStreamer opens
   "gst-plugins-good", "gst-plugins-bad", "gst-libav",
   # Without its language's locale, Wine can't open files with names outside ASCII.

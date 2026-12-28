@@ -3,8 +3,8 @@
 KALPA ?= ../out/kalpa
 ARCH  ?= x86_64
 
-.PHONY: all sources wine dxvk vkd3d-proton container check
-all: wine dxvk vkd3d-proton
+.PHONY: all sources wine dxvk vkd3d-proton mono-gecko container check
+all: wine dxvk vkd3d-proton mono-gecko
 
 # The parts are submodules that an ordinary clone of Kalpa leaves out.
 sources:
@@ -19,6 +19,10 @@ dxvk: sources
 
 vkd3d-proton: sources
 	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-vkd3d-proton
+
+# .NET and web pages: the Wine project's own builds, not submodules (ADR-0050).
+mono-gecko:
+	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-wine-mono kalpa-wine-gecko
 
 # The same image each time, from the packages the lock file pins.
 # UPDATE=--update pins the newest built ones first.

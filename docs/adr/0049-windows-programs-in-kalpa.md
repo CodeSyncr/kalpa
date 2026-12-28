@@ -33,6 +33,5 @@ onto the computer somehow. It is 994 MB unpacked.
 - The handheld image grows, and so does each update that changes Wine or Mesa.
 - Two copies of Mesa: the system's, and the pinned one games use. A new graphics card needs both.
 - Any Windows program that was run is in the library, not only games.
-- Programs that need .NET (Wine Mono) or show web pages (Wine Gecko) don't work yet: the container has
-  neither. Some game launchers need them.
+- Programs that need .NET or show web pages needed one more step (ADR-0050).
 - A game that is moved to another folder is a new game to Kalpa, with new settings and saves.

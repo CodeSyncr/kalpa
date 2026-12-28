@@ -11,8 +11,9 @@ how the parts fit, and what exists today.
 | Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
 | DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
 | VKD3D-Proton | Built for x86_64 (`recipes/compat/kalpa-vkd3d-proton`). In QEMU, a Direct3D 12 triangle draws right in memory and in a window (Wayland), 32- and 64-bit, with Mesa's software driver, and saved shaders are loaded on the next run. Not tested: newer Direct3D 12 features (ray tracing, mesh shaders), a real GPU, a real game |
-| Container | Built (`kalpa container`, `proton/container`): 102 packages, 279 MB, 994 MB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. The handheld image has it (`containers` in `images/handheld.toml`) |
+| Container | Built (`kalpa container`, `proton/container`): 104 packages, 444 MB, 1.4 GB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. The handheld image has it (`containers` in `images/handheld.toml`) |
 | On the desktop and in Game Mode | Files opens `.exe` and `.msi` files, and the library lists what was run or installed (ADR-0049). In QEMU, on the handheld image: a double-click runs a small installer, the library shows the game from its Start-menu shortcut, and Game Mode plays it full screen under its own name. Not tested: a real installer, `.msi` |
+| .NET and web pages | Wine Mono 11.3.0 and Wine Gecko 2.47.4, the Wine project's own builds (ADR-0050). In QEMU, on the handheld image, 32- and 64-bit: a .NET 4 program and a page with a script run; a .NET window with a web page in it draws right. Not tested: a real launcher, WPF, XNA, pages from the internet |
 | Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. |
 
 ## 1. The stack
@@ -138,7 +139,7 @@ hash, so the same inputs give the same image digest.
 | libvulkan, Mesa's drivers | The Vulkan version a game sees doesn't change with an OS update |
 | GStreamer, FFmpeg | Cutscenes, from Kalpa's own packages, so there is one FFmpeg to patch |
 | PipeWire and PulseAudio clients, fonts, X11 and Wayland clients | Sound, text, windows |
-| `/opt/kalpa-proton` | Wine, DXVK, VKD3D-Proton |
+| `/opt/kalpa-proton` | Wine, DXVK, VKD3D-Proton, Wine Mono (.NET Framework) and Wine Gecko (web pages) |
 
 Unpacked, it is `/usr/lib/kalpa-proton/{version,rootfs}`. `kalpa-run` starts it with Bubblewrap:
 
@@ -170,6 +171,7 @@ proton/
 ├── wine/               submodule: ValveSoftware/wine
 ├── dxvk/               submodule: doitsujin/dxvk
 ├── vkd3d-proton/       submodule: HansKristian-Work/vkd3d-proton
+├── (Mono, Gecko)       not built here: recipes/compat/kalpa-wine-{mono,gecko}
 ├── (Wine patches)      ours, in recipes/compat/kalpa-wine/patches
 ├── container/          the package list, and the lock file that pins each package
 └── kalpa-run/
@@ -195,5 +197,5 @@ proton/
 
 P5 needs an Intel or AMD PC. Nothing on the Mac can stand in for it.
 
-**Known limits:** games whose anti-cheat refuses Linux won't run, and Arm needs FEX. The container has no
-Wine Mono or Wine Gecko, so programs that need .NET or show web pages don't work yet; some launchers do.
+**Known limits:** games whose anti-cheat refuses Linux won't run, and Arm needs FEX. .NET is the
+Framework, up to 4.8; web pages inside programs use an old engine (ADR-0050).
