@@ -37,7 +37,12 @@ pub struct Buffer {
     redo: Vec<Step>,
     pub syntax: Option<Syntax>,
     pub lang: String,
+    /// Some line is, or was, longer than `LONG`.
+    pub long: bool,
 }
+
+/// A line longer than this is drawn plain and always wraps: laying one out whole can take hundreds of megabytes.
+pub const LONG: usize = 10_000;
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
@@ -45,7 +50,8 @@ impl Buffer {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let crlf = text.contains("\r\n");
         let rope = if crlf { Rope::from_str(&text.replace("\r\n", "\n")) } else { Rope::from_str(text) };
-        Buffer { rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
+        let long = text.split('\n').any(|l| l.len() > LONG);
+        Buffer { long, rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
     }
     pub fn dirty(&self) -> bool { self.state != self.saved }
     pub fn mark_saved(&mut self) {
@@ -63,14 +69,33 @@ impl Buffer {
     pub fn eol(&self) -> &'static str { if self.crlf { "CRLF" } else { "LF" } }
 
     pub fn len(&self) -> usize { self.rope.len_chars() }
+    /// Too big to colour, by the same limits as VS Code: the colours can take more memory than the text.
+    pub fn huge(&self) -> bool { self.rope.len_bytes() > 20 << 20 || self.lines() > 300_000 }
     pub fn lines(&self) -> usize { self.rope.len_lines() }
     pub fn line_len(&self, l: usize) -> usize {
         let line = self.rope.line(l);
         let n = line.len_chars();
         if n > 0 && line.char(n - 1) == '\n' { n - 1 } else { n }
     }
+    /// The blanks a line starts with, read without copying the line.
+    pub fn indent(&self, l: usize) -> String { self.rope.line(l).chars().take_while(|c| c.is_whitespace() && *c != '\n').collect() }
+    /// How far a line is indented, or nothing for a blank one. Runs for every row drawn, so it must not copy the line.
+    pub fn indent_width(&self, l: usize, tab: usize) -> Option<usize> {
+        let (mut v, mut open) = (0, true);
+        for c in self.rope.line(l).chars() {
+            match c {
+                ' ' if open => v += 1,
+                '\t' if open => v += tab - v % tab,
+                c if c.is_whitespace() => open = false,
+                _ => return Some(v),
+            }
+        }
+        None
+    }
     pub fn line_text(&self, l: usize) -> String {
-        let mut s = self.rope.line(l).to_string();
+        let line = self.rope.line(l);
+        let mut s = String::with_capacity(line.len_bytes());
+        line.chunks().for_each(|c| s.push_str(c));
         if s.ends_with('\n') { s.pop(); }
         s
     }
@@ -102,6 +127,7 @@ impl Buffer {
         let gone = self.rope.char_to_line(at + del) - line;
         self.rope.remove(at..at + del);
         self.rope.insert(at, ins);
+        self.long = self.long || self.line_len(line) > LONG || ins.len() > LONG && ins.split('\n').any(|l| l.len() > LONG);
         if let Some(s) = &mut self.syntax { s.edited(line, gone, ins.matches('\n').count()); }
     }
 
@@ -208,6 +234,16 @@ impl Syntax {
             if i > last { return true; }
             n += 1;
             if n % 16 == 0 && Instant::now() > deadline { return false; }
+            if rope.line(i).len_bytes() > LONG {
+                let state = if i == 0 { self.session.initial_state() } else { self.states[i - 1].clone() };
+                self.stale.remove(&i);
+                if i < self.states.len() {
+                    let same = self.states[i] == state;
+                    (self.states[i], self.spans[i]) = (state, None);
+                    if !same && i + 1 < self.states.len() { self.stale.insert(i + 1); }
+                } else { self.states.push(state); self.spans.push(None); }
+                continue;
+            }
             let mut text = rope.line(i).to_string();
             if text.ends_with('\n') { text.pop(); }
             let state = if i == 0 { self.session.initial_state() } else { self.states[i - 1].clone() };
@@ -240,6 +276,8 @@ impl Syntax {
             }
         }
     }
+    /// Whether every line has its colours.
+    pub fn complete(&self, rope: &Rope) -> bool { self.stale.is_empty() && self.states.len() >= rope.len_lines() }
     pub fn line(&self, l: usize) -> Option<Rc<[Span]>> { self.spans.get(l)?.clone() }
 }
 
@@ -295,6 +333,32 @@ mod tests {
 
     /// Colours after edits must be those of a fresh read, whatever the edits.
     #[test]
+    fn huge_files() {
+        assert!(!Buffer::new(&"a\n".repeat(299_999)).huge());
+        assert!(Buffer::new(&"a\n".repeat(300_000)).huge());
+        assert!(Buffer::new(&"a".repeat((20 << 20) + 1)).huge());
+    }
+    #[test]
+    fn indents() {
+        let b = Buffer::new("  a\n\tb\n \tc d\n\n   \n  \u{a0} x\nz");
+        let w: Vec<_> = (0..b.lines()).map(|l| b.indent_width(l, 4)).collect();
+        assert_eq!(w, [Some(2), Some(4), Some(4), None, None, Some(2), Some(0)]);
+        assert_eq!((b.indent(2).as_str(), b.indent(3).as_str(), b.indent(4).as_str()), (" \t", "", "   "));
+    }
+    #[test]
+    fn long_lines_stay_plain() {
+        let hl = Highlighter::new().unwrap();
+        let mut b = Buffer::new(&format!("let a = 1;\n{}\nlet b = 2;\n", "x".repeat(LONG + 1)));
+        assert!(b.long);
+        let mut s = Syntax::new(&hl, "rust", hl.registry().theme("dark-plus").unwrap()).unwrap();
+        assert!(s.ensure(&b.rope, usize::MAX - 1, Instant::now() + std::time::Duration::from_secs(60)) && s.complete(&b.rope));
+        assert!(s.line(0).is_some() && s.line(1).is_none() && s.line(2).is_some());
+        b = Buffer::new("short\n");
+        assert!(!b.long);
+        b.edit(&[e(0..0, &"y".repeat(LONG))], &[], Kind::Other);
+        assert!(b.long);
+    }
+    #[test]
     fn incremental_matches_fresh() {
         let hl = Highlighter::new().unwrap();
         let theme = hl.registry().theme("dark-plus").unwrap();
@@ -307,9 +371,12 @@ mod tests {
             let mut s = b.syntax.take().unwrap();
             assert!(s.ensure(&b.rope, usize::MAX - 1, far));
             b.syntax = Some(s);
+            // An app that can't tell it has finished draws forever.
+            assert!(b.syntax.as_ref().unwrap().complete(&b.rope));
             let del = del.min(b.len() - at);
             b.edit(&[e(at..at + del, ins)], &[], Kind::Other);
             let mut s = b.syntax.take().unwrap();
+            assert!(!s.complete(&b.rope));
             s.ensure(&b.rope, usize::MAX - 1, far);
             let mut fresh = Syntax::new(&hl, "rust", theme.clone()).unwrap();
             fresh.ensure(&b.rope, usize::MAX - 1, far);

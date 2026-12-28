@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mood { Rest, Typing, Thinking, Happy, Asleep }
 
-pub struct Comet { pub mood: Mood, size: f32, born: Instant, since: Instant, moving_until: Instant, look: Point<f32>, center: Point<f32>, live: bool, _tick: Task<()> }
+pub struct Comet { pub mood: Mood, size: f32, born: Instant, since: Instant, moving_until: Instant, look: Point<f32>, center: Point<f32>, live: bool, _tick: Task<()>, _next: Option<Task<()>> }
 
 const EMBER: u32 = 0xe8743b;
 const AMBER: u32 = 0xf0a35e;
@@ -20,14 +20,14 @@ impl Comet {
         let tick = cx.spawn(async move |this, cx| {
             let mut n = 0u32;
             loop {
-                let nap = 3400 + (n * 1373) % 2600;
+                let nap = 7000 + (n * 1373) % 5000;
                 n += 1;
                 cx.background_executor().timer(Duration::from_millis(nap as u64)).await;
                 if this.update(cx, |c: &mut Self, cx| if c.live && c.mood != Mood::Asleep { c.gesture(1.5); cx.notify(); }).is_err() { return; }
             }
         });
         let now = Instant::now();
-        Comet { mood: Mood::Rest, size, born: now, since: now, moving_until: now + Duration::from_secs(3), look: point(0., 0.), center: point(0., 0.), live: true, _tick: tick }
+        Comet { mood: Mood::Rest, size, born: now, since: now, moving_until: now + Duration::from_secs(3), look: point(0., 0.), center: point(0., 0.), live: true, _tick: tick, _next: None }
     }
     fn gesture(&mut self, secs: f32) { self.moving_until = self.moving_until.max(Instant::now() + Duration::from_secs_f32(secs)); }
     pub fn feel(&mut self, mood: Mood, cx: &mut Context<Self>) {
@@ -47,13 +47,17 @@ impl Comet {
 }
 
 impl Render for Comet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("ketu");
         let motion = crate::config::Settings::get(cx).motion();
         self.live = motion && window.is_window_active();
         let now = Instant::now();
         if self.mood == Mood::Happy && now.duration_since(self.since).as_secs_f32() > 1.6 { self.mood = Mood::Rest; self.since = now; }
         let busy = self.mood == Mood::Thinking || now < self.moving_until;
-        if self.live && busy { window.request_animation_frame(); }
+        if self.live && busy {
+            // Each frame draws the whole window, so at rest it moves at half the pace.
+            if self.mood == Mood::Rest { self._next = Some(cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_millis(33)).await; let _ = this.update(cx, |_, cx| cx.notify()); })); }
+            else { window.request_animation_frame(); }
+        }
         let (t, age, mood, look, me) = (if motion { now.duration_since(self.born).as_secs_f32() } else { 0. }, now.duration_since(self.since).as_secs_f32(), self.mood, self.look, cx.entity());
         // Eases in and out of each gesture, so it never stops with a jerk.
         let left = self.moving_until.saturating_duration_since(now).as_secs_f32();

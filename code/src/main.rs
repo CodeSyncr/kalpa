@@ -119,6 +119,20 @@ fn main() {
     });
 }
 
+/// Counts how often a view is drawn, when KALPA_CODE_FRAMES is set in a test build.
+pub fn drawn(_what: &'static str) {
+    #[cfg(feature = "shot")]
+    {
+        use std::{collections::BTreeMap, sync::{LazyLock, Mutex}, time::Instant};
+        static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("KALPA_CODE_FRAMES").is_some());
+        static SEEN: LazyLock<Mutex<(Instant, BTreeMap<&'static str, u32>)>> = LazyLock::new(|| Mutex::new((Instant::now(), BTreeMap::new())));
+        if !*ON { return; }
+        let mut g = SEEN.lock().unwrap();
+        *g.1.entry(_what).or_insert(0) += 1;
+        if g.0.elapsed().as_secs_f32() >= 2. { eprintln!("drawn in {:.1} s: {:?}", g.0.elapsed().as_secs_f32(), g.1); *g = (Instant::now(), BTreeMap::new()); }
+    }
+}
+
 /// Lets a test drive the window and save pictures of it, without the screen or the keyboard.
 /// KALPA_CODE_SHOT is a list such as `wait 800; keys cmd-b; type hello; shot /tmp/a.png; quit`.
 #[cfg(feature = "shot")]

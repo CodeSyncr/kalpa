@@ -397,7 +397,7 @@ fn diff_view(d: &[(char, String)], max: usize, u: &Ui) -> Div {
 pub fn ago(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..60 => "now".into(), 60..3600 => format!("{} min", s / 60), 3600..86400 => format!("{} h", s / 3600), _ => format!("{} d", s / 86400) } }
 
 impl Render for Claude {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("claude");
         let u = ui(cx);
         let head = |id: &'static str, ic: &'static str, t: &'static str| div().id(id).p(px(5.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 15., u.dim)).tooltip(tip(t));
         let empty = self.msgs.is_empty();

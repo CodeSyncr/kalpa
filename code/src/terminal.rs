@@ -215,7 +215,7 @@ impl EntityInputHandler for Terminal {
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { None }
 }
 impl Render for Terminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("terminal");
         let me = cx.entity();
         div().key_context("Terminal").track_focus(&self.focus).size_full().cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key)).on_scroll(cx.listener(Self::wheel)).on_action(cx.listener(Self::paste))

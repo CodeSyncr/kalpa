@@ -51,7 +51,7 @@ pub struct Workspace {
     pub palette: Option<Palette>, pub menu: Option<(Point<Pixels>, Vec<Option<(SharedString, Act)>>)>,
     servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<PathBuf>,
-    later: HashMap<EntityId, Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
+    later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
 }
 
 fn skip(p: &Path) -> bool { p.components().any(|c| matches!(c.as_os_str().to_str(), Some("node_modules" | "target" | ".DS_Store"))) || p.components().any(|c| c.as_os_str() == ".git") && !matches!(p.file_name().and_then(|n| n.to_str()), Some("HEAD" | "index" | "ORIG_HEAD" | "FETCH_HEAD")) }
@@ -95,7 +95,7 @@ impl Workspace {
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), searching: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, manifests: Default::default(),
             terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, servers: Default::default(), dead: Default::default(), notes, diags: Default::default(), said: Default::default(),
-            toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), untitled: 0, _calm: None, _subs: subs, tasks };
+            toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
         for f in files { w.open(&f, None, false, window, cx); }
@@ -212,7 +212,20 @@ impl Workspace {
     fn tab_path(&self, t: &Tab, cx: &App) -> Option<PathBuf> { match t { Tab::Editor(e) => e.read(cx).buf.borrow().path.clone(), Tab::Image(p) => Some(p.clone()), _ => None } }
     fn tab_name(&self, t: &Tab, cx: &App) -> String { match t { Tab::Editor(e) => { let b = e.read(cx).buf.clone(); let b = b.borrow(); b.path.as_ref().map(|p| name_of(p)).unwrap_or_else(|| { let first = b.line_text(0); let t = first.trim(); if t.is_empty() { "Untitled".into() } else { t.chars().take(28).collect() } }) } Tab::Image(p) => name_of(p), Tab::Diff(p, _) => format!("{} (changes)", name_of(p)), Tab::Welcome => "Welcome".into(), Tab::Settings => "Settings".into(), Tab::Extension(f) => f.name.clone() } }
     fn dirty(&self, t: &Tab, cx: &App) -> bool { matches!(t, Tab::Editor(e) if e.read(cx).buf.borrow().dirty()) }
+    /// Tabs that haven't been looked at lately give up their colours, which come back when they are shown.
+    fn slim(&mut self, cx: &mut Context<Self>) {
+        const KEEP: usize = 8;
+        if let Some(e) = self.editor() { let id = e.entity_id(); self.shown.retain(|x| *x != id); self.shown.insert(0, id); }
+        for id in self.shown.split_off(self.shown.len().min(KEEP)) {
+            let all = self.editors();
+            let Some(e) = all.iter().find(|e| e.entity_id() == id) else { continue };
+            let buf = e.read(cx).buf.clone();
+            if !all.iter().any(|o| self.shown.contains(&o.entity_id()) && Rc::ptr_eq(&o.read(cx).buf, &buf)) { buf.borrow_mut().syntax = None; }
+        }
+        self.tidy = Some(cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(1500)).await; cx.background_spawn(async { config::release_memory() }).await; }));
+    }
     fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slim(cx);
         let f = self.editor().map(|e| e.read(cx).focus.clone()).unwrap_or(self.focus.clone());
         window.focus(&f, cx);
         let g = &self.groups[self.group];
@@ -274,7 +287,7 @@ impl Workspace {
         let mut b = Buffer::new(&text);
         b.path = Some(path.clone());
         let hl = theme::lang(cx);
-        b.lang = hl.detect_language(&name_of(path)).or_else(|| hl.detect_language_by_first_line(text.lines().next().unwrap_or(""))).unwrap_or("text".into());
+        b.lang = hl.detect_language(&name_of(path)).or_else(|| hl.detect_language_by_first_line(&text.chars().take_while(|c| *c != '\n').take(300).collect::<String>())).unwrap_or("text".into());
         b.mark_saved();
         let e = self.make_editor(Rc::new(RefCell::new(b)), window, cx);
         e.update(cx, |e, _| { e.preview = preview; e.diags = self.diags.get(path).cloned().unwrap_or_default(); });
@@ -765,7 +778,7 @@ pub fn button(id: impl Into<ElementId>, ic: &str, t: &'static str, u: &Ui) -> St
 
 impl Focusable for Workspace { fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() } }
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("window");
         let u = ui(cx);
         let motion = Settings::get(cx).motion();
         self.side_s.to(if self.side_open { self.side_w } else { 0. });

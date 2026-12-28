@@ -94,7 +94,7 @@ fn display(text: &str, tab: usize) -> (String, Vec<usize>) {
 fn guess_indent(buf: &Buffer) -> Option<(usize, bool)> {
     let (mut tabs, mut steps, mut last) = (0, HashMap::<usize, usize>::new(), 0usize);
     for l in 0..buf.lines().min(400) {
-        let t = buf.line_text(l);
+        let t: String = buf.rope.line(l).chars().take(400).collect();
         if t.trim().is_empty() { continue; }
         if t.starts_with('\t') { tabs += 1; continue; }
         let n = t.len() - t.trim_start_matches(' ').len();
@@ -269,7 +269,7 @@ impl Editor {
         let (l, c) = b.pos(s.head);
         let r = self.row(self.row_of(l, c));
         if r.start > 0 { return b.at(l, r.start); }
-        let ind = b.line_text(l).chars().take_while(|c| c.is_whitespace()).count();
+        let ind = b.indent(l).chars().count();
         b.at(l, if c == ind { 0 } else { ind })
     }
     fn end_of(&self, b: &Buffer, s: &Sel) -> usize {
@@ -741,7 +741,7 @@ impl Editor {
 
     // ---- folding ----
 
-    fn indent_of(b: &Buffer, l: usize, tab: usize) -> Option<usize> { let t = b.line_text(l); if t.trim().is_empty() { return None; } let mut v = 0; for c in t.chars() { match c { ' ' => v += 1, '\t' => v += tab - v % tab, _ => break } } Some(v) }
+    fn indent_of(b: &Buffer, l: usize, tab: usize) -> Option<usize> { b.indent_width(l, tab) }
     fn fold_end(&self, l: usize) -> usize {
         let b = self.buf.borrow();
         let Some(base) = Self::indent_of(&b, l, self.tab) else { return l };
@@ -774,16 +774,26 @@ impl Editor {
     }
     /// The rows to draw, when they aren't simply the lines.
     fn layout_rows(&mut self, width: f32, char_w: f32, font: &Font, size: Pixels, window: &Window) {
-        if !self.wrap && self.folds.is_empty() { self.rows = None; self.rows_key.0 = u64::MAX; return; }
+        if !self.wrap && self.folds.is_empty() && !self.buf.borrow().long { self.rows = None; self.rows_key.0 = u64::MAX; return; }
         let b = self.buf.borrow();
-        let key = (b.version, if self.wrap { width as u32 } else { 0 }, self.fold_gen);
+        let key = (b.version, if self.wrap || b.long { width as u32 } else { 0 }, self.fold_gen);
         if self.rows.is_some() && self.rows_key == key { return; }
         let ends: HashMap<usize, usize> = self.folds.iter().map(|f| (*f, self.fold_end(*f))).collect();
         let cols = ((width / char_w) as usize).max(8);
         let (mut v, mut l, n) = (vec![], 0, b.lines());
         while l < n {
             let len = b.line_len(l);
-            if !self.wrap { v.push(Row { line: l, start: 0, end: len }); }
+            if !self.wrap && len <= LONG { v.push(Row { line: l, start: 0, end: len }); }
+            else if len > LONG {
+                // Read a row at a time: a copy of the whole line can be tens of megabytes.
+                let (line, mut a) = (b.rope.line(l), 0);
+                while len - a > cols {
+                    let back = line.slice(a..a + cols).chars_at(cols).reversed().position(|c| c.is_whitespace() || c == '-').unwrap_or(0);
+                    v.push(Row { line: l, start: a, end: a + cols - back });
+                    a += cols - back;
+                }
+                v.push(Row { line: l, start: a, end: len });
+            }
             else {
                 let text = b.line_text(l);
                 let chars: Vec<char> = text.chars().collect();
@@ -1211,7 +1221,8 @@ impl Editor {
 
     /// Colours the rest of the file a little at a time, between frames.
     fn color_rest(&mut self, cx: &mut Context<Self>) {
-        if self.coloring || self.buf.borrow().lines() > 20_000 { return; }
+        // Drawing calls this, and finishing draws again, so it must stop once every line has its colours.
+        { let b = self.buf.borrow(); if self.coloring || b.lines() > 20_000 || b.syntax.as_ref().is_none_or(|s| s.complete(&b.rope)) { return; } }
         self.coloring = true;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(12)).await;
@@ -1269,7 +1280,7 @@ impl Editor {
             let to = to.clamp(0., max);
             // A step of a line is taken at once; a jump glides.
             if motion && full && (to - self.scroll.y).abs() > line_h * 1.5 { self.glide.value = self.scroll.y; self.glide.to(to); } else { self.glide.jump(to); self.scroll.y = to; }
-            if !self.wrap {
+            if !self.wrap && self.buf.borrow().line_len(hl) <= LONG {
                 let x = visual(&self.buf.borrow(), hl, 0, hc, self.tab) as f32 * char_w;
                 let x = if full { x } else { x.min(text_w * 40.) };
                 if x < self.scroll.x { self.scroll.x = (x - char_w * 4.).max(0.); } else if x > self.scroll.x + text_w - char_w * 2. { self.scroll.x = x - text_w + char_w * 6.; }
@@ -1285,7 +1296,7 @@ impl Editor {
             let upto = self.row(last.saturating_sub(1)).line;
             let mut b = self.buf.borrow_mut();
             let b = &mut *b;
-            if b.syntax.is_none() && b.lang != "text" { b.syntax = Syntax::new(&theme::lang(cx), &b.lang, u.code.clone()); }
+            if b.huge() { b.syntax = None; } else if b.syntax.is_none() && b.lang != "text" { b.syntax = Syntax::new(&theme::lang(cx), &b.lang, u.code.clone()); }
             if let Some(s) = &mut b.syntax && !s.ensure(&b.rope, upto, Instant::now() + Duration::from_millis(8)) { window.request_animation_frame(); }
         }
         if full && map_on { self.color_rest(cx); }
@@ -1300,12 +1311,14 @@ impl Editor {
         let mut lines: Vec<(Row, ShapedLine, Vec<usize>)> = Vec::with_capacity(last - first);
         for i in first..last {
             let r = self.row(i);
-            let raw: String = b.rope.line(r.line).chars().skip(r.start).take((r.end - r.start).min(10_000)).collect();
+            // Straight to the row: counting along an 11 MB line for each row takes seconds.
+            let from = b.rope.line_to_char(r.line) + r.start;
+            let raw = b.slice(from..from + (r.end - r.start).min(LONG));
             let (text, map) = display(&raw, self.tab);
             let mut runs: Vec<TextRun> = vec![];
             if let Some(spans) = b.syntax.as_ref().and_then(|s| s.line(r.line)) {
                 // Spans count the line's own bytes; the drawn text may have more, for tabs.
-                let skip: usize = if r.start > 0 { b.rope.line(r.line).chars().take(r.start).map(char::len_utf8).sum() } else { 0 };
+                let skip: usize = if r.start > 0 { b.rope.char_to_byte(from) - b.rope.line_to_byte(r.line) } else { 0 };
                 let (mut at, mut byte, mut out) = (0usize, 0usize, 0usize);
                 let ends: Vec<usize> = raw.char_indices().map(|(i, _)| i).chain([raw.len()]).collect();
                 for s in spans.iter() {
@@ -1373,7 +1386,7 @@ impl Editor {
                     if !s.is_empty() && s.end() - s.start() < 80 {
                         let w = b.slice(s.range());
                         if w.chars().all(|c| class(c) == 0) && w.len() > 1 {
-                            for i in first..last { let l = self.row(i).line; let t = b.line_text(l); for (k, _) in t.match_indices(&w) { let c = t[..k].chars().count(); let at = b.at(l, c); if at != s.start() { band(at..at + w.chars().count(), u.selection.opacity(0.45), 2., window); } } }
+                            for i in first..last { let r = self.row(i); let a = b.at(r.line, r.start); let t = b.slice(a..b.at(r.line, r.end + w.chars().count() - 1)); for (k, _) in t.match_indices(&w) { let at = a + t[..k].chars().count(); if at != s.start() { band(at..at + w.chars().count(), u.selection.opacity(0.45), 2., window); } } }
                         }
                     }
                 }
@@ -1590,7 +1603,7 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("editor");
         let u = ui(cx);
         let full = self.mode == Mode::Full;
         if full && self.find.as_ref().is_some_and(|f| f.version != self.buf.borrow().version) { self.refind(cx); }

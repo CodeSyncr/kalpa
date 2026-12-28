@@ -34,8 +34,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 
 ## Consequences
 
-- With the Kalpa repository open the app holds about 40 MB (macOS's own footprint figure, frames drawn, no
+- With the Kalpa repository open the app holds about 60 MB on screen (macOS's own footprint figure, no
   language server running). Language servers and Claude are separate programs with memory of their own.
+- Files over 20 MB or 300,000 lines are not coloured, the same limits VS Code uses, and lines over 10,000
+  characters are plain and always wrap. Drawing must never copy a whole line: a single 11 MB line once took 700 MB.
 - ESLint, GitLens, Prettier, debuggers and other JavaScript extensions don't work, and won't while this
   decision stands. Debugging would need its own client for the debug adapter protocol.
 - Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see

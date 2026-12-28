@@ -121,6 +121,16 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Gives memory that was freed back to the Mac, which otherwise counts it as still in use.
+pub fn release_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" { fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize; }
+        // Safety: a null zone means every zone, and a goal of 0 means as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0); }
+    }
+}
+
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.envs(shell_env());
