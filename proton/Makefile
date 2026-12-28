@@ -3,15 +3,19 @@
 KALPA ?= ../out/kalpa
 ARCH  ?= x86_64
 
-.PHONY: all sources wine check
-all: wine
+.PHONY: all sources wine dxvk check
+all: wine dxvk
 
 # The parts are submodules that an ordinary clone of Kalpa leaves out.
 sources:
 	git submodule update --init --checkout --depth 1 wine
+	git submodule update --init --checkout --recursive --depth 1 dxvk
 
 wine: sources
 	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-wine
+
+dxvk: sources
+	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-dxvk
 
 check:
 	cd kalpa-run && cargo test --locked

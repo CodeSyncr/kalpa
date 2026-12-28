@@ -102,7 +102,10 @@ pub fn args(rt: &Runtime, s: &Session, p: &Prefix, exe: &Path, log: bool) -> Vec
     }
 
     add(&[o("--clearenv")]);
-    for (k, v) in s.vars.iter().filter(|(k, _)| k.to_str().is_some_and(passes)) {
+    // Wine takes X11 when it can, and Kalpa's drivers draw only on Wayland.
+    let wayland = s.var("WAYLAND_DISPLAY").is_some();
+    let shown = |k: &OsStr| !(wayland && k == "DISPLAY");
+    for (k, v) in s.vars.iter().filter(|(k, _)| shown(k) && k.to_str().is_some_and(passes)) {
         add(&[o("--setenv"), k, v]);
     }
     if let Some(auth) = s.var("XAUTHORITY") {
@@ -112,8 +115,8 @@ pub fn args(rt: &Runtime, s: &Session, p: &Prefix, exe: &Path, log: bool) -> Vec
         add(&[o("--setenv"), o("XDG_RUNTIME_DIR"), run.as_os_str()]);
     }
     let path = format!("{PROTON}/bin:/usr/bin");
-    // DXVK and VKD3D-Proton come before Wine's own Direct3D.
-    let dlls = ["dxvk", "vkd3d-proton", "wine"].map(|d| format!("{PROTON}/lib/{d}")).join(":");
+    // Wine looks in lib/wine first, then here: its own Direct3D comes last.
+    let dlls = ["dxvk", "vkd3d-proton", "wined3d"].map(|d| format!("{PROTON}/lib/{d}")).join(":");
     for (k, v) in [
         ("HOME", s.home.as_os_str()),
         ("PATH", o(&path)),
@@ -176,6 +179,12 @@ mod tests {
         assert!(l.contains("--setenv DXVK_HUD fps") && l.contains("--setenv LANG hi_IN.UTF-8"));
         assert!(l.contains("--ro-bind-try /run/user/1000/wayland-1 "));
         assert!(l.find("--clearenv") < l.find("--setenv"));
+    }
+
+    #[test]
+    fn games_draw_on_wayland_when_it_is_there() {
+        assert!(!line("/g/g.exe", &[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1")], false).contains("DISPLAY :0"));
+        assert!(line("/g/g.exe", &[("DISPLAY", ":0")], false).contains("--setenv DISPLAY :0"));
     }
 
     #[test]

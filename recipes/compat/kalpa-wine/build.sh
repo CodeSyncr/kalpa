@@ -19,3 +19,12 @@ for f in bin/wine bin/wineserver lib/wine/x86_64-unix/ntdll.so lib/wine/x86_64-w
 	lib/wine/x86_64-unix/winevulkan.so lib/wine/x86_64-unix/winex11.so lib/wine/x86_64-unix/winewayland.so lib/wine/x86_64-unix/winepulse.so; do
 	[ -e "$root/$f" ] || { echo "Wine was built without $f"; exit 1; }
 done
+
+# Wine looks in its own folder before WINEDLLPATH, so its Direct3D would win
+# over DXVK's and VKD3D-Proton's. In a folder of its own, it comes last.
+for a in x86_64 i386; do
+	mkdir -p "$root/lib/wined3d/$a-windows"
+	for d in d3d8 d3d9 d3d10core d3d11 dxgi d3d12 d3d12core; do
+		mv "$root/lib/wine/$a-windows/$d.dll" "$root/lib/wined3d/$a-windows/"
+	done
+done

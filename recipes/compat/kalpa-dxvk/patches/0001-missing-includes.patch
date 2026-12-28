@@ -1,0 +1,36 @@
+Include what is used: <new> for std::launder and <algorithm> for std::transform.
+Clang's C++ library doesn't bring them in by chance, as GCC's does.
+
+diff --git a/src/util/config/config.cpp b/src/util/config/config.cpp
+index 26a2ef7..b2def85 100644
+--- a/src/util/config/config.cpp
++++ b/src/util/config/config.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <array>
+ #include <fstream>
+ #include <sstream>
+diff --git a/src/util/util_small_vector.h b/src/util/util_small_vector.h
+index 3a0bd45..c6c89a1 100644
+--- a/src/util/util_small_vector.h
++++ b/src/util/util_small_vector.h
+@@ -7,6 +7,7 @@
+ #include <initializer_list>
+ #include <type_traits>
+ #include <utility>
++#include <new>
+ 
+ namespace dxvk {
+ 
+diff --git a/subprojects/dxbc-spirv/util/util_small_vector.h b/subprojects/dxbc-spirv/util/util_small_vector.h
+index 78881c4..bf72497 100644
+--- a/subprojects/dxbc-spirv/util/util_small_vector.h
++++ b/subprojects/dxbc-spirv/util/util_small_vector.h
+@@ -7,6 +7,7 @@
+ #include <initializer_list>
+ #include <type_traits>
+ #include <utility>
++#include <new>
+ 
+ #include "util_debug.h"
+ 

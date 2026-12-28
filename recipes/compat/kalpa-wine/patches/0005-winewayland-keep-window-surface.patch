@@ -1,0 +1,44 @@
+win32u: Keep a Wayland window's surface when a game draws in it.
+
+Valve's Wine drops the surface of a window that has a Vulkan or OpenGL one. The
+X11 driver doesn't mind, but the Wayland driver destroys the window, and the
+game waits forever for its first frame. Upstream Wine always keeps the surface.
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index f01838eef26..28b16e5ca58 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2162,7 +2162,7 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+     if (IsRectEmpty( surface_rect )) needs_surface = FALSE;
+     else if (create_layered || is_layered) needs_surface = TRUE;
+ 
+-    if (needs_surface && !is_layered && !create_layered && window_clip_client_surfaces( hwnd )
++    if (needs_surface && !user_driver->needs_window_surface && !is_layered && !create_layered && window_clip_client_surfaces( hwnd )
+         && !(!create_opaque && NtUserGetLayeredWindowAttributes( hwnd, NULL, NULL, &layered_flags ) && layered_flags & LWA_COLORKEY))
+     {
+         if (new_surface) window_surface_release( new_surface );
+diff --git a/dlls/winewayland.drv/waylanddrv_main.c b/dlls/winewayland.drv/waylanddrv_main.c
+index cdb5dd8a956..a8f6753d37d 100644
+--- a/dlls/winewayland.drv/waylanddrv_main.c
++++ b/dlls/winewayland.drv/waylanddrv_main.c
+@@ -56,6 +56,7 @@ static const struct user_driver_funcs waylanddrv_funcs =
+     .pCreateWindowSurface = WAYLAND_CreateWindowSurface,
+     .pVulkanInit = WAYLAND_VulkanInit,
+     .pOpenGLInit = WAYLAND_OpenGLInit,
++    .needs_window_surface = TRUE,
+ };
+ 
+ static void wayland_init_process_name(void)
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index 34075ed7cfa..bfab3ded392 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -441,6 +441,8 @@ struct user_driver_funcs
+     UINT    (*pOpenGLInit)(UINT,const struct opengl_funcs *,const struct opengl_driver_funcs **);
+     /* thread management */
+     void    (*pThreadDetach)(void);
++    /* a window without a window surface is gone from the screen, client surfaces included */
++    BOOL    needs_window_surface;
+ };
+ 
+ W32KAPI void __wine_set_user_driver( const struct user_driver_funcs *funcs, UINT version );

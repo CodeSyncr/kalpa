@@ -5,3 +5,8 @@
 	url = https://github.com/ValveSoftware/wine.git
 	shallow = true
 	update = none
+[submodule "proton/dxvk"]
+	path = proton/dxvk
+	url = https://github.com/doitsujin/dxvk.git
+	shallow = true
+	update = none

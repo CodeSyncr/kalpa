@@ -1,0 +1,20 @@
+name        = "kalpa-dxvk"
+version     = "2.7.1"
+release     = 1
+license     = ["Zlib"]
+description = "Kalpa Proton's Direct3D 8 to 11, drawn with Vulkan (ADR-0046)"
+arch        = ["x86_64"]
+
+# A submodule: `make -C proton sources` fetches it. The commit is the one in
+# Valve's Proton 11.0-3, some way past 2.7.1.
+[source]
+url = "repo:proton/dxvk"
+patches = ["0001-missing-includes.patch"]
+
+[deps]
+build   = ["mingw-w64", "llvm", "lld", "meson", "ninja", "python", "glslang"]
+runtime = ["kalpa-wine", "vulkan-loader"]
+
+[build]
+system = "custom"
+script = "build.sh"

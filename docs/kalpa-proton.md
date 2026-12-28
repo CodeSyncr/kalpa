@@ -8,10 +8,11 @@ how the parts fit, and what exists today.
 | `kalpa-run` (`proton/kalpa-run`) | Written, unit-tested. Not yet run with a real container |
 | `ntsync` in the PC kernel | Built (linux 7.3.5-7) and booted in QEMU; Wine uses it |
 | Windows compiler | Built (`recipes/core/devel/mingw-w64`) |
-| Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller. Nothing drawn yet |
-| DXVK, VKD3D-Proton | Not started |
+| Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
+| DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
+| VKD3D-Proton | Not started |
 | Container | Not started |
-| Our Wine patches | Four small ones so it builds and runs on Kalpa. The one in section 2 (no links to the home folder): not started |
+| Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. The one in section 2 (no links to the home folder): not started |
 
 ## 1. The stack
 
@@ -86,11 +87,10 @@ updated. No shim in C is needed.
 
 ## 3. Graphics
 
-**Which DLL wins.** The build marks DXVK's and VKD3D-Proton's DLLs as Wine's own. `kalpa-run` puts their
-folders ahead of Wine's in `WINEDLLPATH`, so `d3d11.dll` and `d3d12.dll` are found there. The prefix
-gets copies when it is set up, for games that look in `C:\windows\system32`. A game's own copy beside
-its `.exe` isn't used unless asked for with `WINEDLLOVERRIDES`. *To prove in P2: the log must name
-DXVK's `d3d11.dll`.*
+**Which DLL wins.** The build marks DXVK's and VKD3D-Proton's DLLs as Wine's own. Wine looks in its own
+`lib/wine` first and only then in `WINEDLLPATH`, so the recipe moves Wine's Direct3D to `lib/wined3d`, and
+`kalpa-run` names the folders in this order: `dxvk`, `vkd3d-proton`, `wined3d`. A game's own copy beside its
+`.exe` isn't used unless asked for with `WINEDLLOVERRIDES`.
 
 **Instance and device.** DXVK and VKD3D-Proton call `vulkan-1.dll`. Wine's `winevulkan` passes this to
 the container's `libvulkan`, and swaps `VK_KHR_win32_surface` for the Wayland or X11 one. The loader
