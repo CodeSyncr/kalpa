@@ -3,19 +3,22 @@
 KALPA ?= ../out/kalpa
 ARCH  ?= x86_64
 
-.PHONY: all sources wine dxvk check
-all: wine dxvk
+.PHONY: all sources wine dxvk vkd3d-proton check
+all: wine dxvk vkd3d-proton
 
 # The parts are submodules that an ordinary clone of Kalpa leaves out.
 sources:
 	git submodule update --init --checkout --depth 1 wine
-	git submodule update --init --checkout --recursive --depth 1 dxvk
+	git submodule update --init --checkout --recursive --depth 1 dxvk vkd3d-proton
 
 wine: sources
 	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-wine
 
 dxvk: sources
 	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-dxvk
+
+vkd3d-proton: sources
+	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-vkd3d-proton
 
 check:
 	cd kalpa-run && cargo test --locked

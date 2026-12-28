@@ -10,7 +10,7 @@ how the parts fit, and what exists today.
 | Windows compiler | Built (`recipes/core/devel/mingw-w64`) |
 | Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
 | DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
-| VKD3D-Proton | Not started |
+| VKD3D-Proton | Built for x86_64 (`recipes/compat/kalpa-vkd3d-proton`). In QEMU, a Direct3D 12 triangle draws right in memory and in a window (Wayland), 32- and 64-bit, with Mesa's software driver, and saved shaders are loaded on the next run. Not tested: newer Direct3D 12 features (ray tracing, mesh shaders), a real GPU, a real game |
 | Container | Not started |
 | Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. The one in section 2 (no links to the home folder): not started |
 
@@ -94,8 +94,13 @@ updated. No shim in C is needed.
 
 **Instance and device.** DXVK and VKD3D-Proton call `vulkan-1.dll`. Wine's `winevulkan` passes this to
 the container's `libvulkan`, and swaps `VK_KHR_win32_surface` for the Wayland or X11 one. The loader
-finds the driver from the container's `icd.d`. DXVK 3 and VKD3D-Proton choose the device; the game's
+finds the driver from the container's `icd.d`. DXVK and VKD3D-Proton choose the device; the game's
 shaders are translated to SPIR-V.
+
+**Saved shaders** stay in the game's prefix, so a game starts smoother the second time. DXVK picks a
+folder there itself. VKD3D-Proton would use the game's own folder, which may be read-only, so
+`kalpa-run` sends it to `C:\ProgramData`. VKD3D-Proton throws them away when its build number changes,
+so our build takes that number from the source and patches.
 
 **Swapchain to screen.**
 

@@ -1,0 +1,21 @@
+name        = "kalpa-vkd3d-proton"
+version     = "3.0"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "Kalpa Proton's Direct3D 12, drawn with Vulkan (ADR-0046)"
+arch        = ["x86_64"]
+
+# A submodule: `make -C proton sources` fetches it. The commit is the one in
+# Valve's Proton 11.0-3, some way past 3.0.
+[source]
+url = "repo:proton/vkd3d-proton"
+patches = ["0001-missing-includes.patch"]
+
+[deps]
+build   = ["mingw-w64", "llvm", "lld", "meson", "ninja", "python", "glslang"]
+# DXVK's dxgi.dll puts its pictures on the screen.
+runtime = ["kalpa-wine", "kalpa-dxvk", "vulkan-loader"]
+
+[build]
+system = "custom"
+script = "build.sh"

@@ -10,3 +10,8 @@
 	url = https://github.com/doitsujin/dxvk.git
 	shallow = true
 	update = none
+[submodule "proton/vkd3d-proton"]
+	path = proton/vkd3d-proton
+	url = https://github.com/HansKristian-Work/vkd3d-proton.git
+	shallow = true
+	update = none

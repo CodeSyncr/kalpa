@@ -13,6 +13,7 @@ use std::{
 pub const BWRAP: &str = "/usr/bin/bwrap";
 /// Where Wine, DXVK and VKD3D-Proton are in the container.
 const PROTON: &str = "/opt/kalpa-proton";
+const SHADERS: &str = "VKD3D_SHADER_CACHE_PATH";
 
 pub struct Runtime {
     pub rootfs: PathBuf,
@@ -133,6 +134,11 @@ pub fn args(rt: &Runtime, s: &Session, p: &Prefix, exe: &Path, log: bool) -> Vec
             add(&[o("--setenv"), o(k), o(if log { loud } else { quiet })]);
         }
     }
+    // VKD3D-Proton would save its shaders in the game's folder, which may be
+    // read-only. Every prefix has this one. (DXVK already saves in the prefix.)
+    if s.var(SHADERS).is_none() {
+        add(&[o("--setenv"), o(SHADERS), o(r"C:\ProgramData")]);
+    }
     add(&[o("--chdir"), exe.parent().unwrap_or(Path::new("/")).as_os_str()]);
     add(&[o("--"), o(&format!("{PROTON}/bin/wine"))]);
     a
@@ -185,6 +191,13 @@ mod tests {
     fn games_draw_on_wayland_when_it_is_there() {
         assert!(!line("/g/g.exe", &[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1")], false).contains("DISPLAY :0"));
         assert!(line("/g/g.exe", &[("DISPLAY", ":0")], false).contains("--setenv DISPLAY :0"));
+    }
+
+    #[test]
+    fn shaders_are_saved_in_the_prefix_unless_told_otherwise() {
+        assert!(line("/g/g.exe", &[], false).contains(r"--setenv VKD3D_SHADER_CACHE_PATH C:\ProgramData"));
+        let own = line("/g/g.exe", &[(SHADERS, "0")], false);
+        assert!(own.contains("VKD3D_SHADER_CACHE_PATH 0") && !own.contains("ProgramData"));
     }
 
     #[test]
