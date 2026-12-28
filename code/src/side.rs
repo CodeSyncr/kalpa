@@ -444,7 +444,7 @@ impl Workspace {
             .child(row("Trim spaces at line ends on save", "").child(toggle("files.trimTrailingWhitespace", false)))
             .child(row("End files with a new line", "").child(toggle("files.insertFinalNewline", false)))
             .child(group("Tools"))
-            .child(row("Language servers", "Errors, completion and go to definition. A server can use much more memory than the editor; it stops when you close its last file.").child(toggle("kalpa.languageServers", true)))
+            .child(row("Language servers", "Errors, completion and go to definition. A server can use much more memory than the editor. Rust's starts with the project, the others with their first file, and each stops when you close its last file.").child(toggle("kalpa.languageServers", true)))
             .child(row("Terminal font size", "").child(step("terminal.integrated.fontSize", 12., 8., 30.))))
     }
 }

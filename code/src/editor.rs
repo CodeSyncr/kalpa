@@ -19,7 +19,7 @@ pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused 
 pub struct Row { pub line: usize, pub start: usize, pub end: usize }
 
 #[derive(Clone)]
-pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<usize>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String }
+pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<Range<usize>>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String }
 struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformListScrollHandle }
 struct FindBar { query: Entity<Editor>, with: Entity<Editor>, replace: bool, case: bool, word: bool, regex: bool, hits: Vec<Range<usize>>, version: u64, bad: bool, _subs: Vec<Subscription> }
 
@@ -60,6 +60,8 @@ pub struct Editor {
     find: Option<FindBar>,
     popup: Option<Popup>,
     popup_seq: usize,
+    /// The server whose suggestions are taking a while.
+    waiting: Option<&'static str>,
     hover: Option<(usize, String)>,
     _hover: Option<Task<()>>,
     hover_at: Option<usize>,
@@ -110,7 +112,7 @@ impl Editor {
     pub fn new(mode: Mode, buf: Rc<RefCell<Buffer>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |e: &mut Self, _, cx| { e.start_blink(cx); cx.emit(Event::Focused); }).detach();
-        cx.on_blur(&focus, window, |e: &mut Self, _, cx| { e._blink = None; e.popup = None; e.popup_seq += 1; e.hover = None; cx.notify(); }).detach();
+        cx.on_blur(&focus, window, |e: &mut Self, _, cx| { e._blink = None; e.hush(); e.hover = None; cx.notify(); }).detach();
         let set = Settings::get(cx);
         let mut spaces = set.bool("editor.insertSpaces", true);
         let mut tab = set.num("editor.tabSize", 4.).clamp(1., 16.) as usize;
@@ -125,7 +127,7 @@ impl Editor {
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
             tab, spaces, rules, diags: vec![], hunks: vec![], server: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
-            popup: None, popup_seq: 0, hover: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
+            popup: None, popup_seq: 0, waiting: None, hover: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut e = Self::new(mode, Rc::new(RefCell::new(Buffer::new(""))), window, cx);
@@ -202,7 +204,7 @@ impl Editor {
     }
     fn shift(&mut self, extend: bool, cx: &mut Context<Self>, f: impl Fn(&Self, &Buffer, &Sel) -> (usize, Option<usize>)) {
         let v = { let b = self.buf.borrow(); self.sels.iter().map(|s| { let (h, goal) = f(self, &b, s); Sel { anchor: if extend { s.anchor } else { h }, head: h, goal } }).collect() };
-        self.popup = None;
+        self.hush();
         self.select(v, cx);
     }
     fn left(b: &Buffer, at: usize) -> usize {
@@ -402,9 +404,9 @@ fn load_snippets(cx: &App, lang: &str) -> Rc<Vec<(String, String, String)>> {
     }
     Rc::new(v)
 }
-/// A snippet's plain text, and where its first stop is.
-pub fn expand_snippet(body: &str) -> (String, usize) {
-    fn go(it: &mut std::iter::Peekable<std::str::Chars>, out: &mut String, stops: &mut Vec<(u32, usize)>, nested: bool) {
+/// A snippet's plain text, and its first stop, with the text it suggests there.
+pub fn expand_snippet(body: &str) -> (String, Range<usize>) {
+    fn go(it: &mut std::iter::Peekable<std::str::Chars>, out: &mut String, stops: &mut Vec<(u32, usize, usize)>, nested: bool) {
         while let Some(c) = it.next() {
             match c {
                 '\\' => if let Some(n) = it.next() { out.push(n); },
@@ -413,7 +415,7 @@ pub fn expand_snippet(body: &str) -> (String, usize) {
                     let brace = it.next_if_eq(&'{').is_some();
                     let mut name = String::new();
                     while let Some(n) = it.next_if(|n| n.is_ascii_alphanumeric() || *n == '_') { name.push(n); }
-                    if let Ok(n) = name.parse::<u32>() { stops.push((if n == 0 { u32::MAX } else { n }, out.chars().count())); }
+                    let stop = name.parse::<u32>().ok().map(|n| { stops.push((if n == 0 { u32::MAX } else { n }, out.chars().count(), out.chars().count())); stops.len() - 1 });
                     if !brace { continue; }
                     match it.next() {
                         Some(':') => go(it, out, stops, true),
@@ -421,6 +423,7 @@ pub fn expand_snippet(body: &str) -> (String, usize) {
                         Some('}') | None => {}
                         Some(_) => { let mut depth = 1; for c in it.by_ref() { if c == '{' { depth += 1; } if c == '}' { depth -= 1; if depth == 0 { break; } } } }
                     }
+                    if let Some(i) = stop { stops[i].2 = out.chars().count(); }
                 }
                 c => out.push(c),
             }
@@ -429,7 +432,7 @@ pub fn expand_snippet(body: &str) -> (String, usize) {
     let (mut out, mut stops) = (String::new(), vec![]);
     go(&mut body.chars().peekable(), &mut out, &mut stops, false);
     let n = out.chars().count();
-    (out, stops.into_iter().min().map_or(n, |s| s.1))
+    (out, stops.into_iter().min().map_or(n..n, |s| s.1..s.2))
 }
 
 /// How well `q` fits `s`, as letters in order. Higher is better; none if it doesn't fit.
@@ -539,7 +542,7 @@ impl Editor {
         }).collect() };
         let old = self.popup.is_some();
         self.change(edits, Kind::Delete, cx);
-        if old { self.refilter(cx); }
+        if old { self.refilter(cx); } else { self.hush(); }
     }
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.erase(cx, |e, b, at| {
@@ -900,7 +903,7 @@ impl Editor {
         if matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log") { return; }
         let word = class(c) == 0;
         if word && self.popup.is_some() { return self.refilter(cx); }
-        if word || matches!(c, '.' | ':') && self.server.is_some() { self.complete(false, cx); } else { self.popup = None; }
+        if word || matches!(c, '.' | ':') && self.server.is_some() { self.complete(false, cx); } else { self.hush(); }
     }
     fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (range, word) = self.prefix();
@@ -908,12 +911,7 @@ impl Editor {
         self.popup_seq += 1;
         let seq = self.popup_seq;
         let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}") } }).collect();
-        let call = self.server.clone().zip(self.buf.borrow().path.clone()).map(|(s, p)| {
-            self.sync(&s);
-            let (l, c) = self.buf.borrow().to_lsp(range.end);
-            s.request("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c}}))
-        });
-        let Some(call) = call else {
+        let Some((server, first)) = self.ask(range.end) else {
             if word.is_empty() && !asked { return; }
             // Without a language server: words from around here.
             let b = self.buf.borrow();
@@ -925,24 +923,61 @@ impl Editor {
             drop(b);
             return self.offer(items, cx);
         };
+        // Say so when it takes a while, but only where a list is expected, not at every word typed.
+        let tell = asked || range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| c == '.' || c == ':');
         cx.spawn(async move |this, cx| {
-            let v = call.await.unwrap_or_default();
-            let _ = this.update(cx, |e, cx| {
-                if e.popup_seq != seq { return; }
-                let b = e.buf.borrow();
-                let edit = |x: &Value| Some((lsp_range(&b, x.get("range").or(x.get("replace"))?), x["newText"].as_str()?.to_string()));
-                for i in v["items"].as_array().or(v.as_array()).into_iter().flatten().take(2000) {
-                    let Some(label) = i["label"].as_str() else { continue };
-                    let te = edit(&i["textEdit"]);
-                    let insert = te.as_ref().map(|t| t.1.clone()).or(i["insertText"].as_str().map(String::from)).unwrap_or(label.into());
-                    items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret: None, range: te.map(|t| t.0),
-                        extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into() });
+            let mut call = first;
+            loop {
+                let slow = cx.background_executor().timer(Duration::from_millis(400));
+                let v = match futures::future::select(call, slow).await {
+                    futures::future::Either::Left((v, _)) => v,
+                    futures::future::Either::Right((_, call)) => {
+                        let _ = this.update(cx, |e, cx| if tell && e.popup_seq == seq { e.waiting = Some(server.name); cx.notify(); });
+                        call.await
+                    }
+                };
+                // No answer at all: the server is gone.
+                let Ok(v) = v else { let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = None; cx.notify(); }); return };
+                let none = v["items"].as_array().or(v.as_array()).is_none_or(|a| a.is_empty());
+                if v == lsp::ASK_AGAIN || none && server.loading() {
+                    let Ok(true) = this.update(cx, |e, cx| { let on = e.popup_seq == seq; if on && tell { e.waiting = Some(server.name); cx.notify(); } on }) else { return };
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let Ok(Some(next)) = this.update(cx, |e, _| if e.popup_seq == seq { e.ask(range.end) } else { None }) else { let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = None; cx.notify(); }); return };
+                    call = next.1;
+                    continue;
                 }
-                drop(b);
-                e.offer(items, cx);
-            });
+                let _ = this.update(cx, |e, cx| {
+                    if e.popup_seq != seq { return; }
+                    e.waiting = None;
+                    cx.notify();
+                    if e.head() != range.end { return; }
+                    let b = e.buf.borrow();
+                    let edit = |x: &Value| Some((lsp_range(&b, x.get("range").or(x.get("replace"))?), x["newText"].as_str()?.to_string()));
+                    for i in v["items"].as_array().or(v.as_array()).into_iter().flatten().take(2000) {
+                        let Some(label) = i["label"].as_str() else { continue };
+                        let te = edit(&i["textEdit"]);
+                        let insert = te.as_ref().map(|t| t.1.clone()).or(i["insertText"].as_str().map(String::from)).unwrap_or(label.into());
+                        let (insert, caret) = if i["insertTextFormat"] == 2 { let (t, c) = expand_snippet(&insert); (t, Some(c)) } else { (insert, None) };
+                        items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: te.map(|t| t.0),
+                            extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into() });
+                    }
+                    drop(b);
+                    e.offer(items, cx);
+                });
+                return;
+            }
         }).detach();
     }
+    /// Asks the server what could go at `at`.
+    fn ask(&self, at: usize) -> Option<(Rc<lsp::Server>, futures::channel::oneshot::Receiver<Value>)> {
+        let (s, p) = self.server.clone().zip(self.buf.borrow().path.clone())?;
+        self.sync(&s);
+        let (l, c) = self.buf.borrow().to_lsp(at);
+        let r = s.request("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c}}));
+        Some((s, r))
+    }
+    /// Closes the suggestions, and stops waiting for any.
+    fn hush(&mut self) -> bool { self.popup_seq += 1; self.waiting.take().is_some() | self.popup.take().is_some() }
     fn offer(&mut self, all: Vec<Item>, cx: &mut Context<Self>) { self.popup = Some(Popup { all, shown: vec![], at: 0, scroll: UniformListScrollHandle::new() }); self.refilter(cx); }
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let (_, q) = self.prefix();
@@ -962,16 +997,18 @@ impl Editor {
         let (start, end) = (item.range.as_ref().map_or(word.start, |r| r.start.min(word.end)), word.end);
         let ind: String = { let b = self.buf.borrow(); b.line_text(b.pos(start).0).chars().take_while(|c| *c == ' ' || *c == '\t').collect() };
         let text = item.insert.replace('\t', &self.indent_unit()).replace('\n', &format!("\n{ind}"));
-        let caret = item.caret.map(|c| { let head: String = item.insert.chars().take(c).collect(); head.replace('\t', &self.indent_unit()).replace('\n', &format!("\n{ind}")).chars().count() });
+        let shown = |c: usize| { let head: String = item.insert.chars().take(c).collect(); head.replace('\t', &self.indent_unit()).replace('\n', &format!("\n{ind}")).chars().count() };
+        let caret = item.caret.as_ref().map(|c| (shown(c.start), shown(c.end)));
         let len = text.chars().count();
         let mut edits = item.extra;
         edits.retain(|(r, _)| r.end <= start || r.start >= end);
         let shift: isize = edits.iter().filter(|(r, _)| r.end <= start).map(|(r, s)| s.chars().count() as isize - r.len() as isize).sum();
         edits.push((start..end, text));
         self.change(edits, Kind::Other, cx);
-        let at = (start as isize + shift) as usize + caret.unwrap_or(len);
-        self.sels = vec![Sel::caret(at)];
-        self.buf.borrow_mut().set_after(&[Sel::caret(at)]);
+        let (from, to) = caret.unwrap_or((len, len));
+        let base = (start as isize + shift) as usize;
+        self.sels = vec![Sel::new(base + from, base + to)];
+        self.buf.borrow_mut().set_after(&self.sels);
         self.popup = None;
     }
 
@@ -1155,11 +1192,11 @@ impl Editor {
         self.scroll.x = if self.wrap { 0. } else { (self.scroll.x - dx).clamp(0., (widest - room + 60.).max(self.scroll.x.min(old.x))) };
         self.follow = None;
         self.glide.jump(self.scroll.y);
-        if old != self.scroll { self.hover = None; self.popup = None; cx.stop_propagation(); cx.notify(); }
+        if old != self.scroll { self.hover = None; self.hush(); cx.stop_propagation(); cx.notify(); }
     }
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.popup = None;
+        self.hush();
         let Some(p) = &self.painted else { return };
         let (x, right) = (f32::from(e.position.x), f32::from(p.bounds.right()));
         if self.mode == Mode::Full && x > right - 12. { self.drag = Drag::Bar; return self.drag_to(e.position, cx); }
@@ -1568,6 +1605,17 @@ impl Editor {
                 }).collect()
             })).track_scroll(&p.scroll).size_full()).into_any_element())
     }
+    /// Shown in place of the suggestions while the server works them out.
+    fn waiting_view(&self, u: &theme::Ui) -> Option<AnyElement> {
+        let name = self.waiting.filter(|_| self.popup.is_none())?;
+        let pr = self.painted.as_ref()?;
+        let (x, y) = self.screen(self.prefix().0.start)?;
+        let (x, y, h) = (x - f32::from(pr.bounds.left()), y - f32::from(pr.bounds.top()), f32::from(pr.bounds.size.height));
+        let text = if self.server.as_ref().is_some_and(|s| s.loading()) { format!("{name} is still loading…") } else { format!("Waiting for {name}…") };
+        let top = if y + pr.line_h + 34. < h { y + pr.line_h + 2. } else { (y - 32.).max(0.) };
+        Some(div().absolute().left(px((x - 10.).max(4.))).top(px(top)).h(px(30.)).px(px(10.)).flex().items_center().whitespace_nowrap().bg(u.widget).border_1().border_color(u.widget_border).rounded(px(8.)).shadow_lg()
+            .text_size(px(12.)).text_color(u.dim).child(SharedString::from(text)).into_any_element())
+    }
     fn hover_view(&self, u: &theme::Ui) -> Option<AnyElement> {
         let (at, text) = self.hover.as_ref()?;
         let pr = self.painted.as_ref()?;
@@ -1653,7 +1701,7 @@ impl Render for Editor {
             Newline => |e, _, cx| { if e.popup.is_some() { return e.accept(cx); } if e.mode == Mode::Full { e.newline(cx) } else { cx.emit(Event::Submit) } };
             HardNewline => |e, _, cx| if e.mode == Mode::Line { cx.emit(Event::Submit) } else { e.newline(cx) };
             Outdent => |e, w, cx| if e.mode == Mode::Full { e.indent(true, cx) } else { w.focus_prev(cx) };
-            Escape => |e, w, cx| { if e.popup.take().is_some() || e.hover.take().is_some() { return cx.notify(); } if e.mode == Mode::Full && e.find.is_some() { return e.close_find(w, cx); } if e.sels.len() > 1 || e.mode == Mode::Full && !e.sels[0].is_empty() { let s = e.sels[0]; return e.select(vec![if e.sels.len() > 1 { s } else { Sel::caret(s.head) }], cx); } cx.emit(Event::Cancel); };
+            Escape => |e, w, cx| { if e.hush() || e.hover.take().is_some() { return cx.notify(); } if e.mode == Mode::Full && e.find.is_some() { return e.close_find(w, cx); } if e.sels.len() > 1 || e.mode == Mode::Full && !e.sels[0].is_empty() { let s = e.sels[0]; return e.select(vec![if e.sels.len() > 1 { s } else { Sel::caret(s.head) }], cx); } cx.emit(Event::Cancel); };
             SelectAll => |e, _, cx| { let n = e.buf.borrow().len(); e.sels = vec![Sel::new(0, n)]; cx.emit(Event::Moved); cx.notify(); };
         }
         d = d.on_action(cx.listener(Self::backspace)).on_action(cx.listener(Self::copy)).on_action(cx.listener(Self::cut)).on_action(cx.listener(Self::paste)).on_action(cx.listener(Self::undo)).on_action(cx.listener(Self::redo)).on_action(cx.listener(Self::on_tab));
@@ -1695,7 +1743,7 @@ impl Render for Editor {
                 // The height was a guess until now.
                 if e.mode == Mode::Auto && e.row_count() != old { let me = cx.entity(); w.on_next_frame(move |_, cx| me.update(cx, |_, cx| cx.notify())); }
             })).size_full())
-            .children(self.hover_view(&u)).children(self.popup_view(&u, cx)).children(self.find_view(&u, cx))
+            .children(self.hover_view(&u)).children(self.popup_view(&u, cx)).children(self.waiting_view(&u)).children(self.find_view(&u, cx))
     }
 }
 
@@ -1723,8 +1771,11 @@ mod tests {
     use std::prelude::v1::test;
     #[test]
     fn snippets_expand() {
-        assert_eq!(expand_snippet("for ${1:i} in ${2|a,b|} {\n\t$0\n}"), ("for i in a {\n\t\n}".into(), 4));
+        assert_eq!(expand_snippet("for ${1:i} in ${2|a,b|} {\n\t$0\n}"), ("for i in a {\n\t\n}".into(), 4..5));
         assert_eq!(expand_snippet("a\\$b ${TM_FILENAME/(.*)/x/}!$0").0, "a$b !");
+        assert_eq!(expand_snippet("accelerate($0)"), ("accelerate()".into(), 11..11));
+        assert_eq!(expand_snippet("dirty()$0"), ("dirty()".into(), 7..7));
+        assert_eq!(expand_snippet("copy(${1:int a}, ${2:int b})$0"), ("copy(int a, int b)".into(), 5..10));
     }
     #[test]
     fn fuzzy_prefers_starts() {

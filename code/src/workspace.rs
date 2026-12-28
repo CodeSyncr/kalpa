@@ -49,7 +49,7 @@ pub struct Workspace {
     terms: Vec<Entity<Terminal>>, term: usize,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
     pub palette: Option<Palette>, pub menu: Option<(Point<Pixels>, Vec<Option<(SharedString, Act)>>)>,
-    servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
+    servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<PathBuf>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
 }
@@ -94,7 +94,7 @@ impl Workspace {
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), searching: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, manifests: Default::default(),
-            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, servers: Default::default(), dead: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, servers: Default::default(), dead: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -125,6 +125,7 @@ impl Workspace {
         self.refresh_tree(cx);
         self.refresh_git(cx);
         self.restore(window, cx);
+        self.warm_up(cx);
     }
     fn watch(&mut self) {
         let tx = self.watch_tx.clone();
@@ -481,15 +482,25 @@ impl Workspace {
         let Some(top) = self.roots.iter().find(|r| path.starts_with(r)).cloned() else { return };
         let root = path.ancestors().skip(1).take_while(|a| a.starts_with(&top)).filter(|a| marks.iter().any(|m| a.join(m).exists())).last().map(Path::to_path_buf);
         let root = match root { Some(r) => r, None if marks.is_empty() || lang.starts_with('c') => top, None => return };
-        let s = match self.servers.get(&(name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root), s.clone()); s } Err(err) => { self.dead.insert(name); return self.toast(err.to_string(), true, cx); } } };
+        let s = match self.servers.get(&(name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root.clone()), s.clone()); s } Err(err) => { self.dead.insert(name); return self.toast(err.to_string(), true, cx); } } };
+        self.warm.remove(&root);
         let (text, v) = { let b = e.read(cx).buf.borrow(); (b.rope.to_string(), b.version + 1) };
         s.notify("textDocument/didOpen", json!({"textDocument":{"uri":lsp::uri(&path),"languageId":id,"version":v,"text":text}}));
         e.update(cx, |e, _| e.server = Some(s));
     }
-    /// Lets go of servers that no open file uses: rust-analyzer alone can hold a gigabyte.
+    /// Starts rust-analyzer for Rust projects as they open, since it needs a while before it can suggest anything.
+    fn warm_up(&mut self, cx: &mut Context<Self>) {
+        self.warm.retain(|p| self.roots.contains(p));
+        let name = "rust-analyzer";
+        let new: Vec<PathBuf> = self.roots.iter().filter(|r| r.join("Cargo.toml").exists() && !self.servers.contains_key(&(name, r.to_path_buf()))).cloned().collect();
+        if new.is_empty() || self.dead.contains(name) || !Settings::get(cx).bool("kalpa.languageServers", true) || config::which(name).is_none() { return; }
+        for r in new { if let Ok(s) = lsp::Server::start(name, &[], &r, self.notes.clone()) { self.servers.insert((name, r.clone()), s); self.warm.insert(r); } }
+    }
+    /// Lets go of servers that no open file uses: rust-analyzer alone can hold a gigabyte. One that was
+    /// started with its project waits for the first file.
     fn trim_servers(&mut self, cx: &mut Context<Self>) {
         let used: Vec<Rc<lsp::Server>> = self.editors().iter().filter_map(|e| e.read(cx).server.clone()).collect();
-        self.servers.retain(|_, s| used.iter().any(|u| Rc::ptr_eq(u, s)));
+        self.servers.retain(|k, s| self.warm.contains(&k.1) || used.iter().any(|u| Rc::ptr_eq(u, s)));
         self.said.retain(|k, _| self.servers.keys().any(|s| s.0 == *k));
     }
     fn note(&mut self, n: lsp::Note, cx: &mut Context<Self>) {
@@ -592,7 +603,7 @@ impl Workspace {
         doc["folders"] = json!(self.roots.iter().map(|r| json!({"path": r.strip_prefix(base).map(|p| if p.as_os_str().is_empty() { ".".into() } else { p.display().to_string() }).unwrap_or(r.display().to_string())})).collect::<Vec<_>>());
         config::write_atomic(f, serde_json::to_string_pretty(&doc)?.as_bytes())
     }
-    fn folders_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Err(e) = self.write_workspace() { self.toast(e.to_string(), true, cx); } self.remember(cx); self.watch(); self.refresh_tree(cx); self.refresh_git(cx); window.set_window_title(&self.title()); cx.notify(); }
+    fn folders_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Err(e) = self.write_workspace() { self.toast(e.to_string(), true, cx); } self.remember(cx); self.watch(); self.refresh_tree(cx); self.refresh_git(cx); window.set_window_title(&self.title()); self.warm_up(cx); self.trim_servers(cx); cx.notify(); }
     pub fn remove_root(&mut self, p: &Path, window: &mut Window, cx: &mut Context<Self>) { self.roots.retain(|r| r != p); self.folders_changed(window, cx); }
     pub fn open_diff(&mut self, p: &Path, staged: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.git.as_ref().map(|g| g.repo.clone()) else { return };

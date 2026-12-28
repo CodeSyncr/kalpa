@@ -36,6 +36,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 
 - With the Kalpa repository open the app holds about 60 MB on screen (macOS's own footprint figure, no
   language server running). Language servers and Claude are separate programs with memory of their own.
+- rust-analyzer starts when a folder with a `Cargo.toml` opens and prepares at once, so the first suggestion
+  is instant and not 12 seconds late. On Kalpa Code itself it peaks near 3 GB for a moment and settles at
+  1.6 to 2.2 GB. Without preparing it peaks at 2.3 GB and settles at 1.6 GB once completion is used. It stops
+  when the last Rust file closes.
 - Files over 20 MB or 300,000 lines are not coloured, the same limits VS Code uses, and lines over 10,000
   characters are plain and always wrap. Drawing must never copy a whole line: a single 11 MB line once took 700 MB.
 - ESLint, GitLens, Prettier, debuggers and other JavaScript extensions don't work, and won't while this

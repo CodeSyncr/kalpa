@@ -2,7 +2,7 @@
 use crate::config;
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
-use std::{cell::Cell, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}};
+use std::{cell::Cell, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
 #[derive(Clone, Debug)]
 pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String }
@@ -11,15 +11,22 @@ pub enum Note { Diagnostics(PathBuf, Vec<Diag>), Status(&'static str, String), G
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
 enum Out { Ready(std::sync::mpsc::Sender<Value>), Waiting(std::sync::mpsc::Sender<Value>, Vec<Value>) }
 
-pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child> }
+pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child>, loading: Arc<AtomicBool> }
+
+/// Stands in for a result when the server dropped the question because something changed under it.
+pub const ASK_AGAIN: &str = "ask again";
+/// ContentModified and ServerCancelled.
+fn dropped(m: &Value) -> bool { matches!(m["error"]["code"].as_i64(), Some(-32801 | -32802)) }
+/// Whether this progress is the server getting ready, and not a check that runs after a save.
+fn readies(token: &str) -> bool { !token.contains("flycheck") }
 
 /// The server for a language: its program, arguments, and the language's LSP id.
 pub fn server_for(lang: &str) -> Option<(&'static str, &'static [&'static str], &'static str)> {
     Some(match lang {
         "rust" => ("rust-analyzer", &[], "rust"),
         "go" => ("gopls", &[], "go"),
-        "c" => ("clangd", &[], "c"),
-        "cpp" => ("clangd", &[], "cpp"),
+        "c" => ("clangd", &["--function-arg-placeholders=0"], "c"),
+        "cpp" => ("clangd", &["--function-arg-placeholders=0"], "cpp"),
         "zig" => ("zls", &[], "zig"),
         "lua" => ("lua-language-server", &[], "lua"),
         "swift" => ("sourcekit-lsp", &[], "swift"),
@@ -76,15 +83,21 @@ impl Server {
         let _ = tx.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
             "processId": std::process::id(), "rootUri": uri(root), "workspaceFolders":[{"uri":uri(root),"name":root.file_name().unwrap_or_default().to_string_lossy()}],
             "capabilities":{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"hover":{"contentFormat":["plaintext","markdown"]},"definition":{"linkSupport":true},
-                "completion":{"completionItem":{"snippetSupport":false,"insertReplaceSupport":false}},"formatting":{},"rename":{},"references":{}},
-              "workspace":{"configuration":true,"workspaceFolders":true},"window":{"workDoneProgress":true}},
-            // rust-analyzer: check less, hold less.
-            "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":false},"lru":{"capacity":64}}) } else { Value::Null }
+                "completion":{"completionItem":{"snippetSupport":true,"insertReplaceSupport":false}},"formatting":{},"rename":{},"references":{}},
+              "workspace":{"configuration":true,"workspaceFolders":true},"window":{"workDoneProgress":true},"experimental":{"serverStatusNotification":true}},
+            // rust-analyzer: get ready before the first question, hold less, and add brackets to calls without
+            // filling in argument names, since there is no Tab from one to the next.
+            "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":true,"numThreads":2},"lru":{"capacity":64},"completion":{"callable":{"snippets":"add_parentheses"}}}) } else { Value::Null }
         }}));
         let out = Arc::new(Mutex::new(Out::Waiting(tx.clone(), vec![])));
         let pending: Pending = Default::default();
         let (o, p) = (out.clone(), pending.clone());
+        let loading = Arc::new(AtomicBool::new(true));
+        let busy = loading.clone();
         std::thread::spawn(move || {
+            // What it says it is doing, by token. rust-analyzer also says outright when it is ready.
+            let mut doing: Vec<(String, String)> = vec![];
+            let own = name == "rust-analyzer";
             while let Some(m) = read(&mut stdout) {
                 let method = m["method"].as_str();
                 match (method, m.get("id")) {
@@ -93,8 +106,9 @@ impl Server {
                         let _ = tx.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
                         if let Out::Waiting(t, q) = &mut *g { for v in q.drain(..) { let _ = t.send(v); } }
                         *g = Out::Ready(tx.clone());
+                        if !own { busy.store(false, Ordering::Relaxed); }
                     }
-                    (None, Some(id)) => if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(m["result"].clone()); },
+                    (None, Some(id)) => if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(if dropped(&m) { ASK_AGAIN.into() } else { m["result"].clone() }); },
                     (Some(q), Some(id)) => {
                         let result = if q == "workspace/configuration" { json!(vec![Value::Null; m["params"]["items"].as_array().map_or(0, Vec::len)]) } else { Value::Null };
                         let _ = tx.send(json!({"jsonrpc":"2.0","id":id,"result":result}));
@@ -108,17 +122,23 @@ impl Server {
                     },
                     (Some("$/progress"), _) => {
                         let v = &m["params"]["value"];
-                        let t = if v["kind"] == "end" { String::new() } else { v["message"].as_str().or(v["title"].as_str()).unwrap_or("").into() };
-                        let _ = notes.unbounded_send(Note::Status(name, t));
+                        let token = m["params"]["token"].to_string();
+                        doing.retain(|d| d.0 != token);
+                        if v["kind"] != "end" { doing.push((token, v["message"].as_str().or(v["title"].as_str()).unwrap_or("").into())); }
+                        if !own { busy.store(doing.iter().any(|d| readies(&d.0)), Ordering::Relaxed); }
+                        let _ = notes.unbounded_send(Note::Status(name, doing.last().map(|d| d.1.clone()).unwrap_or_default()));
                     }
+                    (Some("experimental/serverStatus"), _) => busy.store(m["params"]["quiescent"] == false, Ordering::Relaxed),
                     _ => {}
                 }
             }
             p.lock().unwrap().clear();
             let _ = notes.unbounded_send(Note::Gone(name));
         });
-        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child) }))
+        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child), loading }))
     }
+    /// Not ready yet: until then it may answer with nothing.
+    pub fn loading(&self) -> bool { self.loading.load(Ordering::Relaxed) }
     fn send(&self, v: Value) {
         match &mut *self.out.lock().unwrap() { Out::Ready(t) => { let _ = t.send(v); } Out::Waiting(_, q) => q.push(v) }
     }
@@ -143,6 +163,12 @@ mod tests {
         let p = Path::new("/a b/é#%.rs");
         assert_eq!(uri(p), "file:///a%20b/%C3%A9%23%25.rs");
         assert_eq!(from_uri(&uri(p)).unwrap(), p);
+    }
+    #[test]
+    fn dropped_questions() {
+        assert!(dropped(&json!({"id":1,"error":{"code":-32801,"message":"content modified"}})));
+        assert!(!dropped(&json!({"id":1,"error":{"code":-32603}})) && !dropped(&json!({"id":1,"result":null})));
+        assert!(readies("rustAnalyzer/cachePriming") && !readies("rust-analyzer/flycheck/0"));
     }
     #[test]
     fn frames() {
