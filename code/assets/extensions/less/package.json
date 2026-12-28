@@ -1,0 +1,27 @@
+{
+ "name": "less",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "less",
+    "aliases": [
+     "Less",
+     "less"
+    ],
+    "extensions": [
+     ".less"
+    ],
+    "mimetypes": [
+     "text/x-less",
+     "text/less"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

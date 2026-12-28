@@ -1,0 +1,59 @@
+{
+ "name": "latex",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "tex",
+    "aliases": [
+     "TeX",
+     "tex"
+    ],
+    "extensions": [
+     ".sty",
+     ".cls",
+     ".bbx",
+     ".cbx"
+    ],
+    "configuration": "latex-language-configuration.json"
+   },
+   {
+    "id": "latex",
+    "aliases": [
+     "LaTeX",
+     "latex"
+    ],
+    "extensions": [
+     ".tex",
+     ".ltx",
+     ".ctx"
+    ],
+    "configuration": "latex-language-configuration.json"
+   },
+   {
+    "id": "bibtex",
+    "aliases": [
+     "BibTeX",
+     "bibtex"
+    ],
+    "extensions": [
+     ".bib"
+    ]
+   },
+   {
+    "id": "cpp_embedded_latex",
+    "configuration": "latex-cpp-embedded-language-configuration.json",
+    "aliases": []
+   },
+   {
+    "id": "markdown_latex_combined",
+    "configuration": "markdown-latex-combined-language-configuration.json",
+    "aliases": []
+   }
+  ]
+ }
+}

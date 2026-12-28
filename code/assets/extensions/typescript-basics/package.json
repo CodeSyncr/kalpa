@@ -1,0 +1,68 @@
+{
+ "name": "typescript",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "typescript",
+    "aliases": [
+     "TypeScript",
+     "ts",
+     "typescript"
+    ],
+    "extensions": [
+     ".ts",
+     ".cts",
+     ".mts"
+    ],
+    "firstLine": "^#!.*\\b(deno|bun|ts-node)\\b",
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "typescriptreact",
+    "aliases": [
+     "TypeScript JSX",
+     "TypeScript React",
+     "tsx"
+    ],
+    "extensions": [
+     ".tsx"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "jsonc",
+    "filenames": [
+     "tsconfig.json",
+     "jsconfig.json"
+    ],
+    "filenamePatterns": [
+     "tsconfig.*.json",
+     "jsconfig.*.json",
+     "tsconfig-*.json",
+     "jsconfig-*.json"
+    ]
+   },
+   {
+    "id": "json",
+    "extensions": [
+     ".tsbuildinfo"
+    ]
+   }
+  ],
+  "snippets": [
+   {
+    "language": "typescript",
+    "path": "./snippets/typescript.code-snippets"
+   },
+   {
+    "language": "typescriptreact",
+    "path": "./snippets/typescript.code-snippets"
+   }
+  ]
+ }
+}

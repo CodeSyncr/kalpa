@@ -1,0 +1,21 @@
+{
+ "name": "search-result",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "search-result",
+    "extensions": [
+     ".code-search"
+    ],
+    "aliases": [
+     "Search Result"
+    ]
+   }
+  ]
+ }
+}

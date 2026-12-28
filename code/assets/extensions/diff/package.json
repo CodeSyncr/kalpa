@@ -1,0 +1,25 @@
+{
+ "name": "diff",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "diff",
+    "aliases": [
+     "Diff",
+     "diff"
+    ],
+    "extensions": [
+     ".diff",
+     ".patch",
+     ".rej"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "name": "swift",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "swift",
+    "aliases": [
+     "Swift",
+     "swift"
+    ],
+    "extensions": [
+     ".swift"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "swift",
+    "path": "./snippets/swift.code-snippets"
+   }
+  ]
+ }
+}

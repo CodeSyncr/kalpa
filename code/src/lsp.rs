@@ -1,0 +1,153 @@
+//! Language servers: separate native programs (rust-analyzer, gopls, clangd …) that speak LSP over a pipe.
+use crate::config;
+use futures::channel::{mpsc, oneshot};
+use serde_json::{Value, json};
+use std::{cell::Cell, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}};
+
+#[derive(Clone, Debug)]
+pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String }
+pub enum Note { Diagnostics(PathBuf, Vec<Diag>), Status(&'static str, String), Gone(&'static str) }
+
+type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
+enum Out { Ready(std::sync::mpsc::Sender<Value>), Waiting(std::sync::mpsc::Sender<Value>, Vec<Value>) }
+
+pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child> }
+
+/// The server for a language: its program, arguments, and the language's LSP id.
+pub fn server_for(lang: &str) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+    Some(match lang {
+        "rust" => ("rust-analyzer", &[], "rust"),
+        "go" => ("gopls", &[], "go"),
+        "c" => ("clangd", &[], "c"),
+        "cpp" => ("clangd", &[], "cpp"),
+        "zig" => ("zls", &[], "zig"),
+        "lua" => ("lua-language-server", &[], "lua"),
+        "swift" => ("sourcekit-lsp", &[], "swift"),
+        "python" => ("ruff", &["server"], "python"),
+        "toml" => ("taplo", &["lsp", "stdio"], "toml"),
+        "haskell" => ("haskell-language-server-wrapper", &["--lsp"], "haskell"),
+        _ => return None,
+    })
+}
+
+pub fn uri(p: &Path) -> String {
+    let mut s = String::from("file://");
+    for b in p.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { s.push(b as char) } else { s += &format!("%{b:02X}") }
+    }
+    s
+}
+pub fn from_uri(u: &str) -> Option<PathBuf> {
+    let s = u.strip_prefix("file://")?.as_bytes();
+    let (mut v, mut i) = (vec![], 0);
+    while i < s.len() {
+        if s[i] == b'%' && let Some(b) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) { v.push(b); i += 3; }
+        else { v.push(s[i]); i += 1; }
+    }
+    String::from_utf8(v).ok().map(PathBuf::from)
+}
+
+fn read(r: &mut impl BufRead) -> Option<Value> {
+    let mut len = 0usize;
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).ok()? == 0 { return None; }
+        let l = l.trim();
+        if l.is_empty() { break; }
+        if let Some((k, v)) = l.split_once(':') && k.eq_ignore_ascii_case("content-length") { len = v.trim().parse().ok()?; }
+    }
+    if len > 256 << 20 { return None; }
+    let mut b = vec![0; len];
+    r.read_exact(&mut b).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+impl Server {
+    pub fn start(name: &'static str, args: &[&str], root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
+        let bin = config::which(name).ok_or_else(|| anyhow::anyhow!("{name} is not installed"))?;
+        let mut child = config::command(bin).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        std::thread::spawn(move || for v in rx {
+            let s = v.to_string();
+            if write!(stdin, "Content-Length: {}\r\n\r\n{s}", s.len()).and_then(|_| stdin.flush()).is_err() { break; }
+        });
+        let _ = tx.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+            "processId": std::process::id(), "rootUri": uri(root), "workspaceFolders":[{"uri":uri(root),"name":root.file_name().unwrap_or_default().to_string_lossy()}],
+            "capabilities":{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"hover":{"contentFormat":["plaintext","markdown"]},"definition":{"linkSupport":true},
+                "completion":{"completionItem":{"snippetSupport":false,"insertReplaceSupport":false}},"formatting":{},"rename":{},"references":{}},
+              "workspace":{"configuration":true,"workspaceFolders":true},"window":{"workDoneProgress":true}},
+            // rust-analyzer: check less, hold less.
+            "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":false},"lru":{"capacity":64}}) } else { Value::Null }
+        }}));
+        let out = Arc::new(Mutex::new(Out::Waiting(tx.clone(), vec![])));
+        let pending: Pending = Default::default();
+        let (o, p) = (out.clone(), pending.clone());
+        std::thread::spawn(move || {
+            while let Some(m) = read(&mut stdout) {
+                let method = m["method"].as_str();
+                match (method, m.get("id")) {
+                    (None, Some(id)) if id == 0 => {
+                        let mut g = o.lock().unwrap();
+                        let _ = tx.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+                        if let Out::Waiting(t, q) = &mut *g { for v in q.drain(..) { let _ = t.send(v); } }
+                        *g = Out::Ready(tx.clone());
+                    }
+                    (None, Some(id)) => if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(m["result"].clone()); },
+                    (Some(q), Some(id)) => {
+                        let result = if q == "workspace/configuration" { json!(vec![Value::Null; m["params"]["items"].as_array().map_or(0, Vec::len)]) } else { Value::Null };
+                        let _ = tx.send(json!({"jsonrpc":"2.0","id":id,"result":result}));
+                    }
+                    (Some("textDocument/publishDiagnostics"), _) => if let Some(path) = m["params"]["uri"].as_str().and_then(from_uri) {
+                        let pos = |v: &Value| (v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize);
+                        let v = m["params"]["diagnostics"].as_array().into_iter().flatten().map(|d| Diag {
+                            start: pos(&d["range"]["start"]), end: pos(&d["range"]["end"]), severity: d["severity"].as_u64().unwrap_or(1),
+                            message: d["message"].as_str().unwrap_or("").into(), source: d["source"].as_str().unwrap_or(name).into() }).collect();
+                        let _ = notes.unbounded_send(Note::Diagnostics(path, v));
+                    },
+                    (Some("$/progress"), _) => {
+                        let v = &m["params"]["value"];
+                        let t = if v["kind"] == "end" { String::new() } else { v["message"].as_str().or(v["title"].as_str()).unwrap_or("").into() };
+                        let _ = notes.unbounded_send(Note::Status(name, t));
+                    }
+                    _ => {}
+                }
+            }
+            p.lock().unwrap().clear();
+            let _ = notes.unbounded_send(Note::Gone(name));
+        });
+        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child) }))
+    }
+    fn send(&self, v: Value) {
+        match &mut *self.out.lock().unwrap() { Out::Ready(t) => { let _ = t.send(v); } Out::Waiting(_, q) => q.push(v) }
+    }
+    pub fn notify(&self, method: &str, params: Value) { self.send(json!({"jsonrpc":"2.0","method":method,"params":params})); }
+    pub fn request(&self, method: &str, params: Value) -> oneshot::Receiver<Value> {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+        rx
+    }
+}
+impl Drop for Server { fn drop(&mut self) { if let Ok(c) = self.child.get_mut() { let _ = c.kill(); let _ = c.wait(); } } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+    #[test]
+    fn uris_round_trip() {
+        let p = Path::new("/a b/é#%.rs");
+        assert_eq!(uri(p), "file:///a%20b/%C3%A9%23%25.rs");
+        assert_eq!(from_uri(&uri(p)).unwrap(), p);
+    }
+    #[test]
+    fn frames() {
+        let mut r = BufReader::new(&b"Content-Length: 7\r\nX: y\r\n\r\n{\"a\":1}"[..]);
+        assert_eq!(read(&mut r).unwrap()["a"], 1);
+        assert!(read(&mut r).is_none());
+    }
+}

@@ -1,0 +1,65 @@
+{
+ "name": "prompt",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "prompt",
+    "aliases": [
+     "Prompt",
+     "prompt"
+    ],
+    "extensions": [
+     ".prompt.md"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "instructions",
+    "aliases": [
+     "Instructions",
+     "instructions"
+    ],
+    "extensions": [
+     ".instructions.md",
+     "copilot-instructions.md"
+    ],
+    "filenamePatterns": [
+     "**/.claude/rules/**/*.md"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "chatagent",
+    "aliases": [
+     "Agent",
+     "chat agent"
+    ],
+    "extensions": [
+     ".agent.md",
+     ".chatmode.md"
+    ],
+    "filenamePatterns": [
+     "**/.github/agents/*.md",
+     "**/.claude/agents/*.md"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "skill",
+    "aliases": [
+     "Skill",
+     "skill"
+    ],
+    "filenames": [
+     "SKILL.md"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

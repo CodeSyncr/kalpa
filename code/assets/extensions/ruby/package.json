@@ -1,0 +1,57 @@
+{
+ "name": "ruby",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "ruby",
+    "extensions": [
+     ".rb",
+     ".rbx",
+     ".rjs",
+     ".gemspec",
+     ".rake",
+     ".ru",
+     ".erb",
+     ".podspec",
+     ".rbi"
+    ],
+    "filenames": [
+     "rakefile",
+     "gemfile",
+     "guardfile",
+     "podfile",
+     "capfile",
+     "cheffile",
+     "hobofile",
+     "vagrantfile",
+     "appraisals",
+     "rantfile",
+     "berksfile",
+     "berksfile.lock",
+     "thorfile",
+     "puppetfile",
+     "dangerfile",
+     "brewfile",
+     "fastfile",
+     "appfile",
+     "deliverfile",
+     "matchfile",
+     "scanfile",
+     "snapfile",
+     "gymfile"
+    ],
+    "aliases": [
+     "Ruby",
+     "rb"
+    ],
+    "firstLine": "^#!\\s*/.*\\bruby\\b",
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

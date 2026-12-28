@@ -1,0 +1,80 @@
+{
+ "name": "cpp",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "c",
+    "extensions": [
+     ".c",
+     ".i"
+    ],
+    "aliases": [
+     "C",
+     "c"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "cpp",
+    "extensions": [
+     ".cpp",
+     ".cppm",
+     ".cc",
+     ".ccm",
+     ".cxx",
+     ".cxxm",
+     ".c++",
+     ".c++m",
+     ".hpp",
+     ".hh",
+     ".hxx",
+     ".h++",
+     ".h",
+     ".ii",
+     ".ino",
+     ".inl",
+     ".ipp",
+     ".ixx",
+     ".mpp",
+     ".mxx",
+     ".tpp",
+     ".txx",
+     ".hpp.in",
+     ".h.in"
+    ],
+    "aliases": [
+     "C++",
+     "Cpp",
+     "cpp"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "cuda-cpp",
+    "extensions": [
+     ".cu",
+     ".cuh"
+    ],
+    "aliases": [
+     "CUDA C++"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "c",
+    "path": "./snippets/c.code-snippets"
+   },
+   {
+    "language": "cpp",
+    "path": "./snippets/cpp.code-snippets"
+   }
+  ]
+ }
+}

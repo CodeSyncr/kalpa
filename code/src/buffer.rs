@@ -1,0 +1,321 @@
+//! The text of one file: a rope, its undo history, and its colours.
+use gpui::Hsla;
+use irosashi::{Highlighter, Session, StateStack, Theme, TokenizeOptions};
+use ropey::Rope;
+use std::{collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::{Instant, SystemTime}};
+
+/// A cursor, or a selection when its two ends differ. Offsets are in characters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sel { pub anchor: usize, pub head: usize, pub goal: Option<usize> }
+impl Sel {
+    pub fn caret(at: usize) -> Self { Sel { anchor: at, head: at, goal: None } }
+    pub fn new(anchor: usize, head: usize) -> Self { Sel { anchor, head, goal: None } }
+    pub fn start(&self) -> usize { self.anchor.min(self.head) }
+    pub fn end(&self) -> usize { self.anchor.max(self.head) }
+    pub fn range(&self) -> Range<usize> { self.start()..self.end() }
+    pub fn is_empty(&self) -> bool { self.anchor == self.head }
+}
+
+#[derive(Clone)]
+struct Change { at: usize, del: String, ins: String }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind { Type, Delete, Other }
+struct Step { changes: Vec<Change>, before: Vec<Sel>, after: Vec<Sel>, kind: Kind, time: Instant, from: u64, to: u64 }
+
+pub struct Buffer {
+    pub rope: Rope,
+    pub path: Option<PathBuf>,
+    /// Goes up with every change; a state that undo returns to gets its old number back in `state`.
+    pub version: u64,
+    state: u64,
+    saved: u64,
+    next_state: u64,
+    pub mtime: Option<SystemTime>,
+    crlf: bool,
+    bom: bool,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    pub syntax: Option<Syntax>,
+    pub lang: String,
+}
+
+impl Buffer {
+    pub fn new(text: &str) -> Self {
+        let bom = text.starts_with('\u{feff}');
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let crlf = text.contains("\r\n");
+        let rope = if crlf { Rope::from_str(&text.replace("\r\n", "\n")) } else { Rope::from_str(text) };
+        Buffer { rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
+    }
+    pub fn dirty(&self) -> bool { self.state != self.saved }
+    pub fn mark_saved(&mut self) {
+        self.saved = self.state;
+        self.mtime = self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+        if let Some(s) = self.undo.last_mut() { s.kind = Kind::Other; }
+    }
+    pub fn mark_unsaved(&mut self) { self.saved = u64::MAX; }
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut s = self.rope.to_string();
+        if self.crlf { s = s.replace('\n', "\r\n"); }
+        if self.bom { s.insert(0, '\u{feff}'); }
+        s.into_bytes()
+    }
+    pub fn eol(&self) -> &'static str { if self.crlf { "CRLF" } else { "LF" } }
+
+    pub fn len(&self) -> usize { self.rope.len_chars() }
+    pub fn lines(&self) -> usize { self.rope.len_lines() }
+    pub fn line_len(&self, l: usize) -> usize {
+        let line = self.rope.line(l);
+        let n = line.len_chars();
+        if n > 0 && line.char(n - 1) == '\n' { n - 1 } else { n }
+    }
+    pub fn line_text(&self, l: usize) -> String {
+        let mut s = self.rope.line(l).to_string();
+        if s.ends_with('\n') { s.pop(); }
+        s
+    }
+    pub fn pos(&self, at: usize) -> (usize, usize) {
+        let at = at.min(self.len());
+        let l = self.rope.char_to_line(at);
+        (l, at - self.rope.line_to_char(l))
+    }
+    pub fn at(&self, line: usize, col: usize) -> usize {
+        let line = line.min(self.lines() - 1);
+        self.rope.line_to_char(line) + col.min(self.line_len(line))
+    }
+    pub fn char(&self, at: usize) -> Option<char> { self.rope.get_char(at) }
+    pub fn slice(&self, r: Range<usize>) -> String { self.rope.slice(r.start.min(self.len())..r.end.min(self.len())).to_string() }
+    /// Offset for a language server's position, whose columns count UTF-16 units.
+    pub fn from_lsp(&self, line: usize, col16: usize) -> usize {
+        let line = line.min(self.lines() - 1);
+        let base = self.rope.line_to_char(line);
+        let u = self.rope.char_to_utf16_cu(base) + col16;
+        self.rope.utf16_cu_to_char(u.min(self.rope.len_utf16_cu())).min(base + self.line_len(line))
+    }
+    pub fn to_lsp(&self, at: usize) -> (usize, usize) {
+        let (l, _) = self.pos(at);
+        (l, self.rope.char_to_utf16_cu(at) - self.rope.char_to_utf16_cu(self.rope.line_to_char(l)))
+    }
+
+    fn apply(&mut self, at: usize, del: usize, ins: &str) {
+        let line = self.rope.char_to_line(at);
+        let gone = self.rope.char_to_line(at + del) - line;
+        self.rope.remove(at..at + del);
+        self.rope.insert(at, ins);
+        if let Some(s) = &mut self.syntax { s.edited(line, gone, ins.matches('\n').count()); }
+    }
+
+    /// Replaces ranges that are sorted and do not overlap. Gives back the end of each inserted text.
+    pub fn edit(&mut self, edits: &[(Range<usize>, String)], before: &[Sel], kind: Kind) -> Vec<usize> {
+        if edits.iter().all(|(r, s)| r.is_empty() && s.is_empty()) { return edits.iter().map(|(r, _)| r.end).collect(); }
+        let mut changes = Vec::with_capacity(edits.len());
+        for (r, ins) in edits.iter().rev() {
+            let ins = if ins.contains('\r') { ins.replace("\r\n", "\n").replace('\r', "\n") } else { ins.clone() };
+            let del = self.slice(r.clone());
+            self.apply(r.start, r.len(), &ins);
+            changes.push(Change { at: r.start, del, ins });
+        }
+        let mut shift = 0isize;
+        let ends: Vec<usize> = changes.iter().rev().map(|c| {
+            let n = c.ins.chars().count();
+            let e = (c.at as isize + shift) as usize + n;
+            shift += n as isize - c.del.chars().count() as isize;
+            e
+        }).collect();
+        let from = self.state;
+        self.state = self.next_state;
+        self.next_state += 1;
+        self.version += 1;
+        self.redo.clear();
+        let after: Vec<Sel> = ends.iter().map(|e| Sel::caret(*e)).collect();
+        let now = Instant::now();
+        // Typing in one go is undone in one go.
+        let newline = changes.iter().any(|c| c.ins.contains('\n'));
+        if let Some(last) = self.undo.last_mut()
+            && kind != Kind::Other && last.kind == kind && !newline && last.after == before
+            && now.duration_since(last.time).as_millis() < 900 && from != self.saved {
+            last.changes.extend(changes);
+            last.after = after;
+            last.time = now;
+            last.to = self.state;
+        } else {
+            self.undo.push(Step { changes, before: before.to_vec(), after, kind, time: now, from, to: self.state });
+            if self.undo.len() > 2000 { self.undo.remove(0); }
+        }
+        ends
+    }
+    /// Records where the cursors ended up, when that isn't the end of the inserted text.
+    pub fn set_after(&mut self, sels: &[Sel]) { if let Some(s) = self.undo.last_mut() { s.after = sels.to_vec(); } }
+
+    pub fn undo(&mut self) -> Option<Vec<Sel>> {
+        let mut s = self.undo.pop()?;
+        for c in s.changes.iter().rev() { self.apply(c.at, c.ins.chars().count(), &c.del); }
+        self.version += 1;
+        self.state = s.from;
+        s.kind = Kind::Other;
+        let sels = s.before.clone();
+        self.redo.push(s);
+        Some(sels)
+    }
+    pub fn redo(&mut self) -> Option<Vec<Sel>> {
+        let s = self.redo.pop()?;
+        for c in &s.changes { self.apply(c.at, c.del.chars().count(), &c.ins); }
+        self.version += 1;
+        self.state = s.to;
+        let sels = s.after.clone();
+        self.undo.push(s);
+        Some(sels)
+    }
+}
+
+/// A run of one style. Colours are the theme's own.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Span { pub len: u32, pub color: Hsla, pub italic: bool, pub bold: bool, pub underline: bool }
+
+/// Colours worked out line by line, and again only from an edit to where the state settles.
+pub struct Syntax {
+    session: Session,
+    theme: Arc<Theme>,
+    colors: Vec<Option<Hsla>>,
+    states: Vec<StateStack>,
+    spans: Vec<Option<Rc<[Span]>>>,
+    /// Lines whose colours are out of date. Lines past `states` have never been read.
+    stale: BTreeSet<usize>,
+}
+
+impl Syntax {
+    pub fn new(hl: &Highlighter, lang: &str, theme: Arc<Theme>) -> Option<Self> {
+        Some(Syntax { session: hl.session(lang).ok()?, theme, colors: vec![], states: vec![], spans: vec![], stale: BTreeSet::new() })
+    }
+    fn edited(&mut self, line: usize, gone: usize, came: usize) {
+        let n = self.states.len();
+        if line >= n { return; }
+        let cut = (line + 1 + gone).min(n);
+        let fill = self.states[line].clone();
+        self.states.splice(line + 1..cut, std::iter::repeat_n(fill, came));
+        self.spans.splice(line + 1..cut, std::iter::repeat_n(None, came));
+        let old = std::mem::take(&mut self.stale);
+        self.stale = old.into_iter().filter_map(|l| if l <= line { Some(l) } else if l <= line + gone { None } else { Some(l - gone + came) }).collect();
+        // The line after the edit had its state from a line that may be gone.
+        self.stale.extend((line..=line + came + 1).filter(|l| *l < self.states.len()));
+    }
+    /// Colours everything up to `upto`, or stops at the deadline and gives false.
+    pub fn ensure(&mut self, rope: &Rope, upto: usize, deadline: Instant) -> bool {
+        let last = upto.min(rope.len_lines().saturating_sub(1));
+        let mut n = 0;
+        loop {
+            let i = self.stale.first().copied().unwrap_or(self.states.len());
+            if i > last { return true; }
+            n += 1;
+            if n % 16 == 0 && Instant::now() > deadline { return false; }
+            let mut text = rope.line(i).to_string();
+            if text.ends_with('\n') { text.pop(); }
+            let state = if i == 0 { self.session.initial_state() } else { self.states[i - 1].clone() };
+            let r = self.session.tokenize_line(&text, &state, i == 0, TokenizeOptions { max_line_length: Some(10_000) });
+            let mut spans: Vec<Span> = Vec::with_capacity(r.tokens.len());
+            for t in &r.tokens {
+                if t.end <= t.start { continue; }
+                let st = self.session.style(&self.theme, t.scopes);
+                let id = st.color.unwrap_or(self.theme.default_foreground_id());
+                let ix = id.as_u32() as usize;
+                if self.colors.len() <= ix { self.colors.resize(ix + 1, None); }
+                let theme = &self.theme;
+                let color = *self.colors[ix].get_or_insert_with(|| crate::theme::parse_color(theme.color(id)).unwrap_or(gpui::white()));
+                let s = Span { len: (t.end.min(text.len()) - t.start.min(text.len())) as u32, color, italic: st.font_style.is_italic(), bold: st.font_style.is_bold(), underline: st.font_style.is_underline() };
+                match spans.last_mut() {
+                    Some(p) if (Span { len: s.len, ..*p }) == s => p.len += s.len,
+                    _ => spans.push(s),
+                }
+            }
+            self.stale.remove(&i);
+            let spans: Option<Rc<[Span]>> = Some(spans.into());
+            if i < self.states.len() {
+                let same = self.states[i] == r.state;
+                self.states[i] = r.state;
+                self.spans[i] = spans;
+                if !same && i + 1 < self.states.len() { self.stale.insert(i + 1); }
+            } else {
+                self.states.push(r.state);
+                self.spans.push(spans);
+            }
+        }
+    }
+    pub fn line(&self, l: usize) -> Option<Rc<[Span]>> { self.spans.get(l)?.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(r: Range<usize>, s: &str) -> (Range<usize>, String) { (r, s.into()) }
+
+    #[test]
+    fn multi_edit_undo_redo() {
+        let mut b = Buffer::new("one two three");
+        let ends = b.edit(&[e(0..3, "1"), e(4..7, "22"), e(8..13, "")], &[Sel::caret(0)], Kind::Other);
+        assert_eq!(b.rope.to_string(), "1 22 ");
+        assert_eq!(ends, [1, 4, 5]);
+        assert!(b.dirty());
+        b.undo().unwrap();
+        assert_eq!(b.rope.to_string(), "one two three");
+        assert!(!b.dirty());
+        b.redo().unwrap();
+        assert_eq!(b.rope.to_string(), "1 22 ");
+    }
+
+    #[test]
+    fn typing_joins_and_saving_splits() {
+        let mut b = Buffer::new("");
+        let mut sel = vec![Sel::caret(0)];
+        for c in ["a", "b"] { let at = sel[0].head; sel = vec![Sel::caret(b.edit(&[e(at..at, c)], &sel, Kind::Type)[0])]; }
+        b.mark_saved();
+        sel = vec![Sel::caret(b.edit(&[e(2..2, "c")], &sel, Kind::Type)[0])];
+        assert_eq!(sel[0].head, 3);
+        b.undo();
+        assert_eq!(b.rope.to_string(), "ab");
+        assert!(!b.dirty());
+        b.undo();
+        assert_eq!(b.rope.to_string(), "");
+        assert!(b.dirty());
+    }
+
+    #[test]
+    fn line_ends_and_bom_survive() {
+        let src = "\u{feff}a\r\nb\r\n";
+        assert_eq!(Buffer::new(src).bytes(), src.as_bytes());
+    }
+
+    #[test]
+    fn utf16_positions() {
+        let b = Buffer::new("x\n😀é z");
+        assert_eq!(b.to_lsp(b.at(1, 2)), (1, 3));
+        assert_eq!(b.from_lsp(1, 3), b.at(1, 2));
+        assert_eq!(b.from_lsp(0, 99), 1);
+    }
+
+    /// Colours after edits must be those of a fresh read, whatever the edits.
+    #[test]
+    fn incremental_matches_fresh() {
+        let hl = Highlighter::new().unwrap();
+        let theme = hl.registry().theme("dark-plus").unwrap();
+        let src = "fn main() {\n    let s = \"a\";\n    /* c\n    d */\n    println!(\"{s}\");\n}\nstruct A;\n";
+        let mut b = Buffer::new(src);
+        b.syntax = Syntax::new(&hl, "rust", theme.clone());
+        let far = Instant::now() + std::time::Duration::from_secs(60);
+        let edits = [(12, 0, "/*"), (12, 2, ""), (3, 4, "x\ny\nz"), (0, 0, "\"\n\n"), (0, 3, ""), (20, 30, "\n"), (5, 1, "/*\n*/")];
+        for (at, del, ins) in edits {
+            let mut s = b.syntax.take().unwrap();
+            assert!(s.ensure(&b.rope, usize::MAX - 1, far));
+            b.syntax = Some(s);
+            let del = del.min(b.len() - at);
+            b.edit(&[e(at..at + del, ins)], &[], Kind::Other);
+            let mut s = b.syntax.take().unwrap();
+            s.ensure(&b.rope, usize::MAX - 1, far);
+            let mut fresh = Syntax::new(&hl, "rust", theme.clone()).unwrap();
+            fresh.ensure(&b.rope, usize::MAX - 1, far);
+            assert_eq!(s.states.len(), b.lines());
+            for l in 0..b.lines() { assert!(s.line(l) == fresh.line(l), "line {l} after {ins:?}: {:?}", b.line_text(l)); }
+            b.syntax = Some(s);
+        }
+    }
+}

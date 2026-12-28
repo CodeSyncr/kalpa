@@ -1,0 +1,7 @@
+{
+ "name": "kalpa-themes", "displayName": "Kalpa Themes", "publisher": "kalpa", "version": "1.0.0",
+ "description": "Kalpa Comet, for the night, and Kalpa Dawn, for the day.",
+ "contributes": { "themes": [
+  { "label": "Kalpa Comet", "uiTheme": "vs-dark", "path": "./themes/comet.json" },
+  { "label": "Kalpa Dawn", "uiTheme": "vs", "path": "./themes/dawn.json" } ] }
+}

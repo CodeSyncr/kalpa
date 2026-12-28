@@ -1,0 +1,32 @@
+{
+ "name": "objective-c",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "objective-c",
+    "extensions": [
+     ".m"
+    ],
+    "aliases": [
+     "Objective-C"
+    ],
+    "configuration": "./language-configuration.json"
+   },
+   {
+    "id": "objective-cpp",
+    "extensions": [
+     ".mm"
+    ],
+    "aliases": [
+     "Objective-C++"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

@@ -1,0 +1,49 @@
+{
+ "name": "perl",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "perl",
+    "aliases": [
+     "Perl",
+     "perl"
+    ],
+    "extensions": [
+     ".pl",
+     ".pm",
+     ".pod",
+     ".t",
+     ".PL",
+     ".psgi"
+    ],
+    "firstLine": "^#!.*\\bperl\\b",
+    "configuration": "./perl.language-configuration.json"
+   },
+   {
+    "id": "raku",
+    "aliases": [
+     "Raku",
+     "Perl6",
+     "perl6"
+    ],
+    "extensions": [
+     ".raku",
+     ".rakumod",
+     ".rakutest",
+     ".rakudoc",
+     ".nqp",
+     ".p6",
+     ".pl6",
+     ".pm6"
+    ],
+    "firstLine": "(^#!.*\\bperl6\\b)|use\\s+v6|raku|=begin\\spod|my\\sclass",
+    "configuration": "./perl6.language-configuration.json"
+   }
+  ]
+ }
+}

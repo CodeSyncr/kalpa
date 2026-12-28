@@ -1,0 +1,26 @@
+{
+ "name": "r",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "r",
+    "extensions": [
+     ".R",
+     ".Rhistory",
+     ".Rprofile",
+     ".rt"
+    ],
+    "aliases": [
+     "R",
+     "r"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

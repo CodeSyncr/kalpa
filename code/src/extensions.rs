@@ -1,0 +1,196 @@
+//! VS Code extensions, for the parts that are data: themes, icons, snippets and language rules.
+use crate::config::{data_dir, read_jsonc};
+use gpui::Global;
+use serde_json::Value;
+use std::{io::Read, path::{Path, PathBuf}, rc::Rc};
+
+pub struct Extension { pub dir: PathBuf, pub manifest: Value, nls: Value, pub builtin: bool }
+pub struct Installed(pub Vec<Rc<Extension>>);
+impl Global for Installed {}
+
+/// What an extension can do here.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Support { Data, Server(&'static str, bool), Partly, Code }
+
+impl Extension {
+    fn read(dir: PathBuf, builtin: bool) -> Option<Self> {
+        let manifest = read_jsonc(&dir.join("package.json"))?;
+        let nls = read_jsonc(&dir.join("package.nls.json")).unwrap_or_default();
+        Some(Extension { dir, manifest, nls, builtin })
+    }
+    pub fn contrib(&self, kind: &str) -> &[Value] {
+        self.manifest["contributes"][kind].as_array().map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Text that may be a `%key%` to look up.
+    pub fn nls(&self, s: &str) -> String {
+        match s.strip_prefix('%').and_then(|s| s.strip_suffix('%')) {
+            Some(k) => self.nls[k].as_str().or(self.nls[k]["message"].as_str()).unwrap_or(k).into(),
+            None => s.into(),
+        }
+    }
+    pub fn id(&self) -> String { format!("{}.{}", self.manifest["publisher"].as_str().unwrap_or("vscode"), self.manifest["name"].as_str().unwrap_or("")).to_lowercase() }
+    pub fn name(&self) -> String { self.nls(self.manifest["displayName"].as_str().or(self.manifest["name"].as_str()).unwrap_or("")) }
+    pub fn text(&self, key: &str) -> String { self.nls(self.manifest[key].as_str().unwrap_or("")) }
+    pub fn support(&self) -> Support { support(&self.id(), &self.manifest) }
+}
+
+/// Language servers that run as their own programs, by the extension people know them by.
+const SERVERS: &[(&str, &str)] = &[
+    ("rust-lang.rust-analyzer", "rust-analyzer"), ("golang.go", "gopls"), ("llvm-vs-code-extensions.vscode-clangd", "clangd"),
+    ("ziglang.vscode-zig", "zls"), ("sumneko.lua", "lua-language-server"), ("haskell.haskell", "haskell-language-server-wrapper"),
+    ("tamasfe.even-better-toml", "taplo"), ("charliermarsh.ruff", "ruff"), ("swiftlang.swift-vscode", "sourcekit-lsp"), ("sswg.swift-lang", "sourcekit-lsp"),
+];
+
+pub fn support(id: &str, manifest: &Value) -> Support {
+    if let Some((_, bin)) = SERVERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(id)) {
+        return Support::Server(bin, crate::config::which(bin).is_some());
+    }
+    let code = manifest["main"].is_string() || manifest["browser"].is_string();
+    let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
+    match (code, data) { (false, _) => Support::Data, (true, true) => Support::Partly, _ => Support::Code }
+}
+
+pub fn dir() -> PathBuf { data_dir().join("extensions") }
+
+pub fn scan() -> Installed {
+    let mut v = vec![];
+    for (root, builtin) in [(dir(), false), (crate::config::assets().join("extensions"), true)] {
+        let mut dirs: Vec<_> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        v.extend(dirs.into_iter().filter_map(|d| Extension::read(d, builtin)).map(Rc::new));
+    }
+    Installed(v)
+}
+
+/// Teaches the highlighter the grammars that installed extensions bring.
+pub fn load_grammars(set: &Installed, hl: &irosashi::Highlighter) {
+    for e in set.0.iter().filter(|e| !e.builtin) {
+        for g in e.contrib("grammars") {
+            let (Some(path), Some(lang)) = (g["path"].as_str(), g["language"].as_str()) else { continue };
+            if let Ok(bytes) = std::fs::read(e.dir.join(path)) { let _ = hl.load_language(lang, bytes); }
+        }
+        for l in e.contrib("languages") {
+            let Some(id) = l["id"].as_str() else { continue };
+            for x in l["extensions"].as_array().into_iter().flatten().filter_map(Value::as_str) { hl.register_extension(x.trim_start_matches('.'), id); }
+            for x in l["filenames"].as_array().into_iter().flatten().filter_map(Value::as_str) { hl.register_filename(x, id); }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Found { pub id: String, pub name: String, pub publisher: String, pub about: String, pub downloads: u64, pub version: String, pub manifest_url: String, pub download: String }
+
+const REGISTRY: &str = "https://open-vsx.org";
+const MAX_VSIX: u64 = 200 << 20;
+
+fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(url.starts_with("https://"), "not a secure address");
+    let mut r = ureq::get(url).header("User-Agent", "Kalpa-Code").call()?;
+    let mut v = vec![];
+    r.body_mut().as_reader().take(limit + 1).read_to_end(&mut v)?;
+    anyhow::ensure!(v.len() as u64 <= limit, "the file is too large");
+    Ok(v)
+}
+
+pub fn search(query: &str) -> anyhow::Result<Vec<Found>> {
+    let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let v: Value = serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/-/search?query={q}&size=30&sortBy=relevance"), 8 << 20)?)?;
+    Ok(v["extensions"].as_array().into_iter().flatten().filter_map(found).collect())
+}
+fn found(x: &Value) -> Option<Found> {
+    let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
+    Some(Found { id: format!("{}.{}", x["namespace"].as_str()?, x["name"].as_str()?), name: x["displayName"].as_str().filter(|s| !s.is_empty()).unwrap_or(x["name"].as_str()?).into(),
+        publisher: s("namespace"), about: s("description"), downloads: x["downloadCount"].as_u64().unwrap_or(0), version: s("version"),
+        // Search results leave the manifest out, but it sits beside the download.
+        manifest_url: x["files"]["download"].as_str()?.rsplit_once('/')?.0.to_string() + "/package.json", download: x["files"]["download"].as_str()?.into() })
+}
+pub fn manifest(f: &Found) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(&irosashi::jsonc_to_json(&fetch(&f.manifest_url, 4 << 20)?))?)
+}
+pub fn install(f: &Found) -> anyhow::Result<String> { unpack(&fetch(&f.download, MAX_VSIX)?) }
+
+/// Unpacks a .vsix (a zip) beside the others, then moves it into place.
+pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(vsix))?;
+    std::fs::create_dir_all(dir())?;
+    let tmp = dir().join(format!(".new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let done = (|| {
+        let mut total = 0u64;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i)?;
+            // `enclosed_name` refuses paths that climb out of the folder.
+            let Some(name) = f.enclosed_name() else { continue };
+            let Ok(rel) = name.strip_prefix("extension") else { continue };
+            // Code never runs here, so it isn't kept.
+            if f.is_dir() || f.is_symlink() || rel.components().any(|c| c.as_os_str() == "node_modules") { continue; }
+            if matches!(rel.extension().and_then(|e| e.to_str()), Some("js" | "cjs" | "mjs" | "map" | "node" | "wasm" | "ts")) { continue; }
+            let to = tmp.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            total += std::io::copy(&mut (&mut f).take(MAX_VSIX), &mut std::fs::File::create(to)?)?;
+            anyhow::ensure!(total < 2 * MAX_VSIX, "the extension is too large");
+        }
+        let e = Extension::read(tmp.clone(), false).ok_or_else(|| anyhow::anyhow!("not an extension"))?;
+        let id = e.id();
+        anyhow::ensure!(safe_id(&id), "the extension has a bad name");
+        let to = dir().join(&id);
+        if to.exists() { std::fs::remove_dir_all(&to)?; }
+        std::fs::rename(&tmp, to)?;
+        Ok(id)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    done
+}
+fn safe_id(id: &str) -> bool { !id.starts_with('.') && !id.contains("..") && id.len() < 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) }
+
+pub fn uninstall(e: &Extension) -> std::io::Result<()> {
+    if e.builtin || !e.dir.starts_with(dir()) { return Ok(()); }
+    std::fs::remove_dir_all(&e.dir)
+}
+
+/// Copies the data parts of the extensions VS Code has on this Mac. Gives how many came across.
+pub fn import_from_vscode(root: &Path) -> usize {
+    let mut n = 0;
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let Some(e) = Extension::read(d.clone(), false) else { continue };
+        let id = e.id();
+        // Microsoft's own extensions are licensed for its products only.
+        if id.starts_with("ms-") || !safe_id(&id) || !matches!(e.support(), Support::Data | Support::Partly) { continue; }
+        let to = dir().join(&id);
+        if to.exists() { continue; }
+        if copy_data(&d, &to, 0).is_ok() { n += 1; } else { let _ = std::fs::remove_dir_all(&to); }
+    }
+    n
+}
+fn copy_data(from: &Path, to: &Path, depth: u8) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for f in std::fs::read_dir(from)?.flatten() {
+        let (p, t) = (f.path(), f.file_type()?);
+        if t.is_dir() && depth < 8 && f.file_name() != "node_modules" { copy_data(&p, &to.join(f.file_name()), depth + 1)?; }
+        else if t.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "tmLanguage" | "tmTheme" | "svg" | "png" | "ttf" | "woff" | "jsonc" | "md")) { std::fs::copy(&p, to.join(f.file_name()))?; }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn unpack_keeps_data_and_refuses_escapes() {
+        let home = std::env::temp_dir().join(format!("kalpa-code-test-{}", std::process::id()));
+        // Safety: this is the only test that reads the variable.
+        unsafe { std::env::set_var("KALPA_CODE_HOME", &home) };
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let o = zip::write::SimpleFileOptions::default();
+        for (n, t) in [("extension/package.json", r#"{"name":"t","publisher":"me","contributes":{"themes":[{}]},"main":"x.js"}"#), ("extension/x.js", "1"), ("extension/themes/a.json", "{}"), ("extension/../../../evil.json", "{}")] {
+            z.start_file(n, o).unwrap(); z.write_all(t.as_bytes()).unwrap();
+        }
+        let id = unpack(&z.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(id, "me.t");
+        assert!(dir().join("me.t/themes/a.json").exists() && !dir().join("me.t/x.js").exists() && !home.join("evil.json").exists());
+        assert_eq!(scan().0[0].support(), Support::Partly);
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(!safe_id("../x") && !safe_id(".x"));
+    }
+}

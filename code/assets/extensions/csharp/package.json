@@ -1,0 +1,31 @@
+{
+ "name": "csharp",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "csharp",
+    "extensions": [
+     ".cs",
+     ".csx",
+     ".cake"
+    ],
+    "aliases": [
+     "C#",
+     "csharp"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "csharp",
+    "path": "./snippets/csharp.code-snippets"
+   }
+  ]
+ }
+}

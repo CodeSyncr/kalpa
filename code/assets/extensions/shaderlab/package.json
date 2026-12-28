@@ -1,0 +1,23 @@
+{
+ "name": "shaderlab",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "shaderlab",
+    "extensions": [
+     ".shader"
+    ],
+    "aliases": [
+     "ShaderLab",
+     "shaderlab"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

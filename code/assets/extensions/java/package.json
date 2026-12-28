@@ -1,0 +1,30 @@
+{
+ "name": "java",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "java",
+    "extensions": [
+     ".java",
+     ".jav"
+    ],
+    "aliases": [
+     "Java",
+     "java"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "java",
+    "path": "./snippets/java.code-snippets"
+   }
+  ]
+ }
+}

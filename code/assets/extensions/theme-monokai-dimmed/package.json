@@ -1,0 +1,18 @@
+{
+ "name": "theme-monokai-dimmed",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "themes": [
+   {
+    "id": "Monokai Dimmed",
+    "label": "%themeLabel%",
+    "uiTheme": "vs-dark",
+    "path": "./themes/dimmed-monokai-color-theme.json"
+   }
+  ]
+ }
+}

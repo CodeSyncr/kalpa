@@ -1,0 +1,17 @@
+{
+ "name": "vscode-modern-icons",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "1.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "iconThemes": [
+   {
+    "id": "vscode-modern-icons",
+    "label": "%themeLabel%",
+    "path": "./fileicons/vscode-modern-icons-icon-theme.json"
+   }
+  ]
+ }
+}

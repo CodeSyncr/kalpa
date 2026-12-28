@@ -1,0 +1,51 @@
+{
+ "name": "git-base",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "git-commit",
+    "aliases": [
+     "Git Commit Message",
+     "git-commit"
+    ],
+    "filenames": [
+     "COMMIT_EDITMSG",
+     "MERGE_MSG"
+    ],
+    "configuration": "./languages/git-commit.language-configuration.json"
+   },
+   {
+    "id": "git-rebase",
+    "aliases": [
+     "Git Rebase Message",
+     "git-rebase"
+    ],
+    "filenames": [
+     "git-rebase-todo"
+    ],
+    "filenamePatterns": [
+     "**/rebase-merge/done"
+    ],
+    "configuration": "./languages/git-rebase.language-configuration.json"
+   },
+   {
+    "id": "ignore",
+    "aliases": [
+     "Ignore",
+     "ignore"
+    ],
+    "extensions": [
+     ".gitignore_global",
+     ".gitignore",
+     ".git-blame-ignore-revs"
+    ],
+    "configuration": "./languages/ignore.language-configuration.json"
+   }
+  ]
+ }
+}

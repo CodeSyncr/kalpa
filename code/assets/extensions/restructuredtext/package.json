@@ -1,0 +1,22 @@
+{
+ "name": "restructuredtext",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "restructuredtext",
+    "aliases": [
+     "reStructuredText"
+    ],
+    "configuration": "./language-configuration.json",
+    "extensions": [
+     ".rst"
+    ]
+   }
+  ]
+ }
+}

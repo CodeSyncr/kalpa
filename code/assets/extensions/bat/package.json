@@ -1,0 +1,30 @@
+{
+ "name": "bat",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "bat",
+    "extensions": [
+     ".bat",
+     ".cmd"
+    ],
+    "aliases": [
+     "Batch",
+     "bat"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "bat",
+    "path": "./snippets/batchfile.code-snippets"
+   }
+  ]
+ }
+}

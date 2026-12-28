@@ -1,0 +1,43 @@
+# ADR-0048: Kalpa Code, a native code editor
+
+**Status:** Accepted · 2026-12-28
+
+## Context
+
+Kalpa needs its own code editor: laid out like VS Code, with workspaces, extensions and Claude Code built
+in, and light on memory. It comes to the Mac first. The first plan was to put VS Code's own engine in a
+native window. That keeps every extension, but it also keeps Node and a web view, which are where the
+memory goes. The owner ruled it out: it must be purely Rust.
+
+## Decision
+
+**Native Rust on the GPU.** `code/` is one crate drawn with GPUI. Colours come from `irosashi`, a pure Rust
+reader of VS Code's grammars and themes. The terminal is Alacritty's emulator. Text is held in a rope, and
+colours are worked out only for lines that are shown.
+
+**Extensions are data.** Themes, file icons, snippets, grammars and language rules are read from VS Code
+extensions as they are. JavaScript is never run, and is dropped when an extension is unpacked. The registry
+is Open VSX, because Microsoft's marketplace is only for Microsoft's products; for the same reason `ms-*`
+extensions aren't copied when importing from VS Code. An extension's page says whether it works in full, in
+part or not at all.
+
+**Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
+clangd. One starts with the first file that needs it and stops when the last is closed.
+
+**Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
+edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
+after five idle minutes; the conversation resumes by its id.
+
+**Ketu** is the character: a comet, named for the comets' place among the nine grahas, with two text cursors
+for eyes. It streams while you type and circles while Claude thinks. It rests between gestures, so it costs
+nothing when nothing happens. Reduce motion stills it, and panels then change at once (ADR-0047).
+
+## Consequences
+
+- With the Kalpa repository open the app holds about 40 MB (macOS's own footprint figure, frames drawn, no
+  language server running). Language servers and Claude are separate programs with memory of their own.
+- ESLint, GitLens, Prettier, debuggers and other JavaScript extensions don't work, and won't while this
+  decision stands. Debugging would need its own client for the debug adapter protocol.
+- Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see
+  `code/assets/THIRD-PARTY.md`.
+- GPUI also runs on Linux, so the same crate can come to Kalpa itself. That hasn't been tried.

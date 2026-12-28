@@ -52,3 +52,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0045](0045-steam-downloads-on-first-open.md) | Steam downloads the first time it is opened | Accepted |
 | [0046](0046-kalpa-proton.md) | Kalpa Proton, our own build of the Windows layer | Accepted |
 | [0047](0047-springs-reduced-motion-and-the-leaf.md) | Springs, Reduce motion, and the wish tree's leaf | Accepted |
+| [0048](0048-kalpa-code.md) | Kalpa Code, a native code editor | Accepted |

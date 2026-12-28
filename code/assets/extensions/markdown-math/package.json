@@ -1,0 +1,16 @@
+{
+ "name": "markdown-math",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "markdown-math",
+    "aliases": []
+   }
+  ]
+ }
+}

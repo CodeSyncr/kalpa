@@ -1,0 +1,30 @@
+{
+ "name": "hlsl",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "hlsl",
+    "extensions": [
+     ".hlsl",
+     ".hlsli",
+     ".fx",
+     ".fxh",
+     ".vsh",
+     ".psh",
+     ".cginc",
+     ".compute"
+    ],
+    "aliases": [
+     "HLSL",
+     "hlsl"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

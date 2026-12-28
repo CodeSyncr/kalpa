@@ -1,0 +1,22 @@
+{
+ "name": "go",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "go",
+    "extensions": [
+     ".go"
+    ],
+    "aliases": [
+     "Go"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}

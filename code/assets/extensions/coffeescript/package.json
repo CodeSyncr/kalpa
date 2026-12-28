@@ -1,0 +1,32 @@
+{
+ "name": "coffeescript",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "coffeescript",
+    "extensions": [
+     ".coffee",
+     ".cson",
+     ".iced"
+    ],
+    "aliases": [
+     "CoffeeScript",
+     "coffeescript",
+     "coffee"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "coffeescript",
+    "path": "./snippets/coffeescript.code-snippets"
+   }
+  ]
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "name": "vb",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "vb",
+    "extensions": [
+     ".vb",
+     ".brs",
+     ".vbs",
+     ".bas",
+     ".vba"
+    ],
+    "aliases": [
+     "Visual Basic",
+     "vb"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ],
+  "snippets": [
+   {
+    "language": "vb",
+    "path": "./snippets/vb.code-snippets"
+   }
+  ]
+ }
+}

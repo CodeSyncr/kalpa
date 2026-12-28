@@ -1,0 +1,28 @@
+{
+ "name": "handlebars",
+ "displayName": "%displayName%",
+ "description": "%description%",
+ "version": "10.0.0",
+ "publisher": "vscode",
+ "license": "MIT",
+ "contributes": {
+  "languages": [
+   {
+    "id": "handlebars",
+    "extensions": [
+     ".handlebars",
+     ".hbs",
+     ".hjs"
+    ],
+    "aliases": [
+     "Handlebars",
+     "handlebars"
+    ],
+    "mimetypes": [
+     "text/x-handlebars-template"
+    ],
+    "configuration": "./language-configuration.json"
+   }
+  ]
+ }
+}
