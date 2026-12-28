@@ -5,14 +5,14 @@ how the parts fit, and what exists today.
 
 | Part | State |
 |---|---|
-| `kalpa-run` (`proton/kalpa-run`) | Written, unit-tested. Not yet run with a real container |
+| `kalpa-run` (`proton/kalpa-run`) | Built for x86_64 (`recipes/compat/kalpa-run`). In QEMU, on a system without Wine, it starts programs in the container; they can't see the user's files or write to the system |
 | `ntsync` in the PC kernel | Built (linux 7.3.5-7) and booted in QEMU; Wine uses it |
 | Windows compiler | Built (`recipes/core/devel/mingw-w64`) |
 | Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
 | DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
 | VKD3D-Proton | Built for x86_64 (`recipes/compat/kalpa-vkd3d-proton`). In QEMU, a Direct3D 12 triangle draws right in memory and in a window (Wayland), 32- and 64-bit, with Mesa's software driver, and saved shaders are loaded on the next run. Not tested: newer Direct3D 12 features (ray tracing, mesh shaders), a real GPU, a real game |
-| Container | Not started |
-| Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. The one in section 2 (no links to the home folder): not started |
+| Container | Built (`kalpa container`, `proton/container`): 102 packages, 279 MB, 994 MB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. Not yet part of a Kalpa image |
+| Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. |
 
 ## 1. The stack
 
@@ -75,9 +75,10 @@ sync patch: only `CONFIG_NTSYNC`, and `/dev/ntsync` in the container.
 | `C:\users\<name>\Documents`, `Saved Games`, `AppData` | Folders in the prefix |
 | `Z:\` | The container's `/`: the game's folder, and an empty home |
 
-Wine already does this with links in `<prefix>/dosdevices`, so no C code is needed. Our one patch here
-stops Wine from linking Documents and the like to the real home. `~/.kalpa` is on `/var`, the writable
-partition; `/usr` is never written to.
+Wine already does this with links in `<prefix>/dosdevices`, so no C code is needed. Wine links Documents
+and the like to the real home when it finds them there. In the container the home is empty, so it makes
+folders in the prefix instead, and needs no patch. `~/.kalpa` is on `/var`, the writable partition;
+`/usr` is never written to.
 
 ### The registry
 
@@ -142,9 +143,16 @@ Unpacked, it is `/usr/lib/kalpa-proton/{version,rootfs}`. `kalpa-run` starts it 
 - `/usr`, `/opt` and `/etc` are read-only; `/tmp` and the home are empty and in memory;
 - writable: the prefix, and the folder the game is in. If that folder holds the user's whole home, only
   the `.exe` is shown, read-only;
+- the prefix also holds what Mesa, fontconfig and GStreamer cache (`XDG_CACHE_HOME`), since the home is
+  gone when the game ends;
 - the environment is cleared, then only the display, language and game settings are let in;
 - empty files for `/etc/resolv.conf`, `hosts`, `localtime` and `machine-id` must be in the image, as the
   real ones are laid over them.
+
+`make -C proton container` makes it, with `kalpa container`. It checks each package's signature and its
+hash in the lock file, leaves out what only a build or a login needs, and stops if anything left can't
+find a library. `UPDATE=--update` pins the newest built packages. The version is Wine's plus the start of
+the contents' hash, so a changed container always sets its prefixes up again.
 
 It is there to pin libraries. **It isn't a wall against malware:** a program still has the network, the
 screen and the graphics driver.
@@ -161,7 +169,7 @@ proton/
 ├── dxvk/               submodule: doitsujin/dxvk
 ├── vkd3d-proton/       submodule: HansKristian-Work/vkd3d-proton
 ├── (Wine patches)      ours, in recipes/compat/kalpa-wine/patches
-├── container/          the package list and OCI config
+├── container/          the package list, and the lock file that pins each package
 └── kalpa-run/
 ```
 

@@ -1,0 +1,56 @@
+# What a Windows game runs in (docs/kalpa-proton.md, section 4).
+#   kalpa container proton/container/kalpa-proton.toml
+# makes the same image each time from the packages in kalpa-proton.lock.json;
+# with --update it pins the newest built packages first.
+name        = "kalpa-proton"
+version     = "11.0.3"   # Wine's
+arch        = "x86_64"
+description = "Kalpa Proton: Wine, DXVK and VKD3D-Proton, with the libraries they were built with"
+
+# What they need comes too: glibc, Mesa, the Vulkan loader, sound, SDL.
+packages = [
+  "kalpa-wine", "kalpa-dxvk", "kalpa-vkd3d-proton",
+  # Cutscenes: the containers and codecs GStreamer opens
+  "gst-plugins-good", "gst-plugins-bad", "gst-libav",
+  # Without its language's locale, Wine can't open files with names outside ASCII.
+  "glibc-locales", "tzdata", "ca-certificates",
+  # For text in the scripts Windows' own fonts would have covered
+  "font-noto-sans", "font-noto-cjk", "font-noto-devanagari", "font-noto-arabic",
+  "font-noto-hebrew", "font-noto-thai", "font-noto-emoji",
+]
+
+# For building, for a login, or for running a machine: a game uses none of it.
+# A library that something here still needs can't be dropped by mistake: the
+# build checks. Licences stay.
+drop = [
+  "var", "run",
+  "usr/bin", "usr/sbin", "usr/include",
+  "usr/lib/*.a", "usr/lib/cmake", "usr/lib/pkgconfig", "usr/lib/ldscripts", "usr/lib/bfd-plugins",
+  "usr/lib/libclang*",
+  "usr/lib/systemd", "usr/lib/udev", "usr/lib/security", "usr/lib/bluetooth", "usr/lib/cryptsetup",
+  "usr/lib/*.d", "usr/lib/terminfo",
+  "usr/share/man", "usr/share/info", "usr/share/doc", "usr/share/i18n", "usr/share/terminfo",
+  "usr/share/aclocal", "usr/share/cmake", "usr/share/pkgconfig", "usr/share/vala", "usr/share/gettext",
+  "usr/share/bash-completion", "usr/share/zsh", "usr/share/fish", "usr/share/gdb", "usr/share/common-lisp",
+  "usr/share/polkit-1", "usr/share/factory", "usr/share/systemd",
+  "etc/*.d", "etc/systemd", "etc/udev", "etc/security", "etc/ssh", "etc/bluetooth", "etc/credstore*",
+  "opt/kalpa-proton/share/man", "opt/kalpa-proton/share/applications",
+]
+
+# The packages and their hashes, for whoever asks what a game ran with.
+list_at = "usr/share/kalpa-proton/packages.json"
+
+[links]
+bin   = "usr/bin"
+lib   = "usr/lib"
+lib64 = "usr/lib"
+
+# Empty ones are places for the host's files: /etc is read-only.
+[files]
+"etc/resolv.conf"   = ""
+"etc/hosts"         = ""
+"etc/localtime"     = ""
+"etc/machine-id"    = ""
+"etc/nsswitch.conf" = "passwd: files\ngroup: files\nhosts: files dns\n"
+"etc/passwd"        = "root:x:0:0:root:/root:/bin/false\nnobody:x:65534:65534:nobody:/:/bin/false\n"
+"etc/group"         = "root:x:0:\nnobody:x:65534:\n"

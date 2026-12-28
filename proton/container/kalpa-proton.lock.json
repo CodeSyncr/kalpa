@@ -1,0 +1,617 @@
+{
+  "source_date_epoch": 1798402116,
+  "packages": [
+    {
+      "name": "alsa-lib",
+      "version": "1.2.16.1",
+      "release": 1,
+      "payload_sha256": "84875aa198bdfb3d73d7f6778c6ecfd621f05bddc8b47e098d2b0027bb0b5242"
+    },
+    {
+      "name": "alsa-ucm-conf",
+      "version": "1.2.16.1",
+      "release": 1,
+      "payload_sha256": "40b8e84cba13c8d21af131230d5d4cd57f036e8cdcbcecaa6cab793ec99468bb"
+    },
+    {
+      "name": "binutils",
+      "version": "2.47",
+      "release": 1,
+      "payload_sha256": "a3821edbb14663a01de87b944e267379e95df26d58be0925ec443a2b567facc8"
+    },
+    {
+      "name": "bluez",
+      "version": "5.88",
+      "release": 1,
+      "payload_sha256": "898322a80936f8cfe8fbf77236035646fa15db52a01417e40ed90671f7c551b0"
+    },
+    {
+      "name": "bluez-test",
+      "version": "5.88",
+      "release": 1,
+      "payload_sha256": "63b4eb83c1b6d18f8dea8ddce9133d92529c15e0198b7c8ae27a63bb2722b6d5"
+    },
+    {
+      "name": "brotli",
+      "version": "1.2.1",
+      "release": 1,
+      "payload_sha256": "224595e3980ff7b7744d65a65e6096b33524b76471a03cff8c52165e4d44dc2f"
+    },
+    {
+      "name": "bzip2",
+      "version": "1.0.8",
+      "release": 1,
+      "payload_sha256": "fde3bcd38104fb0ddb50895aa344ecf1f69fe4ac583af51103e087fa1b60d7f8"
+    },
+    {
+      "name": "ca-certificates",
+      "version": "2026.11.05",
+      "release": 1,
+      "payload_sha256": "6560568e8db88185bdc1e26d7dca48f5d28cf5a82ed1b104b8f51a911531b273"
+    },
+    {
+      "name": "cryptsetup",
+      "version": "2.8.8",
+      "release": 1,
+      "payload_sha256": "e3e69c2f101ab91088066ad09e7c7cab6d7c516b598aef0a770d31ba9c0abf0d"
+    },
+    {
+      "name": "dav1d",
+      "version": "1.5.5",
+      "release": 1,
+      "payload_sha256": "e1d9640d29723fc52e937c6bc88b744c74882ddcadf66f2057335d75f0b2b864"
+    },
+    {
+      "name": "dbus",
+      "version": "1.16.4",
+      "release": 1,
+      "payload_sha256": "8b7de25b26d0bfa81db56333b0abd7c9b60dec0f5f82ea330afe84d8c9035dfd"
+    },
+    {
+      "name": "expat",
+      "version": "2.10.0",
+      "release": 1,
+      "payload_sha256": "dbca5230ef9d04b3ef9a49c066383c23a20bd59dff9540ebcdae91dcc306bf1d"
+    },
+    {
+      "name": "ffmpeg",
+      "version": "8.1.4",
+      "release": 1,
+      "payload_sha256": "a2d269b14d7986d77f4ae491d35dd3559e4686bceec72acca981c5ff98f00471"
+    },
+    {
+      "name": "font-noto-arabic",
+      "version": "2.013",
+      "release": 1,
+      "payload_sha256": "51e5bf04b363acdf516eaa47aaa91e087ffbf0b3c1f017ad3430b37bad4d3bd2"
+    },
+    {
+      "name": "font-noto-cjk",
+      "version": "2.004",
+      "release": 1,
+      "payload_sha256": "722b00d009af751b8334803a9f4f915bb81805ff8f9d7cba0b5381c0ae2edd23"
+    },
+    {
+      "name": "font-noto-devanagari",
+      "version": "2.007",
+      "release": 1,
+      "payload_sha256": "9f29cb16d22377c1f268fcbb210f76b95da06625623678b0bf3f73d648c35eb9"
+    },
+    {
+      "name": "font-noto-emoji",
+      "version": "2026.09.24",
+      "release": 1,
+      "payload_sha256": "fe783379a54e7b1b0f55f5c88090a3a3607780328908786d6fee1dffec5981b3"
+    },
+    {
+      "name": "font-noto-hebrew",
+      "version": "3.001",
+      "release": 1,
+      "payload_sha256": "a5b529783a3192fc0e9cc0d02e0c476985a75be4879e5135a97a4eea23b91d68"
+    },
+    {
+      "name": "font-noto-sans",
+      "version": "2.015",
+      "release": 1,
+      "payload_sha256": "508a092c2e577b0b70c101a8dcb7bfba49d1176022ed138d5d9d185ae25d409b"
+    },
+    {
+      "name": "font-noto-thai",
+      "version": "2.002",
+      "release": 1,
+      "payload_sha256": "c5a5978a090ace96156f8ebd9c74a40e0cda86994bc7ea46bbbfd16aa1facf90"
+    },
+    {
+      "name": "fontconfig",
+      "version": "2.18.4",
+      "release": 1,
+      "payload_sha256": "140f0b2c620578048b56c5a9b768be216aa73fedfa90a4437bb85044e24aa590"
+    },
+    {
+      "name": "freetype",
+      "version": "2.15.0",
+      "release": 2,
+      "payload_sha256": "ed33400ea2e96c47d390a18a20954f0ac6a5be714e07f2791be67daee6cdd8e3"
+    },
+    {
+      "name": "gcc-libs",
+      "version": "16.2.0",
+      "release": 1,
+      "payload_sha256": "0dca10730c2dfd7064059b77d069d9df87bc95c11d38e62a4d9db3c421e41ca4"
+    },
+    {
+      "name": "glib",
+      "version": "2.90.1",
+      "release": 1,
+      "payload_sha256": "4d513d68564b6d0cd941404a18131ea8c59c3be7bdac9e152739a4e145bba3f9"
+    },
+    {
+      "name": "glib-networking",
+      "version": "2.90.1",
+      "release": 1,
+      "payload_sha256": "8793ac6e8ba3a5e70c9bf9f8f2c1e53849e0126c24324ca3f857d576b63b8f4a"
+    },
+    {
+      "name": "glibc",
+      "version": "2.44",
+      "release": 1,
+      "payload_sha256": "bf2066f2bfb84a8df6569ccbb8de287a1d3be667667fbdae4fd3792a9a9ad13f"
+    },
+    {
+      "name": "glibc-locales",
+      "version": "2.44",
+      "release": 1,
+      "payload_sha256": "9eacb26c2541bfc53db31377938448a55a0d29378af7fb3210a1709ad22d59fc"
+    },
+    {
+      "name": "gmp",
+      "version": "6.3.0",
+      "release": 1,
+      "payload_sha256": "3de1336de2c79ce86202c8907de13d675517fb75ede839cc5e3d192ab0dfffb7"
+    },
+    {
+      "name": "gnutls",
+      "version": "3.8.14",
+      "release": 1,
+      "payload_sha256": "b407df619425c304331fea168e86e4c93ebfdc53b201630780d02d70f5bc05ab"
+    },
+    {
+      "name": "graphene",
+      "version": "1.10.8",
+      "release": 1,
+      "payload_sha256": "617fc107c7a6cce6bd88c8f5e6d00b57634a43f75ba67ed0f024667b737560c0"
+    },
+    {
+      "name": "gst-libav",
+      "version": "1.28.10",
+      "release": 2,
+      "payload_sha256": "a66146b75cdb64f28180d91f73f465b1337856b7bb5a9c756c4af53ede5b4880"
+    },
+    {
+      "name": "gst-plugins-bad",
+      "version": "1.28.10",
+      "release": 1,
+      "payload_sha256": "bd9f48a902a7f64d269169c3fc2ed683f70c0b8fd6e159d5dcb73dd7485d3bd0"
+    },
+    {
+      "name": "gst-plugins-base",
+      "version": "1.28.10",
+      "release": 2,
+      "payload_sha256": "273bc97d0c91668b5ffcbaa759d233ef1f8e52680a32231a57770cfbc09deddc"
+    },
+    {
+      "name": "gst-plugins-good",
+      "version": "1.28.10",
+      "release": 2,
+      "payload_sha256": "7bf6119d9383886e3ec993bf221173718de971e2c3341de23de20a0ab1dd0147"
+    },
+    {
+      "name": "gstreamer",
+      "version": "1.28.10",
+      "release": 1,
+      "payload_sha256": "4a50e285fa0a3df3841b17b26b302ead55de2c17e97969972f9ef3d31f3d1f92"
+    },
+    {
+      "name": "icu",
+      "version": "79.1",
+      "release": 1,
+      "payload_sha256": "20ea4373f437d6b22f26786f1e394de361151be5c095e76a4fc6b0bdda18b590"
+    },
+    {
+      "name": "json-c",
+      "version": "0.19",
+      "release": 1,
+      "payload_sha256": "4f79e854498c3e048d5cf888b9db6f9a859213bcf73fecd5652ab1f96d8dcaa0"
+    },
+    {
+      "name": "kalpa-dxvk",
+      "version": "2.7.1",
+      "release": 1,
+      "payload_sha256": "25a92388252d9408fbd3c6de2f99d1304b6533104d4e3399eef851ceaab6576b"
+    },
+    {
+      "name": "kalpa-vkd3d-proton",
+      "version": "3.0",
+      "release": 1,
+      "payload_sha256": "76abcc6758e0e6c280866225864e0bc9157ee3177929814e2d43e5e091fb3b99"
+    },
+    {
+      "name": "kalpa-wine",
+      "version": "11.0.3",
+      "release": 2,
+      "payload_sha256": "93b97f0e4274468ecb1aa824e9063e6fcb848427915eb6bf7229df76ba49dfa8"
+    },
+    {
+      "name": "kmod",
+      "version": "34",
+      "release": 1,
+      "payload_sha256": "5f0e62df6b393a4e25545e13be310d74632f02bcdeaceab735e4b0949bcac127"
+    },
+    {
+      "name": "libcap",
+      "version": "2.78",
+      "release": 1,
+      "payload_sha256": "89d1112a647fe399e900cc9fcc7a3e580574c51c6e323d99afb1105c937db00c"
+    },
+    {
+      "name": "libdrm",
+      "version": "2.4.134",
+      "release": 1,
+      "payload_sha256": "4cc025b4ce1bf0d258ab47715369f6b5e94abc1069f7cdd1228913a80e69acc4"
+    },
+    {
+      "name": "libelf",
+      "version": "0.197",
+      "release": 1,
+      "payload_sha256": "787b7ab27ee4a485bb32a8b06b9f5241f26d8fe751909761ec72a6cdaadfdf9d"
+    },
+    {
+      "name": "libffi",
+      "version": "3.8.1",
+      "release": 1,
+      "payload_sha256": "ab9b1dfa8f5a4df02b4e6570fa95658995c5de7632d475167ffc76c7f64d6826"
+    },
+    {
+      "name": "libgcrypt",
+      "version": "1.12.5",
+      "release": 1,
+      "payload_sha256": "a4eb98becf73091b4170e4a1cdcaaa0622f780721122c1feeed2aa2696dae628"
+    },
+    {
+      "name": "libgpg-error",
+      "version": "1.62",
+      "release": 1,
+      "payload_sha256": "6401915b1d9587285960a7b829fbab24e8cb801304735c1a59e87dd9d168047d"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "version": "3.2.1",
+      "release": 1,
+      "payload_sha256": "6e73b59c035992f33e03baf078211da3a706f15c8933677adea0a462989b8c1b"
+    },
+    {
+      "name": "libogg",
+      "version": "1.3.6",
+      "release": 1,
+      "payload_sha256": "161f6f3e45dd5b8ed15be7b4f43ead9039b92115a4939aed1a976b9f0c447f10"
+    },
+    {
+      "name": "libpng",
+      "version": "1.6.59",
+      "release": 1,
+      "payload_sha256": "6e7b77be77a3bf6f2fed61cb762a40f2739bef80ce5834bb460d27ca570e2936"
+    },
+    {
+      "name": "libpsl",
+      "version": "0.23.3",
+      "release": 1,
+      "payload_sha256": "7a382eb4564f71b3e7dad45a75b509f3765afa8308eeee4d0f7c75985d43d308"
+    },
+    {
+      "name": "libpulse",
+      "version": "17.0",
+      "release": 1,
+      "payload_sha256": "0056cb1d451156a51090c62a128afb6523aec99852ccfd351993539d5e487831"
+    },
+    {
+      "name": "libsndfile",
+      "version": "1.2.2",
+      "release": 1,
+      "payload_sha256": "31bc6702f57913b51103a16b9c6102760358e2b8f3d2645c2852872f9293bc59"
+    },
+    {
+      "name": "libsoup",
+      "version": "3.8.2",
+      "release": 1,
+      "payload_sha256": "10ad4c556bf32ae3370af006cd670caa67b845d7e0842ab21f4c3192ea3e671c"
+    },
+    {
+      "name": "libtasn1",
+      "version": "4.21.0",
+      "release": 1,
+      "payload_sha256": "0fb13e9e4efe6b625ae9d8c3ef7094ef4a97f9ea97ca2a6dff6adadae6ff4786"
+    },
+    {
+      "name": "libtheora",
+      "version": "1.2.0",
+      "release": 1,
+      "payload_sha256": "8efe4101e5e99a50b9b5448e764ddf6134910ac9523422cc7cf0a37c6486eb30"
+    },
+    {
+      "name": "libvorbis",
+      "version": "1.3.7",
+      "release": 1,
+      "payload_sha256": "f480ebb0a4d35ec96ba5063f3c8d230026d63a6d345624a25b7e22c5f3d4aadc"
+    },
+    {
+      "name": "libx11",
+      "version": "1.8.14",
+      "release": 1,
+      "payload_sha256": "7c3e30fd681ba1867f0b70eea27d98472d5a239dcea44032d271bbc469532aa3"
+    },
+    {
+      "name": "libxau",
+      "version": "1.0.12",
+      "release": 1,
+      "payload_sha256": "0d4164a9bd77a4b157f91b73d9be15dfb49b8fa543d85ac0754e3cb54794131b"
+    },
+    {
+      "name": "libxcb",
+      "version": "1.17.0",
+      "release": 1,
+      "payload_sha256": "1e0d80d06247df965dfa53ea1e21994eb189653be1f8d354a2844fa884d84eca"
+    },
+    {
+      "name": "libxcrypt",
+      "version": "4.5.2",
+      "release": 1,
+      "payload_sha256": "373418ee5aa861655f8dadea49f12651fcefc6b202609a4f59fcbfcf295da255"
+    },
+    {
+      "name": "libxcursor",
+      "version": "1.2.3",
+      "release": 1,
+      "payload_sha256": "68b3b0b13fd569eb17c0d5e43d33d927fbf9abaf6b3f1508bbe75571feb8c0cd"
+    },
+    {
+      "name": "libxext",
+      "version": "1.3.7",
+      "release": 1,
+      "payload_sha256": "1f4f04893fff438372b7ada8610a236925debe6ee3e70203e669b16d4821d34e"
+    },
+    {
+      "name": "libxfixes",
+      "version": "6.0.2",
+      "release": 1,
+      "payload_sha256": "d0797ab26e6cb40a933278b8c0ac7c867c58d98a55ef6f3457fd023ce47a37df"
+    },
+    {
+      "name": "libxi",
+      "version": "1.8.4",
+      "release": 1,
+      "payload_sha256": "cbfc30e7547c16ba73e1df4e9cce1773b576b80fb27c6f05b076e99969af7fb5"
+    },
+    {
+      "name": "libxkbcommon",
+      "version": "1.13.2",
+      "release": 1,
+      "payload_sha256": "ac4a84500d9e287feb5664839e98ffff01389be99f83e004ff3ad923bb871fd1"
+    },
+    {
+      "name": "libxkbregistry",
+      "version": "1.13.2",
+      "release": 1,
+      "payload_sha256": "30da3f3760dfae7f9bc6db74c9da53a06f35948cabb99116c08e5c9ce0825569"
+    },
+    {
+      "name": "libxml2",
+      "version": "2.15.4",
+      "release": 1,
+      "payload_sha256": "7c9e91dddbea2df2eb65043b8b6a27eb4de698d201d099bf9be10d1b2b5e69f1"
+    },
+    {
+      "name": "libxrandr",
+      "version": "1.5.5",
+      "release": 1,
+      "payload_sha256": "181cf9914d2b16b8b712da144f3ae97a2f69675cad1a87538ae58c6d8e3f2eba"
+    },
+    {
+      "name": "libxrender",
+      "version": "0.9.13",
+      "release": 1,
+      "payload_sha256": "cd051b1758ec466edbe65f6c83a56d1d6ba6768309f2a2ca51d5e166b2ea8153"
+    },
+    {
+      "name": "linux-pam",
+      "version": "1.7.3",
+      "release": 2,
+      "payload_sha256": "c12ed587ca9cc4cb0725378b34f53077431a5346f4e29e50a3161f092301d75c"
+    },
+    {
+      "name": "llvm-libs",
+      "version": "23.1.6",
+      "release": 1,
+      "payload_sha256": "b936930d30e4a17c7e29b69d16c3b747437ad68046492ec6c9a38c3d1ad00b1c"
+    },
+    {
+      "name": "lvm2",
+      "version": "2.03.44",
+      "release": 1,
+      "payload_sha256": "01d09807e418ea398d324ab4e78d39ea04d87a59edb33b0bc129fc16e1f5dfa9"
+    },
+    {
+      "name": "lz4",
+      "version": "1.11.1",
+      "release": 1,
+      "payload_sha256": "aa7f4fcddbb99e1d2188c9fe1e338c03d58c1ee06fca8803c37ce4169636dde7"
+    },
+    {
+      "name": "mesa",
+      "version": "26.3.1",
+      "release": 2,
+      "payload_sha256": "f9b6bef3e2b45c9ce88641dc8aa14a02bcfebeab493842fdb20df2f8fe87e769"
+    },
+    {
+      "name": "mpc",
+      "version": "1.4.1",
+      "release": 1,
+      "payload_sha256": "2b601bb2bc73e1934b80525d5bf43de4bcfacf8d731bb117ad3f106414fe74d1"
+    },
+    {
+      "name": "mpfr",
+      "version": "4.2.2",
+      "release": 1,
+      "payload_sha256": "a7c1f42472201df81691b88f4d65bb9bf373398b72fad42a1c8f1475f22788f0"
+    },
+    {
+      "name": "mpg123",
+      "version": "1.34.1",
+      "release": 1,
+      "payload_sha256": "6b2c59b79d278ceb2ffb9d75a73c227cf2b384f4a713f48cdc8a0dc0fc2fd2c3"
+    },
+    {
+      "name": "ncurses",
+      "version": "6.6",
+      "release": 1,
+      "payload_sha256": "eb9d48d40d39a9079ddffbbe30235e6fad529a1a28bf2624f934fa436f857ec9"
+    },
+    {
+      "name": "nettle",
+      "version": "4.0",
+      "release": 1,
+      "payload_sha256": "df35c0f3c8b267a42a94ecbd77aa9cc5aaa4221ecbec13c51f0244463388c3cd"
+    },
+    {
+      "name": "nghttp2",
+      "version": "1.71.0",
+      "release": 1,
+      "payload_sha256": "48aa172cf938c972f0f00c2a2ad50a074dc0cc39b4df1c32a8f9f6afc0a8c5da"
+    },
+    {
+      "name": "openssl",
+      "version": "4.1.0",
+      "release": 1,
+      "payload_sha256": "09104e0cb254e10c49d1d15486b490b1f0eeb015baae8ab6b61a736c4c2c0a9a"
+    },
+    {
+      "name": "opus",
+      "version": "1.6.1",
+      "release": 1,
+      "payload_sha256": "801fcee3df44d88e4946e586807b37a4e6b42a9f608c1a3d4be11a953ed914fd"
+    },
+    {
+      "name": "orc",
+      "version": "0.4.44",
+      "release": 1,
+      "payload_sha256": "5ac2fd8ba659e317c6c1b508b043c2c31e40a9f7841a7d9d63df40a326a48298"
+    },
+    {
+      "name": "pcre2",
+      "version": "10.49",
+      "release": 1,
+      "payload_sha256": "5a1e4bafe15e5269b44b913e7876741317297e1aaf7b7bdfc44a48a4f2fda476"
+    },
+    {
+      "name": "pipewire",
+      "version": "1.6.11",
+      "release": 1,
+      "payload_sha256": "527a67618daa17f9387db574d35b532c0961911b3d76e00cb1084f69fa7f7c03"
+    },
+    {
+      "name": "popt",
+      "version": "1.19",
+      "release": 1,
+      "payload_sha256": "723b2598a0bd1a3d3a76362f66fd430d268e9a039ec7373cd735886edbdf0e55"
+    },
+    {
+      "name": "readline",
+      "version": "8.3",
+      "release": 1,
+      "payload_sha256": "00cfc87b827b7742606efbbbb75afb8b906487546cdd595a80ad1ffa9c0aed9c"
+    },
+    {
+      "name": "sbc",
+      "version": "2.2",
+      "release": 1,
+      "payload_sha256": "9b7d64c427a487b5b8c6e2179f9700869b31f84e87ac402bb4789b8943664311"
+    },
+    {
+      "name": "sdl2",
+      "version": "2.32.10",
+      "release": 1,
+      "payload_sha256": "dfae0b652f37df0127dcd65d9b285766179a016d97fffe88820ab7276e48fa47"
+    },
+    {
+      "name": "spirv-llvm-translator",
+      "version": "23.1.2",
+      "release": 1,
+      "payload_sha256": "8209411d8fe5c0dc1e51909e9fc53159e02428a5cda2360626fd67ae9d1a6710"
+    },
+    {
+      "name": "spirv-tools",
+      "version": "2026.4",
+      "release": 1,
+      "payload_sha256": "9be91fd71d7451c5b7a2c4bb770976ca7a5bf6c3bfe95cc89c37f6aee51a0a35"
+    },
+    {
+      "name": "sqlite",
+      "version": "3.55.0",
+      "release": 1,
+      "payload_sha256": "fced4c4171a9be8fb495d1d96ce2bc09d8a9faae718c94a7b7d6564a8613aacd"
+    },
+    {
+      "name": "systemd",
+      "version": "262.2",
+      "release": 1,
+      "payload_sha256": "c114f0d0c052edbf0b51ab15b992e048e30119b98ceb0718c7050a538b2f3bb2"
+    },
+    {
+      "name": "tzdata",
+      "version": "2026f",
+      "release": 1,
+      "payload_sha256": "e0ca5e3d00fd2404b279f6db7420e431bf91f3ed22e61fa8393c09c5bb5ee6df"
+    },
+    {
+      "name": "util-linux",
+      "version": "2.42.4",
+      "release": 1,
+      "payload_sha256": "a389e31662bbd4f5398a4b9fd48ce1fbaadd701ef4a486b3e91fdb060fe3f5be"
+    },
+    {
+      "name": "vulkan-loader",
+      "version": "1.4.363.0",
+      "release": 1,
+      "payload_sha256": "31b7691db5b0bfcee59a4753604a101fbcea2f5eb6753dbbd71112c0f42dc2f8"
+    },
+    {
+      "name": "wayland",
+      "version": "1.26.0",
+      "release": 1,
+      "payload_sha256": "ef1965ff4967dc6220fc5449e6055c2a05beee72cdcd33e16a0142f3ba08cc3d"
+    },
+    {
+      "name": "xkeyboard-config",
+      "version": "2.48",
+      "release": 1,
+      "payload_sha256": "b406fc3a727a0715251971e063ebf0d1631f7fd6d28888ef576f457b2aaa4b69"
+    },
+    {
+      "name": "xz",
+      "version": "5.8.4",
+      "release": 1,
+      "payload_sha256": "bc01a7a3064349a9ba0f8c2cd732f2ecb41ff5bf38b224ca7ba3704e3383f1f5"
+    },
+    {
+      "name": "zlib",
+      "version": "1.4",
+      "release": 1,
+      "payload_sha256": "0b977fea1c0f99b132cec21b0888b2350ddeb790358701daa35784385aeff513"
+    },
+    {
+      "name": "zstd",
+      "version": "1.5.7",
+      "release": 1,
+      "payload_sha256": "89785c1dd33e1fbe709f215fa8b21d3f162f61fcc30dbfb97f2fc3bccaec692b"
+    }
+  ]
+}

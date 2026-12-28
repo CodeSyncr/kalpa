@@ -3,7 +3,7 @@
 KALPA ?= ../out/kalpa
 ARCH  ?= x86_64
 
-.PHONY: all sources wine dxvk vkd3d-proton check
+.PHONY: all sources wine dxvk vkd3d-proton container check
 all: wine dxvk vkd3d-proton
 
 # The parts are submodules that an ordinary clone of Kalpa leaves out.
@@ -19,6 +19,11 @@ dxvk: sources
 
 vkd3d-proton: sources
 	cd .. && $(abspath $(KALPA)) build --arch $(ARCH) kalpa-vkd3d-proton
+
+# The same image each time, from the packages the lock file pins.
+# UPDATE=--update pins the newest built ones first.
+container:
+	cd .. && $(abspath $(KALPA)) container $(UPDATE) proton/container/kalpa-proton.toml
 
 check:
 	cd kalpa-run && cargo test --locked

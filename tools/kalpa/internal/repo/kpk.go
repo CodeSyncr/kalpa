@@ -315,6 +315,29 @@ func Open(p string) (*Package, error) {
 	return pkg, nil
 }
 
+// ReadMeta reads only what a .kpk says about itself. Nothing is checked:
+// Open and Verify do that before a package is used.
+func ReadMeta(p string) (*Meta, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	tr := tar.NewReader(f)
+	h, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if h.Name != "meta.json" {
+		return nil, fmt.Errorf("%s: unexpected member %q", p, h.Name)
+	}
+	var m Meta
+	if err := json.NewDecoder(tr).Decode(&m); err != nil {
+		return nil, fmt.Errorf("%s: meta.json: %w", p, err)
+	}
+	return &m, nil
+}
+
 // Verify checks the signature on meta.json (which pins the payload hash).
 func (p *Package) Verify(v *sign.Verifier) error {
 	if err := v.Verify(p.MetaJSON, p.Sig); err != nil {

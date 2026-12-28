@@ -38,6 +38,7 @@ Usage:
   kalpa unpack DIR pkg...           verify packages (names or files) and unpack them into DIR
   kalpa keygen [--out keys/name]    create a signing key pair
   kalpa compose IMAGE               build a bootable disk image from packages
+  kalpa container [--update] FILE   make an OCI image from pinned packages (--update: pin the newest first)
   kalpa qemu IMAGE [--test]         boot a composed image in QEMU (serial console)
                   --vnc           the PC as a virtual machine you use through vnc://localhost:5900
                   --native        on a Mac: the aarch64 image on the Mac's own CPU, in a window
@@ -91,7 +92,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	for _, a := range rest {
 		native = native || a == "--native" || a == "-native"
 	}
-	if (cmd == "build" || cmd == "shell" || cmd == "compose" || cmd == "publish" || cmd == "gate2" || cmd == "gate3" || (cmd == "qemu" && !native)) && needsBuilder() {
+	if (cmd == "build" || cmd == "shell" || cmd == "compose" || cmd == "container" || cmd == "publish" || cmd == "gate2" || cmd == "gate3" || (cmd == "qemu" && !native)) && needsBuilder() {
 		return inBuilder(args, stderr)
 	}
 	switch cmd {
@@ -121,6 +122,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdUnpack(rest, stdout)
 	case "compose":
 		return cmdCompose(rest, stdout, stderr)
+	case "container":
+		return cmdContainer(rest, stdout, stderr)
 	case "qemu":
 		return cmdQemu(rest, stdout, stderr)
 	case "publish":

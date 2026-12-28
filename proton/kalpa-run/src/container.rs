@@ -115,6 +115,9 @@ pub fn args(rt: &Runtime, s: &Session, p: &Prefix, exe: &Path, log: bool) -> Vec
     if let Some(run) = &s.runtime_dir {
         add(&[o("--setenv"), o("XDG_RUNTIME_DIR"), run.as_os_str()]);
     }
+    // The home is gone when the game ends. What Mesa, fontconfig and GStreamer
+    // worked out would be too, and worked out again at every start.
+    let cache = p.dir.join("cache");
     let path = format!("{PROTON}/bin:/usr/bin");
     // Wine looks in lib/wine first, then here: its own Direct3D comes last.
     let dlls = ["dxvk", "vkd3d-proton", "wined3d"].map(|d| format!("{PROTON}/lib/{d}")).join(":");
@@ -122,6 +125,7 @@ pub fn args(rt: &Runtime, s: &Session, p: &Prefix, exe: &Path, log: bool) -> Vec
         ("HOME", s.home.as_os_str()),
         ("PATH", o(&path)),
         ("WINEPREFIX", p.dir.as_os_str()),
+        ("XDG_CACHE_HOME", cache.as_os_str()),
         ("WINEDLLPATH", o(&dlls)),
         ("WINEARCH", o("wow64")),
         ("KALPA_GAME_ID", o(&p.id)),
@@ -195,6 +199,7 @@ mod tests {
 
     #[test]
     fn shaders_are_saved_in_the_prefix_unless_told_otherwise() {
+        assert!(line("/g/g.exe", &[("XDG_CACHE_HOME", "/home/k/.cache")], false).contains("--setenv XDG_CACHE_HOME /home/k/.kalpa/pfx/g-1/cache"));
         assert!(line("/g/g.exe", &[], false).contains(r"--setenv VKD3D_SHADER_CACHE_PATH C:\ProgramData"));
         let own = line("/g/g.exe", &[(SHADERS, "0")], false);
         assert!(own.contains("VKD3D_SHADER_CACHE_PATH 0") && !own.contains("ProgramData"));
