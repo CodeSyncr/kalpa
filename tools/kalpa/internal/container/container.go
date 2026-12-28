@@ -5,6 +5,7 @@ package container
 
 import (
 	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/hex"
@@ -403,6 +404,64 @@ func checkLibraries(stage string) error {
 		err = fmt.Errorf("libraries that aren't in the container:\n  - %s", strings.Join(absent, "\n  - "))
 	}
 	return err
+}
+
+// Install unpacks the image in the OCI layout dir into dst: its files in
+// dst/rootfs, and its version in dst/version. Every blob is checked against
+// the digest that names it.
+func Install(dir, dst string) error {
+	blob := func(digest string) ([]byte, error) {
+		name, ok := strings.CutPrefix(digest, "sha256:")
+		if b, err := hex.DecodeString(name); !ok || err != nil || len(b) != sha256.Size {
+			return nil, fmt.Errorf("%s: bad digest %q", dir, digest)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "blobs/sha256", name))
+		if err != nil {
+			return nil, err
+		}
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != name {
+			return nil, fmt.Errorf("%s: %s has been changed", dir, digest)
+		}
+		return b, nil
+	}
+	var index struct{ Manifests []descriptor }
+	b, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &index); err != nil || len(index.Manifests) != 1 {
+		return fmt.Errorf("%s: index.json doesn't name one image", dir)
+	}
+	var man struct {
+		Layers      []descriptor
+		Annotations map[string]string
+	}
+	if b, err = blob(index.Manifests[0].Digest); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &man); err != nil || len(man.Layers) != 1 || man.Layers[0].MediaType != mtLayer {
+		return fmt.Errorf("%s: not an image kalpa container made", dir)
+	}
+	version := man.Annotations["org.opencontainers.image.version"]
+	if version == "" {
+		return fmt.Errorf("%s: the image has no version", dir)
+	}
+	if b, err = blob(man.Layers[0].Digest); err != nil {
+		return err
+	}
+	z, err := zstd.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	root := filepath.Join(dst, "rootfs")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	if err := repo.ExtractTar(z, root); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dst, "version"), []byte(version+"\n"), 0o644)
 }
 
 type descriptor struct {

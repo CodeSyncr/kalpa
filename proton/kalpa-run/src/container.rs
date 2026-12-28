@@ -34,6 +34,7 @@ impl Runtime {
 }
 
 /// The session the program is shown in, from the environment.
+#[derive(Clone)]
 pub struct Session {
     pub home: PathBuf,
     pub runtime_dir: Option<PathBuf>,
@@ -43,6 +44,14 @@ pub struct Session {
 impl Session {
     fn var(&self, name: &str) -> Option<&OsStr> {
         self.vars.iter().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.as_os_str())
+    }
+
+    /// For work nobody has to see. A window that asks something would wait
+    /// for an answer; without a screen it can't open, and Wine goes on.
+    pub fn without_a_screen(&self) -> Session {
+        let mut s = self.clone();
+        s.vars.retain(|(k, _)| k != "DISPLAY" && k != "WAYLAND_DISPLAY");
+        s
     }
 }
 
@@ -195,6 +204,14 @@ mod tests {
     fn games_draw_on_wayland_when_it_is_there() {
         assert!(!line("/g/g.exe", &[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1")], false).contains("DISPLAY :0"));
         assert!(line("/g/g.exe", &[("DISPLAY", ":0")], false).contains("--setenv DISPLAY :0"));
+    }
+
+    #[test]
+    fn setting_up_has_no_screen() {
+        let s = Session { home: "/home/k".into(), runtime_dir: Some("/run/user/1000".into()), vars: [("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1"), ("LANG", "C")].map(|(k, v)| (k.into(), v.into())).into() };
+        let quiet = s.without_a_screen();
+        assert!(quiet.var("DISPLAY").is_none() && quiet.var("WAYLAND_DISPLAY").is_none());
+        assert_eq!((quiet.var("LANG"), &quiet.home), (Some(OsStr::new("C")), &s.home));
     }
 
     #[test]

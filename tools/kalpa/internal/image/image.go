@@ -39,7 +39,10 @@ type Image struct {
 		Grow bool   `toml:"grow"`
 	} `toml:"var"`
 	Packages []string `toml:"packages"`
-	Profile  string   `toml:"profile"`
+	// Definitions of containers (kalpa container), each unpacked into
+	// /usr/lib/<its name>.
+	Containers []string `toml:"containers"`
+	Profile    string   `toml:"profile"`
 
 	File string `toml:"-"`
 }
@@ -91,6 +94,11 @@ func Load(path string) (*Image, error) {
 	case "pc", "micro", "handheld", "mobile":
 	default:
 		p = append(p, fmt.Sprintf("profile %q is not pc, micro, handheld or mobile", im.Profile))
+	}
+	for _, c := range im.Containers {
+		if filepath.IsAbs(c) || strings.Contains(c, "..") {
+			p = append(p, fmt.Sprintf("container %q must be a repo-relative path", c))
+		}
 	}
 	for _, c := range im.Kernel.Config {
 		if filepath.IsAbs(c) || strings.Contains(c, "..") {

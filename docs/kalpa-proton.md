@@ -11,7 +11,8 @@ how the parts fit, and what exists today.
 | Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
 | DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
 | VKD3D-Proton | Built for x86_64 (`recipes/compat/kalpa-vkd3d-proton`). In QEMU, a Direct3D 12 triangle draws right in memory and in a window (Wayland), 32- and 64-bit, with Mesa's software driver, and saved shaders are loaded on the next run. Not tested: newer Direct3D 12 features (ray tracing, mesh shaders), a real GPU, a real game |
-| Container | Built (`kalpa container`, `proton/container`): 102 packages, 279 MB, 994 MB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. Not yet part of a Kalpa image |
+| Container | Built (`kalpa container`, `proton/container`): 102 packages, 279 MB, 994 MB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. The handheld image has it (`containers` in `images/handheld.toml`) |
+| On the desktop and in Game Mode | Files opens `.exe` and `.msi` files, and the library lists what was run or installed (ADR-0049). In QEMU, on the handheld image: a double-click runs a small installer, the library shows the game from its Start-menu shortcut, and Game Mode plays it full screen under its own name. Not tested: a real installer, `.msi` |
 | Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. |
 
 ## 1. The stack
@@ -123,7 +124,8 @@ games are tested on X11. If too many misbehave, Mesa and the loader gain X11 (AD
 `fifo-v1`, and `tearing-control-v1`.
 
 **Which game is it?** `kalpa-run` tells the compositor `starting kalpa:<id>`, as the library does, so
-per-game power, buttons and gyro work.
+per-game power, buttons and gyro work. A program an installer put into a prefix has its own name after
+that, `kalpa:<id>:<program>`.
 
 ## 4. The container
 
@@ -193,4 +195,5 @@ proton/
 
 P5 needs an Intel or AMD PC. Nothing on the Mac can stand in for it.
 
-**Known limits:** games whose anti-cheat refuses Linux won't run, and Arm needs FEX.
+**Known limits:** games whose anti-cheat refuses Linux won't run, and Arm needs FEX. The container has no
+Wine Mono or Wine Gecko, so programs that need .NET or show web pages don't work yet; some launchers do.

@@ -45,6 +45,28 @@ impl Prefix {
         Ok(Prefix { dir: all.join(&id), id })
     }
 
+    /// The name a program has in Kalpa: its settings in Game Mode go by it, and
+    /// shell/src/gamelib.rs must give the same one. A prefix is one program's,
+    /// unless an installer put more into it.
+    pub fn game(&self, exe: &Path) -> String {
+        match exe.strip_prefix(&self.dir).ok().and_then(|_| exe.file_stem()) {
+            Some(stem) => format!("kalpa:{}:{}", self.id, stem.to_string_lossy().to_lowercase()),
+            None => format!("kalpa:{}", self.id),
+        }
+    }
+
+    /// Which program this prefix was made for. One inside it needs no note: the
+    /// Start menu there has it.
+    pub fn remember(&self, exe: &Path) -> io::Result<()> {
+        let at = self.dir.join("kalpa.program");
+        if exe.starts_with(&self.dir) || fs::read(&at).is_ok_and(|was| was == exe.as_os_str().as_bytes()) {
+            return Ok(());
+        }
+        let new = self.dir.join("kalpa.program.new");
+        fs::write(&new, exe.as_os_str().as_bytes())?;
+        fs::rename(new, at)
+    }
+
     /// Make the folder, only for its owner, and keep others out while it is
     /// set up. The lock goes when the file is dropped.
     pub fn lock(&self) -> io::Result<File> {
@@ -99,6 +121,19 @@ mod tests {
         assert!(Prefix::choose(h, exe, Some("other")).is_err());
         assert!(Prefix::choose(h, Path::new("/g.exe"), Some("../x")).is_err());
         assert!(Prefix::choose(h, Path::new("/g.exe"), Some("")).is_err());
+    }
+
+    #[test]
+    fn a_prefix_remembers_its_program_and_names_those_inside_it() {
+        let dir = std::env::temp_dir().join(format!("kalpa-run-remember-{}", std::process::id()));
+        let p = Prefix { id: "a".into(), dir: dir.clone() };
+        let _lock = p.lock().unwrap();
+        let inside = dir.join("drive_c/Games/River.exe");
+        assert_eq!((p.game(Path::new("/g/Game.exe")), p.game(&inside)), ("kalpa:a".into(), "kalpa:a:river".into()));
+        p.remember(Path::new("/g/setup.exe")).unwrap();
+        p.remember(&inside).unwrap();
+        assert_eq!(fs::read(dir.join("kalpa.program")).unwrap(), b"/g/setup.exe");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

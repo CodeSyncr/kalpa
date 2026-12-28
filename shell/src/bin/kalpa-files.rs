@@ -69,6 +69,8 @@ enum Kind {
     DiskImage,
     Pdf,
     Program,
+    /// A Windows program or installer, which kalpa-run runs.
+    Windows,
     Other,
 }
 
@@ -101,6 +103,7 @@ fn kind(e: &Entry) -> Kind {
         "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "kpk" => Kind::Archive,
         "dmg" | "cdr" => Kind::DiskImage,
         "pdf" => Kind::Pdf,
+        "exe" | "msi" => Kind::Windows,
         _ if e.exec => Kind::Program,
         _ if looks_like_text(&e.path) => Kind::Text("Text"),
         _ => Kind::Other,
@@ -134,15 +137,28 @@ fn kind_name(k: Kind, e: &Entry) -> String {
         Kind::DiskImage => "Disk image".into(),
         Kind::Pdf => "PDF document".into(),
         Kind::Program => "Program".into(),
+        Kind::Windows => "Windows program".into(),
         Kind::Other => "Document".into(),
     }
+}
+
+/// Says what is happening, below the files.
+fn note(ui: &FilesWindow, text: impl Into<SharedString>) {
+    ui.set_message_calm(true);
+    ui.set_message(text.into());
+}
+
+/// Says what went wrong there, or with nothing to say clears it.
+fn complain(ui: &FilesWindow, text: impl Into<SharedString>) {
+    ui.set_message_calm(false);
+    ui.set_message(text.into());
 }
 
 /// Mounts a Mac disk image with `anuvad open`, which shows it in a new
 /// window as the Finder does; a failure (an encrypted image, say) shows here.
 fn open_disk_image(ui: &FilesWindow, path: PathBuf) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    ui.set_message(format!("Opening \u{201c}{name}\u{201d}\u{2026}").into());
+    note(&ui, format!("Opening \u{201c}{name}\u{201d}\u{2026}"));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let out = std::process::Command::new("anuvad").arg("open").arg(&path).stdin(std::process::Stdio::null()).output();
@@ -157,7 +173,37 @@ fn open_disk_image(ui: &FilesWindow, path: PathBuf) {
         };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_message(msg.into());
+                complain(&ui, msg);
+            }
+        });
+    });
+}
+
+/// Runs a Windows program with `kalpa-run`. Its first start sets things up for
+/// a while, and what can go wrong goes wrong there, so that is done first and
+/// said here.
+fn open_windows(ui: &FilesWindow, path: PathBuf) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    note(&ui, format!("Getting \u{201c}{name}\u{201d} ready\u{2026}"));
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("kalpa-run").arg("--prepare").arg("--").arg(&path).stdin(std::process::Stdio::null()).output();
+        let msg = match out {
+            Ok(o) if o.status.success() => {
+                spawn(&format!("kalpa-run -- {}", quote(&path.to_string_lossy())));
+                String::new()
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let why = err.lines().rev().find_map(|l| l.strip_prefix("kalpa-run: ")).unwrap_or("it didn't start");
+                // The path is known here; the name will do.
+                format!("Couldn't open \u{201c}{name}\u{201d}: {}", why.replace(&*path.to_string_lossy(), "it"))
+            }
+            Err(_) => "Windows programs open with Kalpa Proton, which isn't installed".into(),
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                complain(&ui, msg);
             }
         });
     });
@@ -395,7 +441,7 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                     Kind::Image => (icons.get_image(), hex(0xB9603D), false),
                     Kind::Audio => (icons.get_music(), hex(0x7A4E9C), false),
                     Kind::Video => (icons.get_video(), hex(0x3B2F52), false),
-                    Kind::Program => (icons.get_terminal(), hex(0x1C1B19), false),
+                    Kind::Program | Kind::Windows => (icons.get_terminal(), hex(0x1C1B19), false),
                     Kind::Pdf => (icons.get_doc(), hex(0xB9603D), false),
                     Kind::DiskImage => (icons.get_drive(), hex(0x5A6B7A), false),
                     Kind::Archive | Kind::Other => (icons.get_doc(), hex(0x8A857B), false),
@@ -478,7 +524,7 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                 st.at += 1;
             }
             if let Some(ui) = ui.upgrade() {
-                ui.set_message("".into());
+                complain(&ui, "");
                 ui.set_selected(-1);
                 ui.set_renaming(-1);
             }
@@ -555,11 +601,13 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                 let _ = slint::quit_event_loop();
             } else if matches!(k, Kind::Text(_)) {
                 spawn(&format!("kalpa-text {}", quote(&path.to_string_lossy())));
-                ui.set_message("".into());
+                complain(&ui, "");
             } else if k == Kind::DiskImage {
                 open_disk_image(&ui, path);
+            } else if k == Kind::Windows {
+                open_windows(&ui, path);
             } else {
-                ui.set_message(format!("No app on Kalpa opens {} files yet", kname.to_lowercase()).into());
+                complain(&ui, format!("No app on Kalpa opens {} files yet", kname.to_lowercase()));
             }
         });
     }
@@ -583,7 +631,7 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                     reload(Some(name));
                     ui.set_renaming(ui.get_selected());
                 }
-                Err(e) => ui.set_message(format!("Couldn't make a folder: {e}").into()),
+                Err(e) => complain(&ui, format!("Couldn't make a folder: {e}")),
             }
         });
     }
@@ -596,7 +644,7 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
             let new = new.trim().to_string();
             let Some(old) = state.borrow().shown.get(i as usize).map(|e| e.path.clone()) else { return };
             if new.is_empty() || new.contains('/') || new == "." || new == ".." {
-                ui.set_message("A name can't be empty or contain /".into());
+                complain(&ui, "A name can't be empty or contain /");
                 return;
             }
             let to = old.with_file_name(&new);
@@ -604,15 +652,15 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
                 return;
             }
             if to.exists() {
-                ui.set_message(format!("“{new}” already exists here").into());
+                complain(&ui, format!("“{new}” already exists here"));
                 return;
             }
             match std::fs::rename(&old, &to) {
                 Ok(()) => {
-                    ui.set_message("".into());
+                    complain(&ui, "");
                     reload(Some(new));
                 }
-                Err(e) => ui.set_message(format!("Couldn't rename: {e}").into()),
+                Err(e) => complain(&ui, format!("Couldn't rename: {e}")),
             }
         });
     }
@@ -638,14 +686,14 @@ fn run(args: Args) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
             match r {
                 Ok(_) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.set_message(if in_trash { format!("Deleted “{name}”") } else { format!("Moved “{name}” to the Trash") }.into());
+                    note(&ui, if in_trash { format!("Deleted “{name}”") } else { format!("Moved “{name}” to the Trash") });
                     let next = {
                         let st = state.borrow();
                         st.shown.get(i as usize + 1).or_else(|| if i > 0 { st.shown.get(i as usize - 1) } else { None }).map(|e| e.name.clone())
                     };
                     reload(next);
                 }
-                Err(e) => ui.set_message(format!("Couldn't move it to the Trash: {e}").into()),
+                Err(e) => complain(&ui, format!("Couldn't move it to the Trash: {e}")),
             }
         });
     }

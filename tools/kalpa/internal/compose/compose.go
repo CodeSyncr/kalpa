@@ -31,6 +31,7 @@ import (
 
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/bootfmt"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/config"
+	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/container"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/image"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/recipe"
 	"github.com/CodeSyncr/kalpa/tools/kalpa/internal/repo"
@@ -163,6 +164,14 @@ func Run(o Options) (*Result, error) {
 		if p.Meta.SourceDateEpoch > epoch {
 			epoch = p.Meta.SourceDateEpoch
 		}
+	}
+
+	for _, file := range im.Containers {
+		c, err := o.addContainer(file, stage)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		names = append(names, c)
 	}
 
 	if o.Version == "" {
@@ -306,6 +315,34 @@ func Run(o Options) (*Result, error) {
 	}
 	o.logf("    %s (%s) in %s", filepath.Base(disk), sum[:16], time.Since(start).Round(time.Second))
 	return res, nil
+}
+
+// addContainer makes a container from its lock file and unpacks it into /usr.
+// It returns its name and version.
+func (o *Options) addContainer(file, stage string) (string, error) {
+	d, err := container.Load(filepath.Join(o.RepoRoot, file))
+	if err != nil {
+		return "", err
+	}
+	if d.Arch != o.Image.Arch {
+		return "", fmt.Errorf("it is for %s, the image for %s", d.Arch, o.Image.Arch)
+	}
+	dst := filepath.Join(stage, "usr/lib", d.Name)
+	if _, err := os.Lstat(dst); err == nil {
+		return "", fmt.Errorf("a package already ships /usr/lib/%s", d.Name)
+	}
+	oci := filepath.Join(o.WorkDir, "container-"+d.Name)
+	r, err := container.Run(container.Options{
+		Def: d, PkgDir: o.PkgDir, WorkDir: oci + ".work", OutDir: oci, Verifier: o.Verifier, Log: o.Log,
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := container.Install(oci, dst); err != nil {
+		return "", err
+	}
+	o.logf("    container: %s %s, %d MiB", d.Name, r.Version, r.Unpacked/bootfmt.MiB)
+	return d.Name + "-" + r.Version, os.RemoveAll(oci)
 }
 
 func redact(cmdline string) string {

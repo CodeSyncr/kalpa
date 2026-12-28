@@ -5,5 +5,7 @@ kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.confi
 boot    = { method = "uefi-sdboot" }
 rootfs  = { format = "erofs", verity = true, size_mb = 6144 }
 var     = { fs = "btrfs", grow = true }
-packages = ["@core", "@desktop", "@gaming"]
+packages = ["@core", "@desktop", "@gaming", "kalpa-run"]
+# What kalpa-run starts Windows programs in (ADR-0049)
+containers = ["proton/container/kalpa-proton.toml"]
 profile  = "handheld"

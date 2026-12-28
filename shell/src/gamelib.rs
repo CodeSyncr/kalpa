@@ -2,9 +2,13 @@
 //! wherever they came. Each store is read where it keeps its own list of
 //! installed games (Steam's app manifests, Heroic's installed.json, Bottles'
 //! bottle.yml, RetroArch's playlists, Lutris' list); nothing here starts a
-//! store. Native games are the desktop entries in the Game category.
+//! store. Windows programs are those kalpa-run has run, and those an installer
+//! put into its Start menu. Native games are the desktop entries in the Game category.
 
-use std::path::{Path, PathBuf};
+use std::{
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
@@ -14,10 +18,11 @@ pub enum Source {
     Lutris,
     Bottles,
     RetroArch,
+    Windows,
 }
 
 impl Source {
-    pub const ALL: [Source; 6] = [Source::Native, Source::Steam, Source::Heroic, Source::Lutris, Source::Bottles, Source::RetroArch];
+    pub const ALL: [Source; 7] = [Source::Native, Source::Windows, Source::Steam, Source::Heroic, Source::Lutris, Source::Bottles, Source::RetroArch];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +32,7 @@ impl Source {
             Source::Lutris => "Lutris",
             Source::Bottles => "Bottles",
             Source::RetroArch => "RetroArch",
+            Source::Windows => "Windows",
         }
     }
 }
@@ -85,6 +91,7 @@ pub fn scan(roots: &Roots, desktop: &[Entry], lutris_json: Option<&str>) -> Vec<
     }
     games.extend(bottles(roots));
     games.extend(retroarch(roots));
+    games.extend(windows(roots));
     games.extend(native(roots, desktop));
     let mut seen = std::collections::HashSet::new();
     games.retain(|g| seen.insert(g.id.clone()));
@@ -418,6 +425,137 @@ fn retroarch(roots: &Roots) -> Vec<Game> {
     games
 }
 
+// ---------------------------------------------------------------- Windows
+
+/// What Kalpa Proton has set up, a prefix each (proton/kalpa-run). An
+/// installer's prefix has the programs of its Start menu and desktop; any other
+/// has the one program it was made for.
+fn windows(roots: &Roots) -> Vec<Game> {
+    let Ok(rd) = std::fs::read_dir(roots.home.join(".kalpa/pfx")) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("kalpa.version").is_file()).collect();
+    dirs.sort();
+    let mut games = Vec::new();
+    for dir in dirs {
+        let Some(id) = dir.file_name().and_then(|n| n.to_str()) else { continue };
+        let game = |id: String, title: String, exe: &Path| Game {
+            id,
+            title,
+            source: Source::Windows,
+            launch: vec!["kalpa-run".into(), "--".into(), exe.to_string_lossy().into_owned()],
+            art: None,
+            icon: None,
+        };
+        let before = games.len();
+        for (title, exe) in shortcuts(&dir) {
+            // The name kalpa-run gives it too (prefix.rs, game).
+            let stem = exe.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+            games.push(game(format!("kalpa:{id}:{stem}"), title, &exe));
+        }
+        if games.len() > before {
+            continue;
+        }
+        let Ok(exe) = std::fs::read(dir.join("kalpa.program")).map(|b| PathBuf::from(std::ffi::OsString::from_vec(b))) else { continue };
+        // An installer that left nothing behind isn't a game.
+        let stem = exe.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let is = |words: &[&str]| words.iter().any(|w| stem.to_lowercase().contains(w));
+        if !exe.is_file() || !exe.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) || is(&["setup", "install"]) {
+            continue;
+        }
+        // "game.exe" says less than its folder.
+        let vague = ["game", "launcher", "start", "run", "play", "main"].contains(&stem.to_lowercase().as_str());
+        let folder = exe.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        games.push(game(format!("kalpa:{id}"), folder.filter(|_| vague).unwrap_or(stem), &exe));
+    }
+    games
+}
+
+/// The programs a prefix's Start menu and desktop point to: their names there,
+/// and where they are. Not uninstallers, documents or web pages.
+fn shortcuts(prefix: &Path) -> Vec<(String, PathBuf)> {
+    let c = prefix.join("drive_c");
+    let mut places = vec![c.join("ProgramData/Microsoft/Windows/Start Menu/Programs"), c.join("users/Public/Desktop")];
+    for user in std::fs::read_dir(c.join("users")).into_iter().flatten().flatten().map(|e| e.path()) {
+        places.push(user.join("AppData/Roaming/Microsoft/Windows/Start Menu/Programs"));
+        places.push(user.join("Desktop"));
+    }
+    let mut files = Vec::new();
+    for p in places {
+        links_in(&p, 4, &mut files);
+    }
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for f in files {
+        let title = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let Some(exe) = std::fs::read(&f).ok().and_then(|b| lnk_target(&b)).and_then(|t| on_disk(&c, &t)) else { continue };
+        let name = exe.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if !name.ends_with(".exe") || name.contains("unins") || title.to_lowercase().contains("uninstall") || out.iter().any(|(_, e)| *e == exe) {
+            continue;
+        }
+        // Windows' own programs aren't what was installed.
+        if exe.starts_with(c.join("windows")) {
+            continue;
+        }
+        out.push((title, exe));
+    }
+    out
+}
+
+fn links_in(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let mut here: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    here.sort();
+    for p in here {
+        // Not through links: a prefix may point anywhere.
+        let Ok(m) = p.symlink_metadata() else { continue };
+        if m.is_dir() && depth > 0 {
+            links_in(&p, depth - 1, out);
+        } else if m.is_file() && m.len() < 1 << 20 && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            out.push(p);
+        }
+    }
+}
+
+/// Where a Windows shortcut points, as `C:\Games\River.exe` ([MS-SHLLINK]: the
+/// local path of its LinkInfo).
+fn lnk_target(b: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?) as usize);
+    let u32_at = |at: usize| Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize);
+    if u32_at(0)? != 0x4C || u16_at(4)? != 0x1401 {
+        return None;
+    }
+    let flags = u32_at(20)?;
+    let mut info = 0x4C;
+    if flags & 1 != 0 {
+        info += 2 + u16_at(info)?;
+    }
+    // LinkInfo, with a path on this computer
+    if flags & 2 == 0 || u32_at(info + 8)? & 1 == 0 {
+        return None;
+    }
+    if u32_at(info + 4)? >= 0x24 {
+        let at = info.checked_add(u32_at(info + 28)?)?;
+        let wide: Vec<u16> = b.get(at..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        return String::from_utf16(&wide).ok();
+    }
+    let at = info.checked_add(u32_at(info + 16)?)?;
+    let text = b.get(at..)?.split(|c| *c == 0).next()?;
+    String::from_utf8(text.to_vec()).ok()
+}
+
+/// A `C:\` path in the prefix's C: drive. Windows doesn't mind the case of
+/// letters; the file system does.
+fn on_disk(c: &Path, target: &str) -> Option<PathBuf> {
+    let rest = target.strip_prefix("C:\\").or_else(|| target.strip_prefix("c:\\"))?;
+    let mut at = c.to_path_buf();
+    for part in rest.split('\\').filter(|p| !p.is_empty()) {
+        if part == ".." || part == "." || part.contains('/') {
+            return None;
+        }
+        let names: Vec<_> = std::fs::read_dir(&at).ok()?.flatten().map(|e| e.file_name()).collect();
+        let same = |n: &&std::ffi::OsString| n.to_string_lossy().to_lowercase() == part.to_lowercase();
+        at = at.join(names.iter().find(|n| *n == part).or_else(|| names.iter().find(same))?);
+    }
+    at.is_file().then_some(at)
+}
+
 // ----------------------------------------------------------------- native
 
 fn native(roots: &Roots, desktop: &[Entry]) -> Vec<Game> {
@@ -544,6 +682,69 @@ mod tests {
         assert_eq!(games[1].launch, ["bottles-cli", "run", "-b", "Gaming", "-p", "River Run"]);
         assert_eq!(games[0].launch, ["retroarch", "-L", "/cores/gambatte_libretro.so", "/roms/hero.gb"]);
         assert!(games[0].art.is_some(), "boxart named with ':' made '_'");
+    }
+
+    /// A shortcut as Wine writes one: an ID list, then LinkInfo with an ANSI path.
+    fn lnk(target: &str) -> Vec<u8> {
+        let mut b = vec![0u8; 0x4C];
+        b[0] = 0x4C;
+        b[4..6].copy_from_slice(&[0x01, 0x14]);
+        b[20] = 3;
+        b.extend([4, 0, 9, 9, 0, 0]);
+        let mut info = vec![0u8; 0x1C];
+        info[4] = 0x1C;
+        info[8] = 1;
+        info[16] = 0x1C;
+        info.extend(target.as_bytes());
+        info.push(0);
+        info[0] = info.len() as u8;
+        b.extend(info);
+        b
+    }
+
+    #[test]
+    fn windows_programs_that_were_run_or_installed() {
+        let r = home("windows");
+        let pfx = r.home.join(".kalpa/pfx");
+        let made = |id: &str, exe: &str| {
+            write(pfx.join(id).join("kalpa.version"), "1");
+            write(pfx.join(id).join("kalpa.program"), r.home.join(exe).to_str().unwrap());
+            write(r.home.join(exe), "MZ");
+        };
+        made("tide-1", "Games/Tide.exe");
+        made("game-2", "Games/Star Field/game.exe");
+        made("setup-3", "Downloads/setup.exe");
+        made("setup-4", "Downloads/setup_other.exe");
+        // Not finished, so not there
+        write(pfx.join("half-5/kalpa.program"), r.home.join("Games/Tide.exe").to_str().unwrap());
+        let c = pfx.join("setup-3/drive_c");
+        write(c.join("Games/River/River.exe"), "MZ");
+        write(c.join("Games/River/unins000.exe"), "MZ");
+        write(c.join("windows/notepad.exe"), "MZ");
+        let menu = c.join("ProgramData/Microsoft/Windows/Start Menu/Programs/River");
+        for (name, to) in [("River Run", r"C:\games\RIVER\river.exe"), ("Uninstall River", r"C:\Games\River\unins000.exe"), ("Notes", r"C:\windows\notepad.exe"), ("Gone", r"C:\Games\gone.exe"), ("Out", r"C:\..\..\kalpa.version")] {
+            std::fs::create_dir_all(&menu).unwrap();
+            std::fs::write(menu.join(format!("{name}.lnk")), lnk(to)).unwrap();
+        }
+        std::fs::create_dir_all(c.join("users/Public/Desktop")).unwrap();
+        std::fs::write(c.join("users/Public/Desktop/River.lnk"), lnk(r"C:\Games\River\River.exe")).unwrap();
+        let games = scan(&r, &[], None);
+        let got: Vec<_> = games.iter().map(|g| (g.title.as_str(), g.id.as_str())).collect();
+        assert_eq!(got, [("River Run", "kalpa:setup-3:river"), ("Star Field", "kalpa:game-2"), ("Tide", "kalpa:tide-1")]);
+        assert_eq!(games[0].launch[0], "kalpa-run");
+        assert!(games[0].launch[2].ends_with("drive_c/Games/River/River.exe"));
+    }
+
+    #[test]
+    fn a_broken_shortcut_is_no_shortcut() {
+        let whole = lnk(r"C:\g.exe");
+        assert_eq!(lnk_target(&whole).as_deref(), Some(r"C:\g.exe"));
+        for n in 0..whole.len() - 7 {
+            assert_ne!(lnk_target(&whole[..n]).as_deref(), Some(r"C:\g.exe"));
+        }
+        let mut far = whole.clone();
+        far[0x4C + 6 + 16..0x4C + 6 + 20].copy_from_slice(&[255; 4]);
+        assert_eq!(lnk_target(&far), None);
     }
 
     #[test]

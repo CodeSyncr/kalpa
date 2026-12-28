@@ -372,7 +372,11 @@ func (p *Package) walk(fn func(*tar.Header, io.Reader) error) error {
 		return err
 	}
 	defer dec.Close()
-	tr := tar.NewReader(dec)
+	return walkTar(dec, fn)
+}
+
+func walkTar(r io.Reader, fn func(*tar.Header, io.Reader) error) error {
+	tr := tar.NewReader(r)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -392,8 +396,13 @@ var ErrUnsafePath = errors.New("unsafe path in payload")
 
 // Extract unpacks the payload into dst (used to assemble build sysroots and,
 // later, images). Ownership is not applied; modes and symlinks are.
-func (p *Package) Extract(dst string) error {
-	return p.walk(func(h *tar.Header, r io.Reader) error {
+func (p *Package) Extract(dst string) error { return p.walk(extractTo(dst)) }
+
+// ExtractTar unpacks a tar the way Extract unpacks a payload.
+func ExtractTar(r io.Reader, dst string) error { return walkTar(r, extractTo(dst)) }
+
+func extractTo(dst string) func(*tar.Header, io.Reader) error {
+	return func(h *tar.Header, r io.Reader) error {
 		name := path.Clean(strings.TrimSuffix(h.Name, "/"))
 		if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") {
 			return fmt.Errorf("%w: %q", ErrUnsafePath, h.Name)
@@ -431,7 +440,7 @@ func (p *Package) Extract(dst string) error {
 		default:
 			return fmt.Errorf("%s: unsupported entry type %q", h.Name, h.Typeflag)
 		}
-	})
+	}
 }
 
 func fileModeWithSpecial(m int64) fs.FileMode {

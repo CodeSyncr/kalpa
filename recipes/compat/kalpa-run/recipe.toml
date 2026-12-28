@@ -1,6 +1,6 @@
 name        = "kalpa-run"
 version     = "0.1.0"
-release     = 1
+release     = 2
 license     = ["MIT", "Apache-2.0"]
 description = "Runs a Windows program in Kalpa Proton's container (ADR-0046)"
 arch        = ["x86_64"]

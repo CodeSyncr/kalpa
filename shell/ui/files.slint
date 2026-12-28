@@ -170,6 +170,8 @@ export component FilesWindow inherits Window {
     in property <bool> can-up;
     in property <string> status;
     in property <string> message;
+    // The message says what is happening, not what went wrong.
+    in property <bool> message-calm;
     in property <string> empty-text: "This folder is empty";
     in property <bool> in-trash;
     in-out property <int> selected: -1;
@@ -791,7 +793,7 @@ export component FilesWindow inherits Window {
                         Text {
                             text: root.message;
                             font-size: 12px;
-                            color: Tokens.warning;
+                            color: root.message-calm ? Tokens.secondary : Tokens.warning;
                             vertical-alignment: center;
                             overflow: elide;
                         }

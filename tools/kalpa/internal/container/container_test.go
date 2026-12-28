@@ -166,6 +166,34 @@ func TestWhatIsInside(t *testing.T) {
 	}
 }
 
+func TestInstall(t *testing.T) {
+	o := setup(t, def)
+	r, err := Run(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "game")
+	if err := Install(o.OutDir, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "version")); string(b) != r.Version+"\n" {
+		t.Errorf("version %q, want %q", b, r.Version)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "rootfs/opt/wine")); string(b) != "wine" {
+		t.Errorf("opt/wine is %q", b)
+	}
+	// One changed byte anywhere is noticed.
+	blobs, _ := filepath.Glob(filepath.Join(o.OutDir, "blobs/sha256/*"))
+	for _, f := range blobs {
+		b, _ := os.ReadFile(f)
+		b[len(b)/2] ^= 1
+		os.WriteFile(f, b, 0o644)
+	}
+	if err := Install(o.OutDir, t.TempDir()); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("a changed image was installed: %v", err)
+	}
+}
+
 func TestWhatIsRefused(t *testing.T) {
 	fails := func(o Options, want string) {
 		t.Helper()

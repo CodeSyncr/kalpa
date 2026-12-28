@@ -1,6 +1,9 @@
 //! kalpa-run: run a Windows program (docs/kalpa-proton.md).
 //!
-//!   kalpa-run [--prefix NAME] [--log] [--dry-run] PROGRAM.exe [ARGUMENTS…]
+//!   kalpa-run [--prefix NAME] [--log] [--prepare | --dry-run] PROGRAM.exe [ARGUMENTS…]
+//!
+//! --prepare only sets the program's prefix up, so that whoever starts it can
+//! say what is taking time, or what is wrong.
 //!
 //! The program gets a C: drive of its own in ~/.kalpa/pfx/ and the libraries
 //! of Kalpa Proton's container. kalpa-run then becomes it.
@@ -20,13 +23,14 @@ use std::{
 };
 
 const RUNTIME: &str = "/usr/lib/kalpa-proton";
-const USAGE: &str = "usage: kalpa-run [--prefix NAME] [--log] [--dry-run] PROGRAM.exe [ARGUMENTS…]";
+const USAGE: &str = "usage: kalpa-run [--prefix NAME] [--log] [--prepare | --dry-run] PROGRAM.exe [ARGUMENTS…]";
 
 #[derive(Default, Debug, PartialEq)]
 struct Asked {
     prefix: Option<String>,
     log: bool,
     dry_run: bool,
+    prepare: bool,
     program: PathBuf,
     rest: Vec<OsString>,
 }
@@ -39,6 +43,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> {
             Some("--prefix") => a.prefix = Some(it.next().and_then(|v| v.into_string().ok()).ok_or(USAGE)?),
             Some("--log") => a.log = true,
             Some("--dry-run") => a.dry_run = true,
+            Some("--prepare") => a.prepare = true,
             Some("--") => {
                 a.program = it.next().ok_or(USAGE)?.into();
                 break;
@@ -85,11 +90,13 @@ fn run(asked: Asked) -> Result<(), String> {
     let session = Session { home, runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()), vars: std::env::vars_os().collect() };
 
     let mut args = container::args(&rt, &session, &prefix, &exe, asked.log);
-    let setup = args.clone();
+    // Without a screen: Wine would stop there to offer .NET support as a download.
+    let setup = container::args(&rt, &session.without_a_screen(), &prefix, &exe, asked.log);
     if kind == pe::Kind::Msi {
         args.extend(["msiexec", "/i"].map(OsString::from));
     }
-    args.push(exe.into_os_string());
+    let game = prefix.game(&exe);
+    args.push(exe.clone().into_os_string());
     args.extend(asked.rest);
     if asked.dry_run {
         for a in std::iter::once(OsString::from(BWRAP)).chain(args) {
@@ -99,8 +106,15 @@ fn run(asked: Asked) -> Result<(), String> {
     }
 
     set_up(&rt, &prefix, setup)?;
+    if asked.prepare {
+        return Ok(());
+    }
+    // For the games library; the program runs without it.
+    if let Err(e) = prefix.remember(&exe) {
+        eprintln!("kalpa-run: {}: {e}", prefix.dir.display());
+    }
     // Best effort: Game Mode then knows whose window comes next.
-    let _ = Command::new("kalpa-compositor").args(["--ctl", &format!("starting kalpa:{}", prefix.id)]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new("kalpa-compositor").args(["--ctl", &format!("starting {game}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 
     let mut c = Command::new(BWRAP);
     c.args(args);
@@ -152,6 +166,7 @@ mod tests {
         let a = p(&["--log", "--prefix", "g", "a.exe", "--log", "-w"]).unwrap();
         assert_eq!((a.prefix.as_deref(), a.log, a.program.to_str()), (Some("g"), true, Some("a.exe")));
         assert_eq!(a.rest, ["--log", "-w"]);
+        assert!(p(&["--prepare", "a.exe"]).unwrap().prepare && !a.prepare);
         assert_eq!(p(&["--", "-odd.exe"]).unwrap().program.to_str(), Some("-odd.exe"));
         for bad in [&[][..], &["--prefix"], &["--log"], &["--nope", "a.exe"], &["--"]] {
             assert!(p(bad).is_err(), "{bad:?}");

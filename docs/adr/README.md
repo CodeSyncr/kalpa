@@ -53,3 +53,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0046](0046-kalpa-proton.md) | Kalpa Proton, our own build of the Windows layer | Accepted |
 | [0047](0047-springs-reduced-motion-and-the-leaf.md) | Springs, Reduce motion, and the wish tree's leaf | Accepted |
 | [0048](0048-kalpa-code.md) | Kalpa Code, a native code editor | Accepted |
+| [0049](0049-windows-programs-in-kalpa.md) | Windows programs open like any other | Accepted |

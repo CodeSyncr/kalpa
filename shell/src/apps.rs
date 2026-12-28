@@ -114,7 +114,8 @@ pub fn command(app: &DesktopApp) -> String {
 }
 
 /// A display name for a window's app id: its desktop entry's Name, else
-/// the id made readable ("org.gnome.TextEditor" → "TextEditor").
+/// the id made readable ("org.gnome.TextEditor" → "TextEditor", and a
+/// Windows program's "river.exe" → "River").
 pub fn display_name(app_id: &str, apps: &[DesktopApp]) -> String {
     if app_id.is_empty() {
         return String::new();
@@ -123,7 +124,10 @@ pub fn display_name(app_id: &str, apps: &[DesktopApp]) -> String {
     if let Some(a) = apps.iter().find(|a| a.id.to_lowercase() == lower || a.wm_class.to_lowercase() == lower) {
         return a.name.clone();
     }
-    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    let last = match lower.strip_suffix(".exe") {
+        Some(stem) if !stem.is_empty() => app_id.get(..stem.len()).unwrap_or(app_id),
+        _ => app_id.rsplit('.').next().unwrap_or(app_id),
+    };
     let mut c = last.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -179,4 +183,16 @@ pub fn set_icon_time(t: &crate::IconTime, now: &chrono::DateTime<chrono::Local>)
     t.set_second(now.second() as i32);
     t.set_day(now.day() as i32);
     t.set_weekday(now.format("%a").to_string().into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_without_an_entry_get_a_readable_name() {
+        for (id, name) in [("org.gnome.TextEditor", "TextEditor"), ("river.exe", "River"), ("Setup.v2.EXE", "Setup.v2"), (".exe", "Exe"), ("foot", "Foot"), ("", "")] {
+            assert_eq!(display_name(id, &[]), name, "{id}");
+        }
+    }
 }
