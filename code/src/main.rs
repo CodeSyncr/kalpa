@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod claude; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod git; mod history; mod icons; mod keys; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod recover; mod refactor; mod shortcuts; mod side; mod tasks; mod terminal; mod theme; mod tools; mod workspace;
+mod anim; mod buffer; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod git; mod history; mod hunks; mod icons; mod keys; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod recover; mod refactor; mod shortcuts; mod side; mod tasks; mod terminal; mod theme; mod tools; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -63,7 +63,7 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("View").items([m("Command Palette…", Commands), MenuItem::separator(), m("Explorer", ShowExplorer), m("Search", ShowSearch), m("Source Control", ShowGit), m("Run and Debug", ShowRun), m("Extensions", ShowExtensions), m("Problems", ShowProblems), m("Output", ShowOutput), m("Debug Console", ShowDebug), MenuItem::separator(), m("Side Bar", ToggleSide), m("Panel", TogglePanel), m("Minimap", ToggleMap), m("Word Wrap", editor::WordWrap), m("Split Editor Right", SplitRight), MenuItem::separator(), m("Zoom In", ZoomIn), m("Zoom Out", ZoomOut), m("Reset Zoom", ZoomReset), m("Full Screen", FullScreen)]),
         Menu::new("Go").items([m("Go to File…", QuickOpen), m("Go to Symbol…", GoToSymbol), m("Go to Line…", GoToLine), m("Go to Definition", editor::Definition), m("Find All References", editor::References), m("Next Problem", editor::NextProblem), MenuItem::separator(), m("Next Editor", NextTab), m("Previous Editor", PrevTab)]),
         Menu::new("Run").items([m("Start or Continue", DebugGo), m("Stop", DebugStop), m("Restart", DebugRestart), m("Pause", DebugPause), MenuItem::separator(), m("Step Over", StepOver), m("Step Into", StepInto), m("Step Out", StepOut), MenuItem::separator(), m("Toggle Breakpoint", ToggleBreak), m("Choose What to Debug…", PickLaunch), m("Edit launch.json", EditLaunch)]),
-        Menu::new("Claude").items([m("Focus Claude", FocusClaude), m("Show or Hide", ToggleClaude), m("New Conversation", NewClaude), m("Ask About Selection", AskSelection)]),
+        Menu::new("Claude").items([m("Focus Claude", FocusClaude), m("Show or Hide", ToggleClaude), m("New Conversation", NewClaude), m("New Conversation in a Tab", ClaudeTab), m("Mention File or Selection", AskSelection)]),
         Menu::new("Terminal").items([m("Show or Hide", ToggleTerminal), m("New Terminal", NewTerminal), MenuItem::separator(), m("Run Task…", RunTask(None)), m("Run Build Task", BuildTask), m("Run Test Task", TestTask), m("Rerun Last Task", RerunTask), m("Stop Task", StopTask), m("Open tasks.json", EditTasks)]),
         Menu::new("Window").items([m("Minimize", Minimize), m("Zoom", Zoom)]),
         Menu::new("Help").items([m("Welcome", Welcome)]),
@@ -176,6 +176,8 @@ mod shot {
                     "click" | "rclick" | "dclick" | "move" => { let mut n = a.split(' ').filter_map(|x| x.parse::<f32>().ok()); let p = point(px(n.next().unwrap_or(0.)), px(n.next().unwrap_or(0.))); let b = if c == "rclick" { MouseButton::Right } else { MouseButton::Left };
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, ..Default::default() }), cx);
                         if c != "move" { for k in 1..=if c == "dclick" { 2 } else { 1 } { w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: b, position: p, click_count: k, ..Default::default() }), cx); w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: b, position: p, click_count: k, ..Default::default() }), cx); } } }
+                    "drag" | "drop" => { let mut n = a.splitn(3, ' '); let p = point(px(n.next().and_then(|x| x.parse().ok()).unwrap_or(0.)), px(n.next().and_then(|x| x.parse().ok()).unwrap_or(0.)));
+                        w.dispatch_event(PlatformInput::FileDrop(match n.next() { Some(f) => FileDropEvent::Entered { position: p, paths: ExternalPaths([std::path::PathBuf::from(f)].into_iter().collect()) }, None => FileDropEvent::Submit { position: p } }), cx); }
                     "shot" => match w.render_to_image() { Ok(i) => { if let Err(e) = i.save(a) { eprintln!("{e}"); } } Err(e) => eprintln!("shot: {e}") },
                     _ => eprintln!("unknown step {c}"),
                 });

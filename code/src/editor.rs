@@ -2001,6 +2001,7 @@ impl Render for Editor {
 pub fn keys() -> Vec<KeyBinding> {
     let e = Some("Editor");
     let f = Some("Editor && full");
+    use crate::workspace::AskSelection;
     macro_rules! k { ($($c:expr => { $($k:literal $a:ident),* $(,)? })*) => { vec![$($(KeyBinding::new($k, $a, $c),)*)*] } }
     k! {
         e => { "left" Left, "right" Right, "up" Up, "down" Down, "shift-left" SelLeft, "shift-right" SelRight, "shift-up" SelUp, "shift-down" SelDown,
@@ -2009,7 +2010,7 @@ pub fn keys() -> Vec<KeyBinding> {
             "shift-cmd-left" SelHome, "shift-cmd-right" SelEnd, "shift-home" SelHome, "shift-end" SelEnd, "cmd-up" DocStart, "cmd-down" DocEnd, "shift-cmd-up" SelDocStart, "shift-cmd-down" SelDocEnd,
             "pageup" PageUp, "pagedown" PageDown, "shift-pageup" SelPageUp, "shift-pagedown" SelPageDown, "backspace" Backspace, "shift-backspace" Backspace, "delete" Delete, "alt-backspace" DeleteWord, "alt-delete" DeleteWordRight, "cmd-backspace" DeleteToStart,
             "enter" Newline, "shift-enter" HardNewline, "tab" Tab, "shift-tab" Outdent, "escape" Escape, "cmd-a" SelectAll, "cmd-c" Copy, "cmd-x" Cut, "cmd-v" Paste, "cmd-z" Undo, "shift-cmd-z" Redo }
-        f => { "cmd-enter" NewlineBelow, "shift-cmd-enter" NewlineAbove, "cmd-/" ToggleComment, "shift-alt-a" BlockComment, "alt-up" LineUp, "alt-down" LineDown, "shift-alt-up" CopyLineUp, "shift-alt-down" CopyLineDown,
+        f => { "alt-k" AskSelection, "cmd-enter" NewlineBelow, "shift-cmd-enter" NewlineAbove, "cmd-/" ToggleComment, "shift-alt-a" BlockComment, "alt-up" LineUp, "alt-down" LineDown, "shift-alt-up" CopyLineUp, "shift-alt-down" CopyLineDown,
             "shift-cmd-k" DeleteLine, "cmd-d" NextMatch, "shift-cmd-l" AllMatches, "alt-cmd-up" CursorAbove, "alt-cmd-down" CursorBelow, "cmd-l" SelectLine, "shift-cmd-\\" JumpBracket,
             "cmd-]" Tab, "cmd-[" Outdent, "cmd-f" Find, "alt-cmd-f" Replace, "cmd-g" FindNext, "shift-cmd-g" FindPrev, "f3" FindNext, "shift-f3" FindPrev, "alt-cmd-[" Fold, "alt-cmd-]" Unfold, "cmd-k cmd-0" FoldAll, "cmd-k cmd-j" UnfoldAll,
             "f12" Definition, "ctrl-space" Complete, "cmd-k cmd-i" Hover, "shift-alt-f" FormatDoc, "alt-z" WordWrap, "f8" NextProblem, "f2" Rename, "shift-f12" References, "cmd-." QuickFix, "shift-cmd-space" Signature }

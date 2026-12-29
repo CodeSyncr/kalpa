@@ -11,7 +11,9 @@ pub enum View { #[default] Changes, History, Stashes }
 pub struct Past { pub view: View, all: bool, log: Rc<Vec<Commit>>, more: bool, busy: bool, file: Option<PathBuf>, open: Option<(String, Option<Rc<Vec<Touched>>>)>, stashes: Rc<Vec<Stash>>, job: u64 }
 
 /// Two versions of a file, side by side or one above the other.
-pub struct DiffView { pub path: PathBuf, pub title: String, note: String, old: String, new: String, pub left: Option<Entity<Editor>>, pub right: Entity<Editor>, stops: Vec<usize> }
+pub struct DiffView { pub path: PathBuf, pub title: String, note: String, old: String, new: String, pub left: Option<Entity<Editor>>, pub right: Entity<Editor>, stops: Vec<usize>,
+    /// The conversation these changes are from, when they can be undone one by one.
+    pub from: Option<WeakEntity<crate::claude::Claude>> }
 impl DiffView { pub fn has(&self, e: &Entity<Editor>) -> bool { self.right == *e || self.left.as_ref() == Some(e) } }
 
 #[derive(Clone)]
@@ -84,7 +86,7 @@ impl Workspace {
             let new = if t.how == 'D' { String::new() } else { git::shown(&repo, &if t.how == 'U' { format!("{id}^3") } else { id }, &t.path)? };
             anyhow::Ok((old, new))
         });
-        cx.spawn_in(window, async move |this, cx| { let r = work.await; let _ = this.update_in(cx, |w, window, cx| match r { Ok((o, n)) => w.open_pair(path, note, o, n, window, cx), Err(e) => w.toast(format!("{}: {e}", name_of(&path)), false, cx) }); }).detach();
+        cx.spawn_in(window, async move |this, cx| { let r = work.await; let _ = this.update_in(cx, |w, window, cx| match r { Ok((o, n)) => w.open_pair(path, note, o, n, None, window, cx), Err(e) => w.toast(format!("{}: {e}", name_of(&path)), false, cx) }); }).detach();
     }
     fn commit_menu(&mut self, c: &Commit, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (id, short) = (c.id.clone(), c.short.clone());
@@ -243,17 +245,18 @@ impl Workspace {
             anyhow::Ok((old, new))
         });
         let note = if staged { "staged" } else { "not staged" }.to_string();
-        cx.spawn_in(window, async move |this, cx| { let r = work.await; let _ = this.update_in(cx, |w, window, cx| match r { Ok((o, n)) => w.open_pair(path, note, o, n, window, cx), Err(e) => w.toast(format!("{}: {e}", name_of(&path)), false, cx) }); }).detach();
+        cx.spawn_in(window, async move |this, cx| { let r = work.await; let _ = this.update_in(cx, |w, window, cx| match r { Ok((o, n)) => w.open_pair(path, note, o, n, None, window, cx), Err(e) => w.toast(format!("{}: {e}", name_of(&path)), false, cx) }); }).detach();
     }
-    fn open_pair(&mut self, path: PathBuf, note: String, old: String, new: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_claude_diff(&mut self, path: PathBuf, note: &str, old: String, new: String, from: Option<WeakEntity<crate::claude::Claude>>, window: &mut Window, cx: &mut Context<Self>) { self.open_pair(path, note.into(), old, new, from, window, cx) }
+    fn open_pair(&mut self, path: PathBuf, note: String, old: String, new: String, from: Option<WeakEntity<crate::claude::Claude>>, window: &mut Window, cx: &mut Context<Self>) {
         let work = cx.background_spawn(async move { let p = git::pair(&old, &new); (p, old, new) });
         cx.spawn_in(window, async move |this, cx| { let (p, old, new) = work.await; let _ = this.update_in(cx, |w, window, cx| {
-            let d = w.build_pair(path, note, p, old, new, window, cx);
+            let d = w.build_pair(path, note, p, old, new, from, window, cx);
             let g = &mut w.groups[w.group];
             if let Some(i) = g.tabs.iter().position(|t| matches!(t, Tab::Diff(..))) { g.tabs[i] = Tab::Diff(d); g.at = i; w.focus_tab(window, cx); } else { w.show(Tab::Diff(d), window, cx); }
         }); }).detach();
     }
-    fn build_pair(&mut self, path: PathBuf, note: String, p: git::Pair, old: String, new: String, window: &mut Window, cx: &mut Context<Self>) -> Rc<DiffView> {
+    fn build_pair(&mut self, path: PathBuf, note: String, p: git::Pair, old: String, new: String, from: Option<WeakEntity<crate::claude::Claude>>, window: &mut Window, cx: &mut Context<Self>) -> Rc<DiffView> {
         let lang = theme::lang(cx).detect_language(&name_of(&path)).unwrap_or("text".into());
         let mut make = |(text, sheet): (String, crate::editor::Sheet), window: &mut Window, cx: &mut Context<Self>| {
             let mut b = Buffer::new(&text);
@@ -268,7 +271,23 @@ impl Workspace {
             for (a, b) in [(l, &right), (&right, l)] { let b = b.downgrade(); cx.observe(a, move |_, a, cx| { let s = a.read(cx).scroll; let _ = b.update(cx, |b, cx| b.scroll_with(s, cx)); }).detach(); }
         }
         if let Some(l) = stops.first() { right.update(cx, |e, cx| e.go_to(*l, 0, cx)); }
-        Rc::new(DiffView { title: format!("{} ({note})", name_of(&path)), path, note, old, new, left, right, stops })
+        Rc::new(DiffView { title: format!("{} ({note})", name_of(&path)), path, note, old, new, left, right, stops, from })
+    }
+    /// Puts one of Claude's changes back: the one the cursor is at, or the nearest before it.
+    fn undo_part(&mut self, d: &Rc<DiffView>, window: &mut Window, cx: &mut Context<Self>) {
+        let l = d.right.read(cx).cursor().0;
+        let k = d.stops.iter().rposition(|s| *s <= l).unwrap_or(0);
+        if self.editors().iter().any(|e| { let b = e.read(cx).buf.borrow(); b.dirty() && b.path.as_ref() == Some(&d.path) }) { return self.toast(format!("{} has changes you haven't saved. Save or undo those first.", name_of(&d.path)), true, cx); }
+        let now = std::fs::read(&d.path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        if now != d.new { self.toast(format!("{} has changed since, so here it is afresh", name_of(&d.path)), false, cx); return self.open_pair(d.path.clone(), d.note.clone(), d.old.clone(), now, d.from.clone(), window, cx); }
+        // On huge files the view may have grouped the changes more roughly; undoing by number would hit the wrong one.
+        if crate::hunks::parts(&d.old, &d.new).len() != d.stops.len() { return self.toast("This file is too different to undo one change at a time. Undo the whole file from Claude's list instead.", true, cx); }
+        let new = crate::hunks::merge(&d.old, &d.new, |i| i != k);
+        if let Err(e) = crate::config::write_atomic(&d.path, new.as_bytes()) { return self.toast(e.to_string(), true, cx); }
+        self.check_disk(cx);
+        self.refresh_git(cx);
+        if let Some(c) = d.from.as_ref().and_then(|c| c.upgrade()) { c.update(cx, |c, cx| c.recount(cx)); }
+        self.open_pair(d.path.clone(), d.note.clone(), d.old.clone(), new, d.from.clone(), window, cx);
     }
     /// Moves to the next change, or the one before.
     fn diff_step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -288,8 +307,9 @@ impl Workspace {
                 .child(div().min_w_0().truncate().text_color(u.text).child(SharedString::from(self.relative(&d.path)))).child(div().flex_none().child(SharedString::from(d.note.clone())))
                 .child(div().flex_none().text_color(u.added).child(format!("+{added}"))).child(div().flex_none().text_color(u.deleted).child(format!("−{gone}")))
                 .when(n == 0, |x| x.child("The two are the same")).child(div().flex_1())
+                .when(d.from.is_some() && n > 0, |x| x.child(div().id("du").px(px(8.)).h(px(22.)).flex().flex_none().items_center().gap(px(5.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover)).child(icon("discard", 13., u.dim)).child("Undo this change").tooltip(tip("Puts back the change the cursor is at")).on_click(cx.listener({ let d = d.clone(); move |w, _, window, cx| w.undo_part(&d, window, cx) }))))
                 .child(button("dp", "arrow-up", "Previous change", u).on_click(cx.listener(|w, _, _, cx| w.diff_step(-1, cx)))).child(button("dn", "arrow-down", "Next change", u).on_click(cx.listener(|w, _, _, cx| w.diff_step(1, cx))))
-                .child(button("ds", if side { "diff-single" } else { "split-horizontal" }, if side { "Show in one column" } else { "Show side by side" }, u).on_click(cx.listener(move |w, _, window, cx| { Settings::set(cx, BESIDE, json!(!side)); w.open_pair(d1.path.clone(), d1.note.clone(), d1.old.clone(), d1.new.clone(), window, cx) })))
+                .child(button("ds", if side { "diff-single" } else { "split-horizontal" }, if side { "Show in one column" } else { "Show side by side" }, u).on_click(cx.listener(move |w, _, window, cx| { Settings::set(cx, BESIDE, json!(!side)); w.open_pair(d1.path.clone(), d1.note.clone(), d1.old.clone(), d1.new.clone(), d1.from.clone(), window, cx) })))
                 .child(button("do", "go-to-file", "Open the file", u).on_click(cx.listener(move |w, _, window, cx| if p.is_file() { w.open(&p, None, false, window, cx); } else { w.toast("The file isn't there any more", false, cx) }))))
             .child(div().flex_1().min_h_0().w_full().flex().when_some(d.left.clone(), |x, l| x.child(div().flex_1().min_w_0().h_full().border_r_1().border_color(u.border).child(l))).child(div().flex_1().min_w_0().h_full().child(d.right.clone())))
     }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}, rc::Rc, time::Duration};
 
 actions!(kalpa, [GitHistory, GitStashes, FileHistory, GitStash, GitAmend, GitUndo, GitClone, ToggleBlame, ShowRun, DebugGo, DebugStop, DebugRestart, DebugPause, StepOver, StepInto, StepOut, ToggleBreak, PickLaunch, EditLaunch, NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
-    ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, AskSelection,
+    ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, ClaudeTab, AskSelection,
     QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, PickLanguage, InstallTools, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
 /// Runs the named task, or asks which.
 #[derive(Clone, PartialEq, Action)]
@@ -18,7 +18,7 @@ impl Render for Tip { fn render(&mut self, window: &mut Window, cx: &mut Context
 pub fn tip(s: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static { let s = s.into(); move |_, cx| cx.new(|_| Tip(s.clone())).into() }
 
 #[derive(Clone)]
-pub enum Tab { Editor(Entity<Editor>), Image(PathBuf), Diff(Rc<crate::history::DiffView>), Welcome, Settings, Keys, Extension(Found) }
+pub enum Tab { Claude(Entity<Claude>), Editor(Entity<Editor>), Image(PathBuf), Diff(Rc<crate::history::DiffView>), Welcome, Settings, Keys, Extension(Found) }
 #[derive(Default)]
 pub struct Group { pub tabs: Vec<Tab>, pub at: usize, scroll: ScrollHandle }
 #[derive(Clone, Copy, PartialEq)]
@@ -158,24 +158,32 @@ impl Workspace {
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = config::load_state()["open"][self.key()].clone();
         if !s.is_object() { return; }
-        for t in s["tabs"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) { let p = PathBuf::from(t); if p.is_file() { self.open(&p, None, false, window, cx); } }
+        for t in s["tabs"].as_array().into_iter().flatten().filter_map(|t| t.as_str()) { if let Some(id) = t.strip_prefix("claude:") { let c = self.make_claude(true, window, cx); c.update(cx, |c, cx| c.reopen(id.into(), String::new(), cx)); self.groups[0].tabs.push(Tab::Claude(c)); continue; } let p = PathBuf::from(t); if p.is_file() { self.open(&p, None, false, window, cx); } }
         if let Some(i) = s["at"].as_u64() { let g = &mut self.groups[0]; g.at = (i as usize).min(g.tabs.len().saturating_sub(1)); }
+        for id in s["beside"].as_array().into_iter().flatten().filter_map(|t| t.as_str()?.strip_prefix("claude:")) {
+            let c = self.make_claude(true, window, cx);
+            c.update(cx, |c, cx| c.reopen(id.into(), String::new(), cx));
+            if self.groups.len() < 2 { self.groups.push(Group::default()); }
+            self.groups[1].tabs.push(Tab::Claude(c));
+        }
         self.debug.load(&s["debug"]);
         for e in self.editors() { let r = e.read(cx).buf.clone(); let mut r = r.borrow_mut(); if let Some(b) = r.path.as_ref().and_then(|p| self.debug.breaks.get(p)).cloned() { let n = r.lines(); r.breaks = b.into_iter().filter(|b| b.line < n).collect(); } }
         self.expanded.extend(s["expanded"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from));
         if let Some(n) = s["sideW"].as_f64() { self.side_w = (n as f32).clamp(170., 700.); self.side_s.jump(self.side_w); }
         if let Some(n) = s["rightW"].as_f64() { self.right_w = (n as f32).clamp(280., 900.); }
         if let Some(n) = s["panelH"].as_f64() { self.panel_h = (n as f32).clamp(100., 900.); }
-        if s["claude"] == true { self.show_claude(true, window, cx); self.right_s.jump(self.right_w); }
+        if s["claude"] == true { self.show_claude(true, window, cx); if let (Some(c), Some(id)) = (&self.claude, s["talk"].as_str()) { c.update(cx, |c, cx| c.reopen(id.into(), String::new(), cx)); } self.right_s.jump(self.right_w); }
         self.refresh_tree(cx);
     }
     pub fn save_session(&self, cx: &App) {
         if self.roots.is_empty() { return; }
         let mut s = config::load_state();
-        let tabs: Vec<String> = self.groups[0].tabs.iter().filter_map(|t| self.tab_path(t, cx)).map(|p| p.display().to_string()).collect();
+        let talk = |t: &Tab| if let Tab::Claude(c) = t { c.read(cx).session.as_ref().map(|s| format!("claude:{s}")) } else { None };
+        let tabs: Vec<String> = self.groups[0].tabs.iter().filter_map(|t| talk(t).or_else(|| self.tab_path(t, cx).map(|p| p.display().to_string()))).collect();
+        let beside: Vec<String> = self.groups[1..].iter().flat_map(|g| g.tabs.iter().filter_map(talk)).collect();
         let ex: Vec<String> = self.expanded.iter().take(300).map(|p| p.display().to_string()).collect();
         if !s["open"].is_object() { s["open"] = json!({}); }
-        s["open"][self.key()] = json!({"tabs": tabs, "at": self.groups[0].at, "expanded": ex, "claude": self.right_open, "sideW": self.side_w, "rightW": self.right_w, "panelH": self.panel_h, "debug": self.debug.save()});
+        s["open"][self.key()] = json!({"beside": beside, "talk": self.claude.as_ref().and_then(|c| c.read(cx).session.clone()), "tabs": tabs, "at": self.groups[0].at, "expanded": ex, "claude": self.right_open, "sideW": self.side_w, "rightW": self.right_w, "panelH": self.panel_h, "debug": self.debug.save()});
         config::save_state(&s);
     }
     pub fn relative(&self, p: &Path) -> String {
@@ -238,7 +246,7 @@ impl Workspace {
     pub fn editor(&self) -> Option<Entity<Editor>> { match self.tab()? { Tab::Editor(e) => Some(e.clone()), Tab::Diff(d) => Some(d.right.clone()), _ => None } }
     pub fn editors(&self) -> Vec<Entity<Editor>> { self.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::Editor(e) => Some(e.clone()), _ => None }).collect() }
     pub fn tab_path(&self, t: &Tab, cx: &App) -> Option<PathBuf> { match t { Tab::Editor(e) => e.read(cx).buf.borrow().path.clone(), Tab::Image(p) => Some(p.clone()), _ => None } }
-    fn tab_name(&self, t: &Tab, cx: &App) -> String { match t { Tab::Editor(e) => { let b = e.read(cx).buf.clone(); let b = b.borrow(); b.path.as_ref().map(|p| name_of(p)).unwrap_or_else(|| { let first = b.line_text(0); let t = first.trim(); if t.is_empty() { "Untitled".into() } else { t.chars().take(28).collect() } }) } Tab::Image(p) => name_of(p), Tab::Diff(d) => d.title.clone(), Tab::Welcome => "Welcome".into(), Tab::Settings => "Settings".into(), Tab::Keys => "Keyboard Shortcuts".into(), Tab::Extension(f) => f.name.clone() } }
+    fn tab_name(&self, t: &Tab, cx: &App) -> String { match t { Tab::Editor(e) => { let b = e.read(cx).buf.clone(); let b = b.borrow(); b.path.as_ref().map(|p| name_of(p)).unwrap_or_else(|| { let first = b.line_text(0); let t = first.trim(); if t.is_empty() { "Untitled".into() } else { t.chars().take(28).collect() } }) } Tab::Claude(c) => { let t = &c.read(cx).title; if t.is_empty() { "Claude Code".into() } else { t.chars().take(28).collect() } } Tab::Image(p) => name_of(p), Tab::Diff(d) => d.title.clone(), Tab::Welcome => "Welcome".into(), Tab::Settings => "Settings".into(), Tab::Keys => "Keyboard Shortcuts".into(), Tab::Extension(f) => f.name.clone() } }
     fn dirty(&self, t: &Tab, cx: &App) -> bool { matches!(t, Tab::Editor(e) if e.read(cx).buf.borrow().dirty()) }
     /// Tabs that haven't been looked at lately give up their colours, which come back when they are shown.
     fn slim(&mut self, cx: &mut Context<Self>) {
@@ -254,8 +262,7 @@ impl Workspace {
     }
     pub fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slim(cx);
-        let f = self.editor().map(|e| e.read(cx).focus.clone()).unwrap_or(self.focus.clone());
-        window.focus(&f, cx);
+        if let Some(Tab::Claude(c)) = self.tab().cloned() { c.update(cx, |c, cx| c.focus(window, cx)); } else { let f = self.editor().map(|e| e.read(cx).focus.clone()).unwrap_or(self.focus.clone()); window.focus(&f, cx); }
         let g = &self.groups[self.group];
         g.scroll.scroll_to_item(g.at);
         self.reveal(cx);
@@ -442,6 +449,12 @@ impl Workspace {
 
     pub fn close(&mut self, g: usize, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.groups.get(g).and_then(|g| g.tabs.get(i)).cloned() else { return };
+        if let Tab::Claude(c) = &t && c.read(cx).busy {
+            let c = c.clone();
+            let ask = window.prompt(PromptLevel::Warning, "Claude is still working here", Some("Closing the tab stops it. The conversation stays in the list of past ones."), &["Stop and Close", "Cancel"], cx);
+            cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, window, cx| { let at = w.groups.iter().enumerate().find_map(|(g, x)| x.tabs.iter().position(|t| matches!(t, Tab::Claude(x) if *x == c)).map(|i| (g, i))); if let Some((g, i)) = at { w.drop_tab(g, i, window, cx); } }); }).detach();
+            return;
+        }
         let shared = matches!(&t, Tab::Editor(e) if self.editors().iter().filter(|o| Rc::ptr_eq(&o.read(cx).buf, &e.read(cx).buf)).count() > 1);
         if self.dirty(&t, cx) && !shared {
             let Tab::Editor(e) = t else { return };
@@ -474,7 +487,7 @@ impl Workspace {
     }
     fn split(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tab().cloned() else { return };
-        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } t => t };
+        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } Tab::Claude(_) => { let c = self.make_claude(true, window, cx); Tab::Claude(c) } t => t };
         self.groups.insert(self.group + 1, Group { tabs: vec![t], ..Default::default() });
         self.group += 1;
         self.focus_tab(window, cx);
@@ -632,25 +645,74 @@ impl Workspace {
     }
     fn show_claude(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.right_open = on;
-        if on && self.claude.is_none() {
-            let cwd = self.roots.first().cloned().unwrap_or(config::home());
-            let extra = self.roots.iter().skip(1).cloned().collect();
-            let c = cx.new(|cx| Claude::new(cwd, extra, window, cx));
-            cx.subscribe_in(&c, window, |w, _, e, window, cx| match e {
-                Out::Open(p, l) => { w.open(p, Some((*l, 0)), true, window, cx); }
-                Out::Busy(b) => { w.claude_busy = *b; w.feel(if *b { Mood::Thinking } else { Mood::Happy }, cx); cx.notify(); }
-                Out::Install => w.new_terminal(Some(("/bin/zsh".into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec zsh -l".into()])), window, cx),
-                Out::SignIn => if let Some(b) = config::which("claude") { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
-            }).detach();
-            self.claude = Some(c);
-            self.tell_claude(cx);
-        }
+        if on && self.claude.is_none() { let c = self.make_claude(false, window, cx); self.claude = Some(c); self.tell_claude(cx); }
         cx.notify();
     }
+    pub fn make_claude(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<Claude> {
+        let cwd = self.roots.first().cloned().unwrap_or(config::home());
+        let extra = self.roots.iter().skip(1).cloned().collect();
+        let c = cx.new(|cx| { let mut c = Claude::new(cwd, extra, window, cx); c.tab = tab; c });
+        cx.subscribe_in(&c, window, |w, c, e, window, cx| match e {
+            Out::Open(p, l) => { w.beside_claude(c, window, cx); w.open(p, Some((*l, 0)), true, window, cx); }
+            Out::Busy => { let on = w.claudes().iter().any(|c| c.read(cx).busy); if on != w.claude_busy { w.claude_busy = on; w.feel(if on { Mood::Thinking } else { Mood::Happy }, cx); } cx.notify(); }
+            Out::Install => w.new_terminal(Some(("/bin/zsh".into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec zsh -l".into()])), window, cx),
+            Out::SignIn => if let Some(b) = config::which("claude") { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
+            Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
+            Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
+            Out::Undo(v) => w.undo_claude(c.clone(), v.clone(), window, cx),
+            Out::Say(t) => w.toast(t.clone(), false, cx),
+        }).detach();
+        // Its name and state are on its tab.
+        cx.observe(&c, |_, c, cx| if c.read(cx).tab { cx.notify() }).detach();
+        c
+    }
+    /// Every conversation in this window.
+    pub fn claudes(&self) -> Vec<Entity<Claude>> { self.claude.iter().cloned().chain(self.groups.iter().flat_map(|g| &g.tabs).filter_map(|t| if let Tab::Claude(c) = t { Some(c.clone()) } else { None })).collect() }
+    /// A file opened from a conversation in a tab goes next to it rather than over it.
+    fn beside_claude(&mut self, c: &Entity<Claude>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.groups.iter().position(|g| matches!(g.tabs.get(g.at), Some(Tab::Claude(x)) if x == c)) else { return };
+        self.group = if self.groups.len() > 1 { if g == 0 { 1 } else { g - 1 } } else { self.groups.insert(0, Group::default()); 0 };
+        let _ = window; cx.notify();
+    }
+    /// A conversation in a tab: a new one, or a past one unless it is open already.
+    pub fn claude_tab(&mut self, t: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, _)) = &t {
+            let at = self.groups.iter().enumerate().find_map(|(g, x)| x.tabs.iter().position(|t| matches!(t, Tab::Claude(c) if c.read(cx).session.as_deref() == Some(id))).map(|i| (g, i)));
+            if let Some((g, i)) = at { self.group = g; self.groups[g].at = i; return self.focus_tab(window, cx); }
+            if self.claude.as_ref().is_some_and(|c| c.read(cx).session.as_deref() == Some(id)) { self.toast("That conversation is open in the panel", false, cx); return self.focus_claude(&FocusClaude, window, cx); }
+        }
+        let c = self.make_claude(true, window, cx);
+        if let Some((id, title)) = t { c.update(cx, |c, cx| c.reopen(id, title, cx)); }
+        // Next to the files, so that both can be seen.
+        let full = self.groups.iter().any(|g| g.tabs.iter().any(|t| !matches!(t, Tab::Welcome)));
+        if self.groups.len() == 1 && full { self.groups.push(Group::default()); }
+        self.group = self.groups.len() - 1;
+        let g = &mut self.groups[self.group];
+        g.tabs.push(Tab::Claude(c));
+        g.at = g.tabs.len() - 1;
+        self.focus_tab(window, cx);
+        self.tell_claude(cx);
+    }
+    /// Puts files back as they were before Claude changed them. A file he made goes to the Trash.
+    fn undo_claude(&mut self, c: Entity<Claude>, v: Vec<(PathBuf, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = self.editors().iter().find_map(|e| { let b = e.read(cx).buf.borrow(); b.path.clone().filter(|p| b.dirty() && v.iter().any(|x| x.0 == *p)) });
+        if let Some(p) = busy { return self.toast(format!("{} has changes you haven't saved. Save or undo those first.", name_of(&p)), true, cx); }
+        let what = if v.len() == 1 { name_of(&v[0].0) } else { format!("{} files", v.len()) };
+        let ask = window.prompt(PromptLevel::Warning, &format!("Undo Claude's changes to {what}?"), Some("This also undoes your own changes since the conversation began. Files Claude made go to the Trash."), &["Undo", "Cancel"], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if ask.await != Ok(0) { return; }
+            let r = cx.background_spawn(async move { v.into_iter().filter_map(|(p, was)| match was { Some(t) => config::write_atomic(&p, t.as_bytes()).err().map(|e| format!("{}: {e}", name_of(&p))), None if p.exists() => crate::side::trash(&p).err().map(|e| format!("{}: {e}", name_of(&p))), None => None }).collect::<Vec<_>>() }).await;
+            let _ = this.update_in(cx, |w, window, cx| { if let Some(e) = r.first() { w.toast(e.clone(), true, cx); } w.check_disk(cx); w.refresh_tree(cx); w.refresh_git(cx); w.drop_claude_diff(window, cx); c.update(cx, |c, cx| c.recount(cx)); });
+        }).detach();
+    }
+    fn drop_claude_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) { let at = self.groups.iter().enumerate().find_map(|(g, x)| x.tabs.iter().position(|t| matches!(t, Tab::Diff(d) if d.from.is_some())).map(|i| (g, i))); if let Some((g, i)) = at { self.drop_tab(g, i, window, cx); } }
     fn tell_claude(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.claude.clone() else { return };
-        let ctx = self.editor().map(|e| { let r = e.read(cx); let b = r.buf.borrow(); let s = r.sels.last().copied(); let t = r.selected(); crate::claude::Context_ { file: b.path.clone(), lines: s.filter(|s| !s.is_empty()).map(|s| (b.pos(s.start()).0 + 1, b.pos(s.end()).0 + 1)), text: t } }).unwrap_or_default();
-        c.update(cx, |c, cx| { c.context = ctx; cx.notify(); });
+        let all = self.claudes();
+if all.is_empty() { return; }
+        // Beside a conversation it is still the file in view that is meant.
+        let ed = self.editor().or_else(|| if matches!(self.tab(), Some(Tab::Claude(_))) { self.groups.iter().rev().find_map(|g| if let Some(Tab::Editor(e)) = g.tabs.get(g.at) { Some(e.clone()) } else { None }) } else { None });
+        let ctx = ed.map(|e| { let r = e.read(cx); let b = r.buf.borrow(); let s = r.sels.last().copied(); let t = r.selected(); crate::claude::Context_ { file: b.path.clone(), lines: s.filter(|s| !s.is_empty()).map(|s| b.lines_of(s.start(), s.end())), text: t } }).unwrap_or_default();
+        for c in all { let ctx = ctx.clone(); c.update(cx, |c, cx| { c.context = ctx; cx.notify(); }); }
     }
     pub fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.palette = None; self.focus_tab(window, cx); }
     pub fn rescan_extensions(&mut self, cx: &mut Context<Self>) { let set = extensions::scan(); extensions::load_grammars(&set, &theme::lang(cx)); cx.set_global(set); self.look_at_installed(cx); self.reload_settings(cx); cx.notify(); }
@@ -733,9 +795,9 @@ impl Workspace {
         let mut kept = 0;
         for i in (0..self.groups.get(g).map_or(0, |g| g.tabs.len())).rev().filter(|i| which(*i)) {
             let t = self.groups[g].tabs[i].clone();
-            if self.dirty(&t, cx) { kept += 1; } else { self.drop_tab(g, i, window, cx); }
+            if self.dirty(&t, cx) || matches!(&t, Tab::Claude(c) if c.read(cx).busy) { kept += 1; } else { self.drop_tab(g, i, window, cx); }
         }
-        if kept > 0 { self.toast(if kept == 1 { "One file isn't saved, so it stays open".to_string() } else { format!("{kept} files aren't saved, so they stay open") }, false, cx); }
+        if kept > 0 { self.toast(if kept == 1 { "One tab has unsaved or running work, so it stays open".to_string() } else { format!("{kept} tabs have unsaved or running work, so they stay open") }, false, cx); }
     }
     pub fn open_beside(&mut self, p: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.groups.len() < 2 { self.split(&SplitRight, window, cx); } else { self.group = (self.group + 1) % self.groups.len(); }
@@ -782,7 +844,7 @@ impl Workspace {
                 let errs = path.as_ref().is_some_and(|p| self.diags.get(p).is_some_and(|d| d.iter().any(|d| d.severity == 1)));
                 let preview = matches!(t, Tab::Editor(e) if e.read(cx).preview);
                 let color = if errs { u.error } else { match state { Some('U' | 'A') => u.added, Some('M' | 'R') => u.modified, _ if on => u.tab_fg, _ => u.tab_dim } };
-                let ic = match t { Tab::Welcome => icon("home", 14., u.dim).into_any_element(), Tab::Settings => icon("settings-gear", 14., u.dim).into_any_element(), Tab::Keys => icon("keyboard", 14., u.dim).into_any_element(), Tab::Extension(_) => icon("extensions", 14., u.dim).into_any_element(), Tab::Diff(..) => icon("diff", 14., u.dim).into_any_element(), Tab::Image(_) => icon("file-media", 14., u.dim).into_any_element(), Tab::Editor(_) => file_icon(cx, &name, None) };
+                let ic = match t { Tab::Claude(c) => icon(if c.read(cx).asking().is_some() { "bell-dot" } else if c.read(cx).busy { "loading" } else { "comment-discussion-sparkle" }, 14., rgb(0xd97757).into()).into_any_element(), Tab::Welcome => icon("home", 14., u.dim).into_any_element(), Tab::Settings => icon("settings-gear", 14., u.dim).into_any_element(), Tab::Keys => icon("keyboard", 14., u.dim).into_any_element(), Tab::Extension(_) => icon("extensions", 14., u.dim).into_any_element(), Tab::Diff(..) => icon("diff", 14., u.dim).into_any_element(), Tab::Image(_) => icon("file-media", 14., u.dim).into_any_element(), Tab::Editor(_) => file_icon(cx, &name, None) };
                 let drag = DragTab { group: g, at: i, name: name.clone().into() };
                 div().id(("tab", i)).group("tab").relative().flex().flex_none().items_center().gap(px(6.)).h_full().pl(px(11.)).pr(px(6.)).border_r_1().border_color(u.border).text_size(px(12.5)).text_color(if live || on { color } else { color.opacity(0.75) }).when(preview, |d| d.italic())
                     .map(|d| if on { d.bg(u.tab_on).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(if live { u.accent } else { u.border })) } else { d.border_b_1().hover(|s| s.bg(u.hover)) })
@@ -805,6 +867,7 @@ impl Workspace {
         let crumbs = t.and_then(|t| self.tab_path(t, cx)).map(|p| self.relative(&p));
         let body = match t {
             Some(Tab::Editor(e)) => e.clone().into_any_element(),
+            Some(Tab::Claude(c)) => c.clone().into_any_element(),
             Some(Tab::Diff(d)) => self.diff_view(d, u, cx).into_any_element(),
             Some(Tab::Image(p)) => div().size_full().flex().items_center().justify_center().p(px(30.)).child(img(p.clone()).max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown)).into_any_element(),
             Some(Tab::Welcome) => self.welcome(u, cx).into_any_element(),
@@ -858,7 +921,7 @@ impl Workspace {
                     .children(v.into_iter().take(60).enumerate().map(|(n, (p, d))| div().child(div().flex().items_center().gap(px(6.)).h(px(24.)).child(file_icon(cx, &name_of(p), None)).child(SharedString::from(name_of(p))).child(div().text_color(u.dim).text_size(px(11.5)).child(SharedString::from(self.relative(p.parent().unwrap_or(p)))))).children(d.iter().take(100).enumerate().map(|(i, x)| {
                         let (p, at) = (p.clone(), x.start);
                         let (ic, c) = match x.severity { 1 => ("error", u.error), 2 => ("warning", u.warn), _ => ("info", u.info) };
-                        div().id(("problem", n * 1000 + i)).on_mouse_down(MouseButton::Right, { let (m, p) = (x.message.clone(), p.clone()); cx.listener(move |w, e: &MouseDownEvent, window, cx| { let q = p.clone(); let i = Items::default().add("Go to Problem", move |w, window, cx| { w.open(&q, Some(at), true, window, cx); }).copy("Copy Message", m.clone()); w.open_menu(e.position, i, window, cx); }) }).flex().items_center().gap(px(7.)).h(px(22.)).pl(px(24.)).pr(px(8.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(x.message.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [{}, {}]", x.source, at.0 + 1, at.1 + 1))))
+                        div().id(("problem", n * 1000 + i)).on_mouse_down(MouseButton::Right, { let (m, p) = (x.message.clone(), p.clone()); cx.listener(move |w, e: &MouseDownEvent, window, cx| { let q = p.clone(); let i = Items::default().add("Go to Problem", move |w, window, cx| { w.open(&q, Some(at), true, window, cx); }).copy("Copy Message", m.clone()).line().add("Fix with Claude", { let (m, p) = (m.clone(), p.clone()); move |w, window, cx| { let t = format!("Fix this problem in @{} at line {}: {m}", w.relative(&p), at.0 + 1); w.ask_claude(t, window, cx) } }); w.open_menu(e.position, i, window, cx); }) }).flex().items_center().gap(px(7.)).h(px(22.)).pl(px(24.)).pr(px(8.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(x.message.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [{}, {}]", x.source, at.0 + 1, at.1 + 1))))
                             .on_click(cx.listener(move |w, _, window, cx| { w.open(&p, Some(at), true, window, cx); }))
                     })))).into_any_element()
             }
@@ -909,7 +972,10 @@ impl Workspace {
                 .child(item("enc").child("UTF-8")).child(item("eol").child(eol)).child(item("lang").child(SharedString::from(lang_name(&lang))).tooltip(tip("Change language")).on_click(cx.listener(|w, _, window, cx| Palette::open(w, "lang ", window, cx)))))
             .child(div().w(px(6.)))
     }
-    pub fn focus_claude(&mut self, _: &FocusClaude, window: &mut Window, cx: &mut Context<Self>) { self.show_claude(true, window, cx); if let Some(c) = self.claude.clone() { c.update(cx, |c, cx| c.focus(window, cx)); } }
+    pub fn focus_claude(&mut self, _: &FocusClaude, window: &mut Window, cx: &mut Context<Self>) {
+        // The conversation in view is the one meant.
+        if !self.right_open { let on = self.groups.iter().position(|g| matches!(g.tabs.get(g.at), Some(Tab::Claude(_)))); if let Some(g) = on { self.group = g; return self.focus_tab(window, cx); } }
+        self.show_claude(true, window, cx); if let Some(c) = self.claude.clone() { c.update(cx, |c, cx| c.focus(window, cx)); } }
     fn import(&mut self, _: &ImportVsCode, window: &mut Window, cx: &mut Context<Self>) {
         let from = config::home().join("Library/Application Support/Code/User/settings.json");
         let theirs = config::read_jsonc(&from);
@@ -955,6 +1021,12 @@ impl Render for Workspace {
                 match g { Grip::Side => w.side_w = (f32::from(e.position.x) - 48.).clamp(170., 700.), Grip::Panel => w.panel_h = f32::from(v.height - e.position.y - px(24.)).clamp(90., f32::from(v.height) - 200.), Grip::Right => w.right_w = f32::from(v.width - e.position.x).clamp(280., (f32::from(v.width) - 400.).max(281.)) }
                 cx.notify();
             }))
+            // The toolkit takes nothing to be under the pointer while the last input was a key, so files dragged in
+            // right after typing would be ignored. A move of the pointer puts that right.
+            .child(canvas(|_, _, _| (), |_, _, window, _| window.on_mouse_event(|e: &MouseMoveEvent, phase, window, cx| if phase == DispatchPhase::Capture && window.last_input_was_keyboard() && cx.has_active_drag() {
+                let e = e.clone();
+                window.defer(cx, move |window, cx| { window.dispatch_event(PlatformInput::MouseMove(e), cx); });
+            })).absolute().size_0())
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, _, cx| if w.grip.take().is_some() { cx.notify() }))
             .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(ui(cx).hover)).on_drop(cx.listener(|w, p: &ExternalPaths, window, cx| for f in p.paths() { if f.is_dir() { w.go_folder(vec![f.clone()], window, cx) } else { w.open(f, None, false, window, cx); } }));
         macro_rules! on { ($($a:ident => $f:expr;)*) => { $( d = d.on_action(cx.listener(|w: &mut Self, _: &$a, window: &mut Window, cx: &mut Context<Self>| { let f: fn(&mut Self, &mut Window, &mut Context<Self>) = $f; f(w, window, cx) })); )* } }
@@ -1008,7 +1080,8 @@ impl Render for Workspace {
             ShowOutput => |w, window, cx| if w.panel_open && w.pane == Pane::Output { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Output, window, cx) };
             ShowDebug => |w, window, cx| if w.panel_open && w.pane == Pane::Debug { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Debug, window, cx) };
             ToggleClaude => |w, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on { w.focus_claude(&FocusClaude, window, cx) } else { w.focus_tab(window, cx) } };
-            NewClaude => |w, window, cx| { w.show_claude(true, window, cx); if let Some(c) = w.claude.clone() { c.update(cx, |c, cx| c.fresh(window, cx)) } };
+            ClaudeTab => |w, window, cx| w.claude_tab(None, window, cx);
+            NewClaude => |w, window, cx| { if let Some(Tab::Claude(c)) = w.tab().cloned() { return c.update(cx, |c, cx| c.fresh(window, cx)); } w.show_claude(true, window, cx); if let Some(c) = w.claude.clone() { c.update(cx, |c, cx| c.fresh(window, cx)) } };
             QuickOpen => |w, window, cx| Palette::open(w, "", window, cx);
             Commands => |w, window, cx| Palette::open(w, ">", window, cx);
             GoToLine => |w, window, cx| Palette::open(w, ":", window, cx);
@@ -1030,7 +1103,14 @@ impl Render for Workspace {
             RevealInFinder => |w, _, cx| if let Some(p) = w.tab().and_then(|t| w.tab_path(t, cx)) { cx.reveal_path(&p) };
             About => |_, window, cx| { let _ = window.prompt(PromptLevel::Info, "Kalpa Code", Some(concat!("Version ", env!("CARGO_PKG_VERSION"), "\nPart of Kalpa. Native Rust.")), &["OK"], cx); };
         }
-        d.on_action(cx.listener(|w, t: &RunTask, window, cx| w.pick_task(t.0.as_deref(), window, cx))).on_action(cx.listener(|w, _: &InstallTools, window, cx| w.pick_tools(window, cx))).on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(Self::focus_claude)).on_action(cx.listener(Self::import))
+        d.on_action(cx.listener(|w, t: &RunTask, window, cx| w.pick_task(t.0.as_deref(), window, cx))).on_action(cx.listener(|w, _: &InstallTools, window, cx| w.pick_tools(window, cx))).on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(|w, _: &FocusClaude, window, cx| {
+                // Pressed again, it goes back to the code.
+                if w.claudes().iter().any(|c| c.read(cx).has_focus(window, cx)) {
+                    let g = w.groups.iter().rposition(|g| matches!(g.tabs.get(g.at), Some(Tab::Editor(_))));
+                    if let Some(g) = g { w.group = g; return w.focus_tab(window, cx); }
+                }
+                w.focus_claude(&FocusClaude, window, cx)
+            })).on_action(cx.listener(Self::import))
             .child(self.title_bar(&u, window, cx))
             .child(div().flex().flex_1().min_h_0().w_full().child(self.activity_bar(&u, cx)).children(side)
                 .child(div().flex().flex_col().flex_1().min_w_0().h_full()
@@ -1058,5 +1138,5 @@ fn plain_keys() -> Vec<KeyBinding> {
     macro_rules! k { ($($k:literal $a:ident),* $(,)?) => { vec![$(KeyBinding::new($k, $a, None)),*] } }
     k!["shift-cmd-n" NewWindow, "cmd-o" OpenFolder, "alt-cmd-o" OpenFile, "ctrl-r" OpenRecent, "cmd-n" NewFile, "cmd-s" Save, "shift-cmd-s" SaveAs, "alt-cmd-s" SaveAll, "cmd-w" CloseTab, "shift-cmd-w" CloseWindow, "alt-cmd-t" CloseOthers, "shift-cmd-t" ReopenTab,
         "ctrl-tab" NextTab, "ctrl-shift-tab" PrevTab, "shift-cmd-]" NextTab, "shift-cmd-[" PrevTab, "alt-cmd-right" NextTab, "alt-cmd-left" PrevTab, "cmd-\\" SplitRight, "shift-cmd-e" ShowExplorer, "shift-cmd-f" ShowSearch, "ctrl-shift-g" ShowGit, "shift-cmd-x" ShowExtensions, "shift-cmd-d" ShowRun, "cmd-b" ToggleSide, "cmd-j" TogglePanel,
-        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "shift-cmd-u" ShowOutput, "shift-cmd-y" ShowDebug, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-k m" PickLanguage, "cmd-k cmd-s" OpenKeys, "shift-cmd-b" BuildTask, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
+        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "shift-cmd-u" ShowOutput, "shift-cmd-y" ShowDebug, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-escape" FocusClaude, "shift-cmd-escape" ClaudeTab, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-k m" PickLanguage, "cmd-k cmd-s" OpenKeys, "shift-cmd-b" BuildTask, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
 }

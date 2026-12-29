@@ -30,7 +30,7 @@ pub fn commands() -> Vec<Cmd> {
         "editor.action.toggleMinimap" "View: Toggle Minimap" ToggleMap, "workbench.action.zoomIn" "View: Zoom In" ZoomIn, "workbench.action.zoomOut" "View: Zoom Out" ZoomOut, "workbench.action.zoomReset" "View: Reset Zoom" ZoomReset];
     c![FULL, true => "editor.action.toggleWordWrap" "View: Toggle Word Wrap" WordWrap];
     c![None, true => "workbench.action.terminal.toggleTerminal" "Terminal: Toggle Terminal" ToggleTerminal, "workbench.action.terminal.new" "Terminal: Create New Terminal" NewTerminal,
-        "claude-vscode.focus" "Claude Code: Focus" FocusClaude, "workbench.action.toggleAuxiliaryBar" "Claude Code: Toggle Panel" ToggleClaude, "claude-vscode.newConversation" "Claude Code: New Conversation" NewClaude, "claude-vscode.insertAtMention" "Claude Code: Ask About Selection" AskSelection,
+        "claude-vscode.focus" "Claude Code: Focus" FocusClaude, "workbench.action.toggleAuxiliaryBar" "Claude Code: Toggle Panel" ToggleClaude, "claude-vscode.newConversation" "Claude Code: New Conversation" NewClaude, "claude-vscode.editor.open" "Claude Code: Open in New Tab" ClaudeTab, "claude-vscode.insertAtMention" "Claude Code: Mention File or Selection" AskSelection,
         "workbench.action.quickOpen" "Go to File…" QuickOpen, "workbench.action.gotoLine" "Go to Line…" GoToLine, "workbench.action.gotoSymbol" "Go to Symbol in Editor…" GoToSymbol];
     c![FULL, true => "editor.action.revealDefinition" "Go to Definition" Definition, "editor.action.marker.nextInFiles" "Go to Next Problem" NextProblem, "editor.action.goToReferences" "Go to References" References, "editor.action.rename" "Rename Symbol" Rename, "editor.action.quickFix" "Quick Fix…" QuickFix, "editor.action.triggerParameterHints" "Show Parameter Hints" Signature];
     c![None, true => "workbench.action.selectTheme" "Preferences: Color Theme" PickTheme, "workbench.action.selectIconTheme" "Preferences: File Icon Theme" PickIcons, "workbench.action.openSettings" "Preferences: Open Settings" OpenSettings, "workbench.action.openSettingsJson" "Preferences: Open Settings (JSON)" OpenSettingsFile,
@@ -65,7 +65,7 @@ fn alias(id: &str) -> &str {
         "workbench.panel.output.focus" => "workbench.action.output.toggleOutput",
         "workbench.panel.repl.view.focus" => "workbench.debug.action.toggleRepl",
         "workbench.action.terminal.focus" => "workbench.action.terminal.toggleTerminal",
-        "claude-vscode.editor.open" | "claude-vscode.sidebar.open" => "claude-vscode.focus",
+        "claude-vscode.sidebar.open" => "claude-vscode.focus",
         "editor.action.goToDeclaration" => "editor.action.revealDefinition",
         "editor.action.marker.next" => "editor.action.marker.nextInFiles",
         "editor.action.referenceSearch.trigger" | "references-view.findReferences" => "editor.action.goToReferences",

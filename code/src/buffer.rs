@@ -115,6 +115,8 @@ impl Buffer {
         if s.ends_with('\n') { s.pop(); }
         s
     }
+    /// The lines a selection covers, counted from 1. One that ends before a line's first letter doesn't cover it.
+    pub fn lines_of(&self, a: usize, z: usize) -> (usize, usize) { let (a, z) = (self.pos(a).0 + 1, self.pos(z)); (a, if z.1 == 0 { z.0.max(a) } else { z.0 + 1 }) }
     pub fn pos(&self, at: usize) -> (usize, usize) {
         let at = at.min(self.len());
         let l = self.rope.char_to_line(at);

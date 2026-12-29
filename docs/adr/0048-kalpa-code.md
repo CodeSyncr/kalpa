@@ -38,6 +38,11 @@ pinned like the language tools. `launch.json` is read as VS Code writes it, with
 **Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
 after five idle minutes; the conversation resumes by its id.
+It follows the layout and behaviour of Anthropic's own extension, but none of that extension's code, styles or
+artwork is used: it is all rights reserved, and it needs a JavaScript engine and a web view. Allowing only part of
+an edit sends the program a smaller edit, and a hook then tells Claude what was left out, or it would believe
+all of it was made. A conversation's changes can be reviewed and undone from what each file held before its first
+edit; what a shell command changed isn't known to it. Each open conversation is a `claude` process of its own.
 
 **Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
 for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder

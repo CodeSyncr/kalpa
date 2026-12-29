@@ -1,67 +1,95 @@
-//! Claude Code, built in: a native panel that drives the `claude` program over its JSON stream.
-//! The program starts with the first message and stops when left alone, so it costs no memory at rest.
-use crate::{comet::{Comet, Mood}, config, editor::{Editor, Event as EdEvent, Mode}, icons::icon, markdown::{self, Block}, theme::{Ui, ui}, workspace::tip};
+//! Claude Code, built in: a native panel or tab that drives the `claude` program over its JSON stream.
+//! The program starts when it is needed and stops when left alone, so a conversation costs no memory at rest.
+use crate::{comet::{Comet, Mood}, config, editor::{Editor, Event as EdEvent, Mode}, hunks::{self, Lines}, markdown::{self, Block}};
+use base64::Engine;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, io::{BufRead, BufReader, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
 
 /// How long the program may sit idle before it is let go. The conversation carries on from disk.
 const LINGER: Duration = Duration::from_secs(300);
-pub const MODES: [(&str, &str, &str); 3] = [("default", "Ask before edits", "shield"), ("acceptEdits", "Edit automatically", "edit"), ("plan", "Plan first", "checklist")];
+/// What Claude may do without asking: its name to the program, ours, an icon and what it means.
+pub const MODES: [(&str, &str, &str, &str); 4] = [
+    ("default", "Ask before edits", "shield", "Claude asks before each edit"),
+    ("acceptEdits", "Edit automatically", "edit", "Claude edits files without asking"),
+    ("plan", "Plan mode", "checklist", "Claude looks around and makes a plan before editing"),
+    ("auto", "Auto mode", "zap", "Claude decides by itself which steps are safe to take"),
+];
+/// The models and commands the program offers. The same for every conversation.
+static OFFERS: Mutex<(Vec<Value>, Vec<Value>)> = Mutex::new((vec![], vec![]));
+pub fn offers() -> (Vec<Value>, Vec<Value>) { OFFERS.lock().unwrap().clone() }
 
 pub enum Msg {
-    User(String),
+    User(String, Vec<Arc<Image>>),
     Text(Vec<Block>, String),
-    Thought(String),
+    Thought { text: String, open: bool, since: Instant, took: Option<u64> },
     Tool { id: String, name: String, input: Value, result: Option<String>, error: bool, open: bool },
-    Ask { req: String, tool: String, input: Value, suggest: Value, answer: Option<&'static str>, picks: HashMap<String, Vec<String>> },
+    Ask(Ask),
     Note(String, bool),
 }
+/// Something Claude wants a yes for. `parts` are the separate changes of an edit, and `keep` those to make.
+pub struct Ask { req: String, pub tool: String, pub input: Value, pub suggest: Value, pub answer: Option<&'static str>, pub picks: HashMap<String, Vec<String>>, pub pairs: Vec<(String, String)>, pub parts: Vec<Lines>, pub keep: Vec<bool>, of: String }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reply { Yes, Always, AutoEdits, No }
+
 struct Proc { child: Child, tx: std::sync::mpsc::Sender<Value> }
 impl Drop for Proc { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 
 #[derive(Clone, Default)]
 pub struct Context_ { pub file: Option<PathBuf>, pub lines: Option<(usize, usize)>, pub text: String }
-pub enum Out { Open(PathBuf, usize), Busy(bool), Install, SignIn }
+pub enum Out { Open(PathBuf, usize), Busy, Install, SignIn, Tab(Option<(String, String)>), Diff { path: PathBuf, old: String, new: String, note: &'static str, undo: bool }, Undo(Vec<(PathBuf, Option<String>)>), Say(String) }
 impl EventEmitter<Out> for Claude {}
-struct Past { id: String, title: String, when: SystemTime }
+pub struct Past { pub id: String, pub title: String, pub when: SystemTime }
+
+/// A file Claude changed in this conversation and what it held before. `later` are patches still to be taken back out to know that.
+pub struct Touched { pub path: PathBuf, pub was: Was, later: Vec<Value>, pub count: (usize, usize) }
+#[derive(Clone, PartialEq, Debug)]
+pub enum Was { New, Text(String), Unknown }
+
+/// The list that is open over the panel.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pop { Sessions, Modes, Models, Slash, Files }
+#[derive(Clone)]
+pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Attach, Mention, Fresh, Show(Pop) }
+#[derive(Clone)]
+pub struct Entry { pub head: Option<&'static str>, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
 
 pub struct Claude {
-    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, runs: u64, asked: u64, session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, since: Instant, mode: usize, model: String,
-    pub input: Entity<Editor>, list: ListState, comet: Entity<Comet>, tiny: Entity<Comet>, pub context: Context_, share: bool, history: Option<Vec<Past>>, sent: Vec<String>, recall: usize, title: String,
-    installed: Option<bool>, _idle: Option<Task<()>>, _subs: Vec<Subscription>,
+    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, runs: u64, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
+    pub mode: usize, mode_was: usize, pub model: String, pub want: String, pub effort: String, stale: bool, pub used: (u64, u64), spoke: bool,
+    pub input: Entity<Editor>, pub find: Entity<Editor>, pub instead: Entity<Editor>, pub ask_focus: FocusHandle, pub choice: usize, pub grab: bool,
+    pub list: ListState, pub comet: Entity<Comet>, pub tiny: Entity<Comet>, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
+    pub pop: Option<Pop>, pub at: usize, pub pop_scroll: ScrollHandle, pub history: Option<Vec<Past>>, files: Option<Rc<Vec<String>>>,
+    pub changed: Vec<Touched>, pub reviewing: bool, sent: Vec<String>, recall: usize, pub title: String, pub installed: Option<bool>, /// In a tab of its own rather than the panel.
+    pub tab: bool, _idle: Option<Task<()>>, _tick: Option<Task<()>>, _subs: Vec<Subscription>,
 }
 
-/// The one-line gist of a tool call: an icon, a verb and what it is about.
-fn gist(name: &str, i: &Value, cwd: &Path) -> (&'static str, String, String) {
+/// What a call is named and about: "Bash", and the command's purpose.
+pub fn gist(name: &str, i: &Value, cwd: &Path) -> (String, String) {
     let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
     let file = |k: &str| { let p = s(k); Path::new(&p).strip_prefix(cwd).map(|p| p.display().to_string()).unwrap_or(p) };
     match name {
-        "Read" => ("file", "Read".into(), file("file_path")),
-        "Edit" | "MultiEdit" => ("edit", "Edit".into(), file("file_path")),
-        "Write" => ("new-file", "Write".into(), file("file_path")),
-        "NotebookEdit" => ("notebook", "Edit".into(), file("notebook_path")),
-        "Bash" => ("terminal", "Run".into(), if s("description").is_empty() { s("command") } else { s("description") }),
-        "Grep" | "Glob" => ("search", "Search".into(), s("pattern")),
-        "Task" | "Agent" => ("hubot", "Agent".into(), s("description")),
-        "TodoWrite" => ("checklist", "Plan".into(), i["todos"].as_array().and_then(|t| t.iter().find(|t| t["status"] == "in_progress")).and_then(|t| t["activeForm"].as_str()).unwrap_or("updated").into()),
-        "WebFetch" => ("globe", "Fetch".into(), s("url")),
-        "WebSearch" => ("globe", "Search the web".into(), s("query")),
-        "ExitPlanMode" => ("checklist", "Plan".into(), "ready".into()),
-        n => ("tools", n.strip_prefix("mcp__").unwrap_or(n).replace("__", " · "), i.as_object().and_then(|o| o.values().find_map(Value::as_str)).unwrap_or("").chars().take(120).collect()),
+        "Read" => { let (a, n) = (i["offset"].as_u64(), i["limit"].as_u64()); let l = match (a, n) { (Some(a), Some(n)) => format!(" (lines {a}-{})", a + n.max(1) - 1), (Some(a), None) => format!(" (from line {a})"), (None, Some(n)) => format!(" (lines 1-{n})"), _ => String::new() }; ("Read".into(), file("file_path") + &l) }
+        "Edit" | "MultiEdit" => ("Edit".into(), file("file_path")),
+        "Write" => ("Write".into(), file("file_path")),
+        "NotebookEdit" => ("Edit Notebook".into(), file("notebook_path")),
+        "Bash" => ("Bash".into(), if s("description").is_empty() { s("command") } else { s("description") }),
+        "Grep" => ("Grep".into(), { let g = s("glob"); let p = file("path"); format!("\"{}\"{}{}", s("pattern"), if p.is_empty() { p } else { format!(" (in {p})") }, if g.is_empty() { g } else { format!(" ({g})") }) }),
+        "Glob" => ("Glob".into(), format!("pattern: \"{}\"", s("pattern"))),
+        "Task" | "Agent" => ("Agent".into(), s("description")),
+        "TodoWrite" => ("Update Todos".into(), String::new()),
+        "WebFetch" => ("Web Fetch".into(), s("url")),
+        "WebSearch" => ("Web Search".into(), s("query")),
+        "ExitPlanMode" => ("Plan".into(), String::new()),
+        "AskUserQuestion" => ("Question".into(), String::new()),
+        n => (n.strip_prefix("mcp__").unwrap_or(n).replace("__", " · "), i.as_object().and_then(|o| o.values().find_map(Value::as_str)).unwrap_or("").chars().take(120).collect()),
     }
 }
 /// What an edit does, as removed and added lines.
-fn edit_lines(name: &str, i: &Value) -> Vec<(char, String)> {
+pub fn edit_lines(name: &str, i: &Value) -> Lines {
     let mut v = vec![];
-    let mut pair = |a: &str, b: &str| for c in similar::TextDiff::from_lines(a, b).iter_all_changes() { v.push((match c.tag() { similar::ChangeTag::Delete => '-', similar::ChangeTag::Insert => '+', _ => ' ' }, c.value().trim_end_matches('\n').to_string())); };
-    match name {
-        "Edit" => pair(i["old_string"].as_str().unwrap_or(""), i["new_string"].as_str().unwrap_or("")),
-        "MultiEdit" => for e in i["edits"].as_array().into_iter().flatten() { pair(e["old_string"].as_str().unwrap_or(""), e["new_string"].as_str().unwrap_or("")); },
-        "Write" => pair("", i["content"].as_str().unwrap_or("")),
-        _ => {}
-    }
+    for (a, b) in hunks::pairs(name, i, None) { for c in similar::TextDiff::from_lines(&a, &b).iter_all_changes() { v.push((match c.tag() { similar::ChangeTag::Delete => '-', similar::ChangeTag::Insert => '+', _ => ' ' }, c.value().trim_end_matches('\n').to_string())); } }
     v
 }
 fn plain(c: &Value) -> String { c.as_str().map(String::from).unwrap_or_else(|| c.as_array().into_iter().flatten().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")) }
@@ -74,24 +102,48 @@ fn typed(m: &Value) -> Option<String> {
     (!t.is_empty() && !t.starts_with('<') && !t.starts_with("Caveat:") && m["isMeta"] != true && m["isSidechain"] != true).then(|| t.into())
 }
 
+/// The name a conversation was given, by its person or else by Claude. Near the end of the file, where it is written again and again.
+fn named(p: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let n = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(n.saturating_sub(96 << 10))).ok()?;
+    let mut b = vec![];
+    f.read_to_end(&mut b).ok()?;
+    let t = String::from_utf8_lossy(&b);
+    let last = |key: &str| t.lines().rev().filter(|l| l.contains(key)).find_map(|l| serde_json::from_str::<Value>(l).ok()?[key].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
+    last("customTitle").or_else(|| last("aiTitle"))
+}
+/// The word before the cursor when it starts with @, and where it starts.
+fn mention(t: &str, at: usize) -> Option<(usize, String)> {
+    let head: Vec<char> = t.chars().take(at).collect();
+    let i = head.iter().rposition(|c| *c == '@')?;
+    (i == 0 || head[i - 1].is_whitespace()).then(|| (i, head[i + 1..].iter().collect::<String>())).filter(|(_, w)| !w.contains(char::is_whitespace))
+}
+fn mode_at(name: &str) -> Option<usize> { MODES.iter().position(|m| m.0 == name) }
+
 impl Claude {
     pub fn new(cwd: PathBuf, extra: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| Editor::field(Mode::Auto, "Ask Claude to build, fix or explain", window, cx));
+        let find = cx.new(|cx| Editor::field(Mode::Line, "Search conversations", window, cx));
+        let instead = cx.new(|cx| Editor::field(Mode::Line, "Tell Claude what to do instead", window, cx));
         let comet = cx.new(|cx| Comet::new(92., cx));
         let tiny = cx.new(|cx| Comet::new(20., cx));
         let subs = vec![cx.subscribe(&input, |c: &mut Self, _, e, cx| match e {
             EdEvent::Submit => c.send(cx),
-            EdEvent::Changed => { c.comet.update(cx, |k, cx| k.feel(Mood::Typing, cx)); cx.notify(); }
+            EdEvent::Changed => { c.comet.update(cx, |k, cx| k.feel(Mood::Typing, cx)); c.typed_in(cx); }
+            EdEvent::Moved => c.typed_in(cx),
             EdEvent::Cancel => c.stop(cx),
             EdEvent::Up => c.old(1, cx), EdEvent::Down => c.old(-1, cx),
             _ => {}
-        })];
+        }), cx.subscribe(&find, |c: &mut Self, _, e, cx| if let EdEvent::Changed = e { c.at = 0; cx.notify(); }),
+        cx.subscribe(&instead, |c: &mut Self, _, e, cx| match e { EdEvent::Submit => c.say_instead(cx), EdEvent::Cancel => c.reply(Reply::No, cx), EdEvent::Changed => cx.notify(), _ => {} })];
         let look = cx.background_spawn(async { config::which("claude").is_some() });
         cx.spawn(async move |this, cx| { let ok = look.await; let _ = this.update(cx, |c, cx| { c.installed = Some(ok); cx.notify(); }); }).detach();
-        let list = ListState::new(0, ListAlignment::Bottom, px(400.));
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Claude { cwd, extra, proc: None, runs: 0, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, model: String::new(), input, list, comet, tiny, context: Default::default(), share: true,
-            history: None, sent: vec![], recall: 0, title: String::new(), installed: None, _idle: None, _subs: subs }
+        Claude { cwd, extra, proc: None, runs: 0, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: String::new(), want: String::new(), effort: String::new(), stale: false, used: (0, 0), spoke: false,
+            input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, comet, tiny, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
+            changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, _idle: None, _tick: None, _subs: subs }
     }
     fn old(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.recall as isize + by;
@@ -100,14 +152,23 @@ impl Claude {
         let t = if n == 0 { String::new() } else { self.sent[self.sent.len() - n as usize].clone() };
         self.input.update(cx, |i, cx| i.set_text(&t, cx));
     }
-    fn push(&mut self, m: Msg) { let n = self.msgs.len(); self.msgs.push(m); self.list.splice(n..n, 1); }
-    fn touch(&self, i: usize) { self.list.remeasure_items(i..i + 1); }
+    fn push(&mut self, m: Msg) {
+        // Thinking is over once anything follows it.
+        if let Some(Msg::Thought { since, took, .. }) = self.msgs.last_mut() { took.get_or_insert(since.elapsed().as_secs()); }
+        let n = self.msgs.len(); self.msgs.push(m); self.list.splice(n..n, 1);
+        if n > 0 { self.touch(n - 1); }
+    }
+    pub fn touch(&self, i: usize) { self.list.remeasure_items(i..i + 1); }
+
+    // ---- the program ----
 
     fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let bin = config::which("claude").ok_or_else(|| anyhow::anyhow!("Claude Code isn't installed"))?;
         let mut c = config::command(bin);
         c.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", MODES[self.mode].0]);
         if let Some(s) = &self.session { c.args(["--resume", s]); }
+        if !self.want.is_empty() { c.args(["--model", &self.want]); }
+        if !self.effort.is_empty() { c.args(["--effort", &self.effort]); }
         for d in &self.extra { c.arg("--add-dir").arg(d); }
         for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] { c.env_remove(k); }
         let mut child = c.current_dir(&self.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -132,89 +193,143 @@ impl Claude {
                 if ok.is_err() { return; }
             }
         }).detach();
-        let _ = tx.send(json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}));
+        let _ = tx.send(json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","hooks":{"PostToolUse":[{"matcher":"Edit|MultiEdit|Write","hookCallbackIds":["edited"]}]}}}));
+        self.stale = false;
         self.proc = Some(Proc { child, tx });
         Ok(())
     }
     fn tell(&self, v: Value) { if let Some(p) = &self.proc { let _ = p.tx.send(v); } }
     fn control(&mut self, req: Value) { self.asked += 1; let id = format!("k{}", self.asked); self.tell(json!({"type":"control_request","request_id":id,"request":req})); }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    /// Lets the program go; the next message starts it again where the conversation was.
+    fn let_go(&mut self) { self.runs += 1; self.proc = None; self.stale = false; }
+    /// The models and commands come from the program, so it has to run to list them.
+    fn know(&mut self, cx: &mut Context<Self>) { if self.proc.is_none() && OFFERS.lock().unwrap().0.is_empty() { if let Err(e) = self.start(cx) { cx.emit(Out::Say(e.to_string())); } self.rest(cx); } }
+    fn rest(&mut self, cx: &mut Context<Self>) {
+        self._idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LINGER).await;
+            let _ = this.update(cx, |c, _| if !c.busy { c.let_go() });
+        }));
+    }
+
+    pub fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_string();
-        if text.is_empty() { return; }
-        self.history = None;
-        if self.proc.is_none() && let Err(e) = self.start(cx) { self.push(Msg::Note(e.to_string(), true)); cx.notify(); return; }
+        if text.is_empty() && self.images.is_empty() || self.asking().is_some() { return; }
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        self.say(text, cx);
+    }
+    /// Sends a message, as if it had been typed.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.pop = None;
+        if self.proc.is_none() && let Err(e) = self.start(cx) { self.push(Msg::Note(e.to_string(), true)); self.input.update(cx, |i, cx| i.set_text(&text, cx)); cx.notify(); return; }
         self._idle = None;
+        let images = std::mem::take(&mut self.images);
         let mut content = vec![];
         if self.share && let Some(f) = &self.context.file && !text.starts_with('/') {
             let mut s = format!("<ide_context>The user has {} open in Kalpa Code.", f.display());
             if let Some((a, z)) = self.context.lines { s += &format!(" They selected lines {a} to {z}:\n{}", self.context.text.chars().take(8000).collect::<String>()); }
             content.push(json!({"type":"text","text": s + "</ide_context>"}));
         }
-        content.push(json!({"type":"text","text":text}));
+        for i in &images { content.push(json!({"type":"image","source":{"type":"base64","media_type":i.format.mime_type(),"data":base64::engine::general_purpose::STANDARD.encode(&i.bytes)}})); }
+        if !text.is_empty() { content.push(json!({"type":"text","text":text})); }
         self.tell(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}));
-        if self.title.is_empty() { self.title = text.lines().next().unwrap_or("").chars().take(60).collect(); }
+        if let Some(t) = text.strip_prefix("/rename ") { self.title = t.trim().into(); }
+        else if self.title.is_empty() { self.title = if text.is_empty() { "Picture".into() } else { text.lines().next().unwrap_or("").chars().take(60).collect() }; }
         self.sent.push(text.clone());
         self.recall = 0;
-        self.push(Msg::User(text));
+        self.spoke = false;
+        self.push(Msg::User(text, images));
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
-        self.input.update(cx, |i, cx| i.set_text("", cx));
         self.set_busy(true, cx);
     }
     fn set_busy(&mut self, on: bool, cx: &mut Context<Self>) {
         if on != self.busy { self.since = Instant::now(); }
         self.busy = on;
         for k in [&self.comet, &self.tiny] { k.update(cx, |k, cx| k.feel(if on { Mood::Thinking } else { Mood::Happy }, cx)); }
-        cx.emit(Out::Busy(on));
-        if !on {
-            self._idle = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(LINGER).await;
-                let _ = this.update(cx, |c, _| if !c.busy && c.session.is_some() { c.runs += 1; c.proc = None; });
-            }));
+        cx.emit(Out::Busy);
+        if on {
+            // The clock beside what it is doing.
+            self._tick = Some(cx.spawn(async move |this, cx| loop { cx.background_executor().timer(Duration::from_secs(1)).await; if this.update(cx, |_, cx| cx.notify()).is_err() { return; } }));
+        } else {
+            self._tick = None;
+            if self.stale { self.let_go(); }
+            self.rest(cx);
         }
         cx.notify();
     }
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.pop.take().is_some() { return cx.notify(); }
         if !self.busy { return; }
-        for m in &mut self.msgs { if let Msg::Ask { answer, .. } = m { answer.get_or_insert("Stopped"); } }
+        for m in &mut self.msgs { if let Msg::Ask(a) = m { a.answer.get_or_insert("Stopped"); } }
         self.control(json!({"subtype":"interrupt"}));
         cx.notify();
     }
     pub fn fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.runs += 1;
-        self.proc = None;
-        (self.session, self.live, self.history) = (None, None, None);
+        self.let_go();
+        (self.session, self.live, self.pop) = (None, None, None);
         self.title.clear();
         self.msgs.clear();
+        self.changed.clear();
+        self.images.clear();
+        (self.used, self.reviewing) = ((0, 0), false);
         self.list.reset(0);
-        if self.busy { self.set_busy(false, cx); }
+        if self.busy { self.set_busy(false, cx); self._idle = None; }
         self.comet.update(cx, |k, cx| k.feel(Mood::Rest, cx));
         self.focus(window, cx);
     }
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { window.focus(&self.input.read(cx).focus.clone(), cx); cx.notify(); }
-    pub fn cycle_mode(&mut self, cx: &mut Context<Self>) { self.mode = (self.mode + 1) % MODES.len(); self.control(json!({"subtype":"set_permission_mode","mode":MODES[self.mode].0})); cx.notify(); }
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { let f = if self.asking().is_some() { self.ask_focus.clone() } else { self.input.read(cx).focus.clone() }; window.focus(&f, cx); cx.notify(); }
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool { self.ask_focus.is_focused(window) || [&self.input, &self.find, &self.instead].iter().any(|e| e.read(cx).focus.is_focused(window)) }
+    pub fn set_mode(&mut self, m: usize, cx: &mut Context<Self>) {
+        self.mode_was = self.mode;
+        self.mode = m;
+        self.control(json!({"subtype":"set_permission_mode","mode":MODES[m].0}));
+        cx.notify();
+    }
+    pub fn cycle_mode(&mut self, cx: &mut Context<Self>) { let n = if self.can_auto() { 4 } else { 3 }; self.set_mode((self.mode + 1) % n, cx); }
+    fn row_of(&self) -> Option<Value> { let m = offers().0; m.iter().find(|m| m["value"] == *self.want).or_else(|| m.iter().find(|m| !self.model.is_empty() && self.want.is_empty() && m["resolvedModel"].as_str().is_some_and(|r| self.model.starts_with(r)))).or(m.first()).cloned() }
+    fn can_auto(&self) -> bool { self.row_of().is_some_and(|m| m["supportsAutoMode"] == true) }
+    /// The model's name as people say it.
+    pub fn model_name(&self) -> String {
+        let m = offers().0;
+        let hit = if self.want.is_empty() || self.want == "default" { m.iter().find(|m| m["value"] != "default" && m["resolvedModel"].as_str().is_some_and(|r| !r.is_empty() && self.model.starts_with(r))) } else { m.iter().find(|m| m["value"] == *self.want) };
+        hit.and_then(|m| m["displayName"].as_str()).map(String::from).unwrap_or_else(|| plain_model(&self.model))
+    }
 
     fn hear(&mut self, v: Value, cx: &mut Context<Self>) {
-        // What an agent of Claude's does shows only as that agent's one line.
+        // What an agent of Claude's does shows only as that agent's one line, but the files it changes count.
         let nested = v["parent_tool_use_id"].is_string();
+        if v["type"] == "user" { self.note_change(&v["tool_use_result"], true, cx); }
         match v["type"].as_str().unwrap_or("") {
-            "system" if v["subtype"] == "init" => {
-                self.session = v["session_id"].as_str().map(String::from);
-                self.model = v["model"].as_str().unwrap_or("").into();
+            "system" => {
+                if let Some(m) = v["permissionMode"].as_str().and_then(mode_at) { self.mode = m; }
+                if v["subtype"] == "init" {
+                    self.session = v["session_id"].as_str().map(String::from);
+                    self.model = v["model"].as_str().unwrap_or("").into();
+                }
+            }
+            "control_response" => {
+                let r = &v["response"];
+                if r["request_id"] == "init" {
+                    let of = |k: &str| r["response"][k].as_array().cloned().unwrap_or_default();
+                    if !of("models").is_empty() { *OFFERS.lock().unwrap() = (of("models"), of("commands")); }
+                } else if r["subtype"] == "error" {
+                    if r["error"].as_str().is_some_and(|e| e.contains("mode")) { self.mode = self.mode_was; }
+                    cx.emit(Out::Say(r["error"].as_str().unwrap_or("Claude couldn't do that").into()));
+                }
             }
             "stream_event" if !nested => {
                 let e = &v["event"];
                 match e["type"].as_str().unwrap_or("") {
                     "content_block_start" => match e["content_block"]["type"].as_str() {
                         Some("text") => { self.push(Msg::Text(vec![], String::new())); self.live = Some(self.msgs.len() - 1); }
-                        Some("thinking") => { self.push(Msg::Thought(String::new())); self.live = Some(self.msgs.len() - 1); }
+                        Some("thinking") => { self.push(Msg::Thought { text: String::new(), open: false, since: Instant::now(), took: None }); self.live = Some(self.msgs.len() - 1); }
                         _ => self.live = None,
                     },
                     "content_block_delta" => if let Some(i) = self.live {
                         match self.msgs.get_mut(i) {
                             Some(Msg::Text(b, s)) => if let Some(t) = e["delta"]["text"].as_str() { s.push_str(t); *b = markdown::parse(s); },
-                            Some(Msg::Thought(s)) => if let Some(t) = e["delta"]["thinking"].as_str() { s.push_str(t); },
+                            Some(Msg::Thought { text, .. }) => if let Some(t) = e["delta"]["thinking"].as_str() { text.push_str(t); },
                             _ => {}
                         }
                         self.touch(i);
@@ -222,23 +337,45 @@ impl Claude {
                     _ => {}
                 }
             }
-            "assistant" if !nested => for c in v["message"]["content"].as_array().into_iter().flatten() { self.block(c); },
+            "assistant" if !nested => {
+                let u = &v["message"]["usage"];
+                let n: u64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
+                if n > 0 { self.used.0 = n; }
+                for c in v["message"]["content"].as_array().into_iter().flatten() { self.block(c); }
+            }
             "user" if !nested => for c in v["message"]["content"].as_array().into_iter().flatten() { self.result(c); },
             "control_request" if v["request"]["subtype"] == "can_use_tool" => {
                 let r = &v["request"];
-                self.push(Msg::Ask { req: v["request_id"].as_str().unwrap_or("").into(), tool: r["tool_name"].as_str().unwrap_or("").into(), input: r["input"].clone(), suggest: r["permission_suggestions"].clone(), answer: None, picks: HashMap::new() });
-                cx.emit(Out::Busy(true));
+                let (tool, input) = (r["tool_name"].as_str().unwrap_or("").to_string(), r["input"].clone());
+                let disk = input["file_path"].as_str().filter(|_| tool == "Write").and_then(|p| std::fs::read_to_string(p).ok());
+                let pairs = hunks::pairs(&tool, &input, disk.as_deref());
+                let parts: Vec<Lines> = pairs.iter().flat_map(|(a, b)| hunks::parts(a, b)).collect();
+                let keep = vec![true; parts.len()];
+                self.push(Msg::Ask(Ask { req: v["request_id"].as_str().unwrap_or("").into(), tool, input, suggest: r["permission_suggestions"].clone(), answer: None, picks: HashMap::new(), pairs, parts, keep, of: r["tool_use_id"].as_str().unwrap_or("").into() }));
+                let hint = if v["request"]["tool_name"] == "AskUserQuestion" { "Something else…" } else { "Tell Claude what to do instead" };
+                self.instead.update(cx, |e, _| e.placeholder = hint.into());
+                (self.choice, self.grab, self.pop) = (0, true, None);
+                cx.emit(Out::Busy);
             }
-            "control_cancel_request" => { let id = v["request_id"].as_str().unwrap_or(""); for m in &mut self.msgs { if let Msg::Ask { req, answer, .. } = m && req == id { answer.get_or_insert("No longer needed"); } } }
+            // After an edit Claude hears which parts of it were left out; otherwise he would think all of it was made.
+            "control_request" if v["request"]["subtype"] == "hook_callback" => {
+                let of = v["request"]["tool_use_id"].as_str().or(v["request"]["input"]["tool_use_id"].as_str()).unwrap_or("");
+                let left = self.msgs.iter().find_map(|m| if let Msg::Ask(a) = m && a.of == of && !of.is_empty() { left_out(a) } else { None });
+                let response = left.map_or(json!({}), |t| json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":t}}));
+                self.tell(json!({"type":"control_response","response":{"subtype":"success","request_id":v["request_id"],"response":response}}));
+            }
+            "control_cancel_request" => { let id = v["request_id"].as_str().unwrap_or(""); for m in &mut self.msgs { if let Msg::Ask(a) = m && a.req == id { a.answer.get_or_insert("No longer needed"); } } }
             "result" => {
                 self.live = None;
                 if let Some(s) = v["session_id"].as_str() { self.session = Some(s.into()); }
+                if let Some(n) = v["modelUsage"].as_object().and_then(|m| m.iter().find(|(k, _)| **k == self.model).map(|x| x.1).or(m.values().next())).and_then(|m| m["contextWindow"].as_u64()) { self.used.1 = n; }
+                let said = v["result"].as_str().unwrap_or("").to_string();
                 if v["is_error"] == true || v["subtype"] != "success" {
-                    let t = v["result"].as_str().filter(|s| !s.is_empty()).unwrap_or(match v["subtype"].as_str() { Some("error_during_execution") => "Stopped", Some("error_max_turns") => "Reached the limit of steps", _ => "Claude ran into a problem" }).to_string();
+                    let t = Some(said).filter(|s| !s.is_empty()).unwrap_or(match v["subtype"].as_str() { Some("error_during_execution") => "Stopped", Some("error_max_turns") => "Reached the limit of steps", _ => "Claude ran into a problem" }.into());
                     // The same words may already be on screen as Claude's reply.
                     if !matches!(self.msgs.last(), Some(Msg::Text(_, s)) if *s == t) { self.push(Msg::Note(t.clone(), t != "Stopped")); }
                     if t.contains("/login") || t.contains("API key") { cx.emit(Out::SignIn); }
-                }
+                } else if !self.spoke && !said.trim().is_empty() { self.push(Msg::Text(markdown::parse(&said), said)); }
                 self.set_busy(false, cx);
             }
             "_gone" => {
@@ -254,15 +391,25 @@ impl Claude {
             "text" => {
                 let t = c["text"].as_str().unwrap_or("").to_string();
                 if t.trim().is_empty() { return; }
+                self.spoke = true;
                 let b = markdown::parse(&t);
                 // The finished text takes the place of the one that streamed in.
                 if let Some(i) = self.live.take() && let Some(Msg::Text(bs, s)) = self.msgs.get_mut(i) { (*bs, *s) = (b, t); return self.touch(i); }
                 self.push(Msg::Text(b, t));
             }
-            "thinking" => { let t = c["thinking"].as_str().unwrap_or("").to_string(); if let Some(i) = self.live.take() && let Some(Msg::Thought(s)) = self.msgs.get_mut(i) { if !t.is_empty() { *s = t; } return self.touch(i); } if !t.is_empty() { self.push(Msg::Thought(t)); } }
-            "tool_use" => { self.live = None; self.push(Msg::Tool { id: c["id"].as_str().unwrap_or("").into(), name: c["name"].as_str().unwrap_or("").into(), input: c["input"].clone(), result: None, error: false, open: false }); }
+            "thinking" => {
+                let t = c["thinking"].as_str().unwrap_or("").to_string();
+                if let Some(i) = self.live.take() && let Some(Msg::Thought { text, since, took, .. }) = self.msgs.get_mut(i) { if !t.is_empty() { *text = t; } took.get_or_insert(since.elapsed().as_secs()); return self.touch(i); }
+                if !t.is_empty() { self.push(Msg::Thought { text: t, open: false, since: Instant::now(), took: Some(0) }); }
+            }
+            "tool_use" => { self.live = None; self.spoke = true; self.push(Msg::Tool { id: c["id"].as_str().unwrap_or("").into(), name: c["name"].as_str().unwrap_or("").into(), input: c["input"].clone(), result: None, error: false, open: false }); }
             _ => {}
         }
+    }
+    /// A saved conversation keeps what Claude asked for; what was made can be less.
+    fn as_made(&mut self, v: &Value) {
+        let (Some(new), Some(of)) = (v["toolUseResult"]["newString"].as_str(), v["message"]["content"][0]["tool_use_id"].as_str()) else { return };
+        if let Some(Msg::Tool { input, .. }) = self.msgs.iter_mut().rev().find(|m| matches!(m, Msg::Tool { id, name, .. } if id == of && name == "Edit")) { input["new_string"] = json!(new); }
     }
     fn result(&mut self, c: &Value) {
         if c["type"] != "tool_result" { return; }
@@ -270,182 +417,351 @@ impl Claude {
         let i = self.msgs.iter().rposition(|m| matches!(m, Msg::Tool { id, .. } if id == of));
         if let Some(i) = i { if let Msg::Tool { result, error, .. } = &mut self.msgs[i] { let t = plain(&c["content"]); *result = Some(t.chars().take(20_000).collect()); *error = c["is_error"] == true; } self.touch(i); }
     }
-    fn answer(&mut self, i: usize, yes: bool, always: bool, cx: &mut Context<Self>) {
-        let Some(Msg::Ask { req, tool, input, suggest, answer, picks }) = self.msgs.get_mut(i) else { return };
-        if answer.is_some() { return; }
-        *answer = Some(match (yes, always) { (true, true) => "Always allowed", (true, _) if tool == "AskUserQuestion" => "Answered", (true, _) => "Allowed", _ => "Declined" });
-        let response = if yes {
-            let mut updated = input.clone();
-            if tool == "AskUserQuestion" { updated["answers"] = json!(picks.iter().map(|(k, v)| (k.clone(), v.join(", "))).collect::<HashMap<_, _>>()); }
-            let mut r = json!({"behavior":"allow","updatedInput":updated});
-            if always { r["updatedPermissions"] = suggest.clone(); }
-            r
-        } else { json!({"behavior":"deny","message":"The user declined this. Ask what they would like instead.","interrupt":false}) };
-        let m = json!({"type":"control_response","response":{"subtype":"success","request_id":req,"response":response}});
+
+    // ---- what it asks ----
+
+    /// The question that is waiting for an answer, the oldest first.
+    pub fn asking(&self) -> Option<usize> { self.msgs.iter().position(|m| matches!(m, Msg::Ask(a) if a.answer.is_none())) }
+    /// The answers there are to it.
+    pub fn replies(a: &Ask) -> Vec<(Reply, String)> {
+        if a.tool == "ExitPlanMode" { return vec![(Reply::AutoEdits, "Yes, and edit automatically".into()), (Reply::Yes, "Yes, and ask before each edit".into()), (Reply::No, "No, keep planning".into())]; }
+        let (n, kept) = (a.keep.len(), a.keep.iter().filter(|k| **k).count());
+        let mut v = vec![(Reply::Yes, if kept < n { format!("Yes, make {kept} of the {n} changes") } else { "Yes".into() })];
+        // Allowing everything from now on doesn't go with leaving some of this out.
+        if let Some(s) = a.suggest.as_array().filter(|s| !s.is_empty() && kept == n) {
+            let rule = s.iter().find_map(|r| r["rules"].as_array()?.iter().find_map(|r| r["ruleContent"].as_str()));
+            v.push((Reply::Always, if s.iter().any(|r| r["mode"] == "acceptEdits") { "Yes, and allow all edits this session".into() } else if let Some(r) = rule { format!("Yes, and don't ask again for {r}") } else { "Yes, and don't ask again".into() }));
+        }
+        v.push((Reply::No, "No".into()));
+        v
+    }
+    pub fn reply(&mut self, r: Reply, cx: &mut Context<Self>) { self.reply_with(r, None, cx); }
+    fn reply_with(&mut self, r: Reply, why: Option<String>, cx: &mut Context<Self>) {
+        let Some(i) = self.asking() else { return };
+        let Some(Msg::Ask(a)) = self.msgs.get_mut(i) else { return };
+        let none = !a.keep.is_empty() && !a.keep.iter().any(|k| *k);
+        let r = if none { Reply::No } else { r };
+        a.answer = Some(match r { Reply::No => "Declined", Reply::Always => "Always allowed", _ if a.tool == "AskUserQuestion" => "Answered", _ => "Allowed" });
+        let mut changed = None;
+        let mut mode = None;
+        let response = if r == Reply::No {
+            json!({"behavior":"deny","message": match why { Some(w) => format!("The user declined this and said: {w}"), None if a.tool == "ExitPlanMode" => "The user wants to keep planning.".into(), None => "The user declined this. Ask what they would like instead.".into() },"interrupt":false})
+        } else {
+            let mut updated = a.input.clone();
+            if a.tool == "AskUserQuestion" { updated["answers"] = json!(a.picks.iter().map(|(k, v)| (k.clone(), v.join(", "))).collect::<HashMap<_, _>>()); }
+            if a.keep.iter().any(|k| !k) { updated = hunks::choose(&a.tool, &a.input, &a.pairs, &a.keep); changed = Some((a.of.clone(), updated.clone())); }
+            let mut o = json!({"behavior":"allow","updatedInput":updated});
+            if r == Reply::Always { o["updatedPermissions"] = a.suggest.clone(); }
+            if a.tool == "ExitPlanMode" { let m = if r == Reply::AutoEdits { 1 } else { 0 }; mode = Some(m); o["updatedPermissions"] = json!([{"type":"setMode","mode":MODES[m].0,"destination":"session"}]); }
+            o
+        };
+        if r == Reply::Always && a.suggest.as_array().into_iter().flatten().any(|s| s["mode"] == "acceptEdits") { mode = Some(1); }
+        let m = json!({"type":"control_response","response":{"subtype":"success","request_id":a.req,"response":response}});
         self.tell(m);
+        if let Some(m) = mode { self.mode = m; }
+        // The timeline shows what is really made.
+        if let Some((of, new)) = changed { for (k, m) in self.msgs.iter_mut().enumerate() { if let Msg::Tool { id, input, .. } = m && *id == of { *input = new.clone(); self.list.remeasure_items(k..k + 1); } } }
         self.touch(i);
+        self.instead.update(cx, |e, cx| e.set_text("", cx));
+        (self.choice, self.grab) = (0, true);
+        cx.emit(Out::Busy);
+        cx.notify();
+    }
+    /// The line under the answers: other instructions, or an answer that isn't on the list.
+    fn say_instead(&mut self, cx: &mut Context<Self>) {
+        let t = self.instead.read(cx).text().trim().to_string();
+        let Some(Msg::Ask(a)) = self.asking().and_then(|i| self.msgs.get_mut(i)) else { return };
+        if a.tool != "AskUserQuestion" { return self.reply_with(Reply::No, Some(t).filter(|t| !t.is_empty()), cx); }
+        if !t.is_empty() {
+            let qs: Vec<String> = a.input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(String::from)).collect();
+            if let Some(q) = qs.iter().find(|q| a.picks.get(*q).is_none_or(Vec::is_empty)).or(qs.last()) { a.picks.insert(q.clone(), vec![t]); }
+            self.instead.update(cx, |e, cx| e.set_text("", cx));
+        }
+        if self.ready() { self.reply(Reply::Yes, cx) }
+        cx.notify();
+    }
+    /// Every question of Claude's has an answer.
+    pub fn ready(&self) -> bool { matches!(self.asking().map(|i| &self.msgs[i]), Some(Msg::Ask(a)) if a.input["questions"].as_array().is_none_or(|q| q.iter().all(|q| a.picks.get(q["question"].as_str().unwrap_or("")).is_some_and(|p| !p.is_empty())))) }
+    /// Keys while a question is open: a number answers at once.
+    pub fn ask_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Msg::Ask(a)) = self.asking().map(|i| &self.msgs[i]) else { return };
+        if k.modifiers.platform || k.modifiers.control || k.modifiers.alt { return; }
+        cx.stop_propagation();
+        if a.tool == "AskUserQuestion" { match &*k.key { "enter" if self.ready() => self.reply(Reply::Yes, cx), "escape" => self.reply(Reply::No, cx), _ => {} } return; }
+        let v = Self::replies(a);
+        match &*k.key {
+            "up" => self.choice = self.choice.saturating_sub(1),
+            "down" if self.choice + 1 >= v.len() => { let f = self.instead.read(cx).focus.clone(); window.focus(&f, cx); }
+            "down" => self.choice += 1,
+            "enter" => { let r = v[self.choice.min(v.len() - 1)].0; self.reply(r, cx) }
+            "escape" => self.reply(Reply::No, cx),
+            n => if let Some((r, _)) = n.parse::<usize>().ok().and_then(|n| v.get(n.checked_sub(1)?)) { let r = *r; self.reply(r, cx) },
+        }
         cx.notify();
     }
 
-    fn open_history(&mut self, cx: &mut Context<Self>) {
-        if self.history.take().is_some() { return cx.notify(); }
+    // ---- what it changed ----
+
+    /// Remembers what a file held before Claude's first change to it. `now` is false while an old conversation is read back.
+    fn note_change(&mut self, r: &Value, now: bool, cx: &mut Context<Self>) {
+        let Some(p) = r["filePath"].as_str().map(PathBuf::from).filter(|_| r["structuredPatch"].is_array()) else { return };
+        // Where Claude Code keeps its own plans isn't the user's work.
+        if p.starts_with(config::home().join(".claude/plans")) { return; }
+        let i = self.changed.iter().position(|t| t.path == p).unwrap_or_else(|| {
+            let was = match (r["type"].as_str(), r["originalFile"].as_str()) { (Some("create"), _) => Was::New, (_, Some(t)) => Was::Text(t.into()), _ => Was::Unknown };
+            self.changed.push(Touched { path: p.clone(), was, later: vec![], count: (0, 0) });
+            self.changed.len() - 1
+        });
+        let t = &mut self.changed[i];
+        if t.was == Was::Unknown { t.later.push(r["structuredPatch"].clone()); }
+        if now { t.work_back(); self.recount(cx); }
+    }
+    pub fn recount(&mut self, cx: &mut Context<Self>) {
+        let v: Vec<(PathBuf, String)> = self.changed.iter().filter_map(|t| match &t.was { Was::New => Some((t.path.clone(), String::new())), Was::Text(s) => Some((t.path.clone(), s.clone())), Was::Unknown => None }).collect();
+        let work = cx.background_spawn(async move { v.into_iter().map(|(p, was)| { let now = std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(); let n = hunks::count(&was, &now); (p, n) }).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { for (p, n) in v { if let Some(t) = c.changed.iter_mut().find(|t| t.path == p) { t.count = n; } } cx.notify(); }); }).detach();
+    }
+    /// Files that are different now from when the conversation began.
+    pub fn review(&self) -> Vec<&Touched> { self.changed.iter().filter(|t| t.count != (0, 0) || t.was == Was::Unknown || t.was == Was::New && t.path.exists()).collect() }
+    pub fn look_at_change(&self, p: &Path, cx: &mut Context<Self>) {
+        let Some(t) = self.changed.iter().find(|t| t.path == p) else { return };
+        let now = std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        match &t.was { Was::Unknown => { cx.emit(Out::Say("What this file held before isn't known any more, so it opens as it is now".into())); cx.emit(Out::Open(p.into(), 0)); } w => cx.emit(Out::Diff { path: p.into(), old: if let Was::Text(s) = w { s.clone() } else { String::new() }, new: now, note: "Claude's changes", undo: true }) }
+    }
+    pub fn undo(&self, p: Option<&Path>, cx: &mut Context<Self>) {
+        let v: Vec<_> = self.review().into_iter().filter(|t| p.is_none_or(|p| t.path == p)).filter_map(|t| match &t.was { Was::New => Some((t.path.clone(), None)), Was::Text(s) => Some((t.path.clone(), Some(s.clone()))), Was::Unknown => None }).collect();
+        if v.is_empty() { cx.emit(Out::Say("What was there before isn't known any more".into())); } else { cx.emit(Out::Undo(v)); }
+    }
+    /// Shows the edit that is waiting as a whole file, beside what is there now.
+    pub fn look_at_ask(&self, cx: &mut Context<Self>) {
+        let Some(Msg::Ask(a)) = self.asking().map(|i| &self.msgs[i]) else { return };
+        let Some(p) = a.input["file_path"].as_str().map(PathBuf::from) else { return };
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let i = hunks::choose(&a.tool, &a.input, &a.pairs, &a.keep);
+        let mut new = old.clone();
+        for (e, (from, _)) in if a.tool == "MultiEdit" { i["edits"].as_array().cloned().unwrap_or_default() } else { vec![i.clone()] }.iter().zip(&a.pairs) {
+            if a.tool == "Write" { new = e["content"].as_str().unwrap_or("").into(); continue; }
+            let (from, to) = (e["old_string"].as_str().unwrap_or(from), e["new_string"].as_str().unwrap_or(""));
+            new = if from.is_empty() { to.into() } else if e["replace_all"] == true { new.replace(from, to) } else { new.replacen(from, to, 1) };
+        }
+        cx.emit(Out::Diff { path: p, old, new, note: "proposed by Claude", undo: false });
+    }
+
+    // ---- past conversations ----
+
+    pub fn load_history(&mut self, cx: &mut Context<Self>) {
         let dir = projects(&self.cwd);
         let job = cx.background_spawn(async move {
             let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "jsonl")).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
             files.sort_by(|a, b| b.0.cmp(&a.0));
-            files.into_iter().take(40).filter_map(|(when, p)| {
-                let title = BufReader::new(std::fs::File::open(&p).ok()?).lines().map_while(Result::ok).take(60).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["type"] == "user").find_map(|v| typed(&v))?;
+            files.into_iter().take(100).filter_map(|(when, p)| {
+                let first = BufReader::new(std::fs::File::open(&p).ok()?).lines().map_while(Result::ok).take(60).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["type"] == "user").find_map(|v| typed(&v))?;
+                let title = named(&p).unwrap_or(first);
                 Some(Past { id: p.file_stem()?.to_string_lossy().into(), title: title.lines().next().unwrap_or("").chars().take(90).collect(), when })
             }).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| { let v = job.await; let _ = this.update(cx, |c, cx| { c.history = Some(v); cx.notify(); }); }).detach();
     }
-    fn resume(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.fresh(window, cx);
+    pub fn resume(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) { self.fresh(window, cx); self.reopen(id, title, cx); }
+    /// Reads a conversation back from disk. The program isn't needed until something is said.
+    pub fn reopen(&mut self, id: String, title: String, cx: &mut Context<Self>) {
         let file = projects(&self.cwd).join(format!("{id}.jsonl"));
-        if let Ok(f) = std::fs::File::open(file) {
-            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
-                if v["isSidechain"] == true { continue; }
-                match v["type"].as_str() {
-                    Some("assistant") => for c in v["message"]["content"].as_array().into_iter().flatten() { self.block(c); },
-                    Some("user") => { if let Some(t) = typed(&v) { self.push(Msg::User(t)); } for c in v["message"]["content"].as_array().into_iter().flatten() { self.result(c); } }
-                    _ => {}
+        (self.session, self.title) = (Some(id.clone()), title.clone());
+        let work = cx.background_spawn(async move {
+            let title = if title.is_empty() { named(&file).unwrap_or_default() } else { title };
+            let v: Vec<Value> = std::fs::File::open(file).map(|f| BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.contains("\"type\":\"user\"") || l.contains("\"type\":\"assistant\"")).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["isSidechain"] != true).collect()).unwrap_or_default();
+            (title, v)
+        });
+        cx.spawn(async move |this, cx| {
+            let (title, v) = work.await;
+            let _ = this.update(cx, |c, cx| {
+                // Something else was opened, or said, meanwhile.
+                if c.session.as_deref() != Some(&id) || !c.msgs.is_empty() { return; }
+                c.title = title;
+                for v in v {
+                    match v["type"].as_str() {
+                        Some("assistant") => { if let Some(m) = v["message"]["model"].as_str().filter(|m| m.starts_with("claude")) { c.model = m.into(); } for b in v["message"]["content"].as_array().into_iter().flatten() { c.block(b); } }
+                        Some("user") => { if let Some(t) = typed(&v) { c.push(Msg::User(t, vec![])); } c.note_change(&v["toolUseResult"], false, cx); c.as_made(&v); for b in v["message"]["content"].as_array().into_iter().flatten() { c.result(b); } }
+                        _ => {}
+                    }
                 }
-            }
+                for t in &mut c.changed { t.work_back(); }
+                if !c.changed.is_empty() { c.recount(cx); }
+                c.list.scroll_to_end();
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    // ---- lists over the panel ----
+
+    pub fn open_pop(&mut self, p: Pop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pop == Some(p) { self.pop = None; return cx.notify(); }
+        (self.pop, self.at) = (Some(p), 0);
+        self.pop_scroll.scroll_to_item(0);
+        match p {
+            Pop::Sessions => { self.find.update(cx, |e, cx| e.set_text("", cx)); self.load_history(cx); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
+            Pop::Modes | Pop::Models | Pop::Slash => { self.know(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); if p == Pop::Modes { self.at = self.mode; } }
+            Pop::Files => self.load_files(cx),
         }
-        (self.session, self.title) = (Some(id), title);
-        self.list.scroll_to_end();
         cx.notify();
     }
-
-    fn row(&mut self, i: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let u = ui(cx);
-        let Some(m) = self.msgs.get(i) else { return div().into_any_element() };
-        let pad = div().w_full().px(px(14.)).py(px(5.)).on_mouse_down(MouseButton::Right, cx.listener(move |c, e: &MouseDownEvent, window, cx| {
-            let text = match c.msgs.get(i) { Some(Msg::User(t) | Msg::Text(_, t) | Msg::Thought(t) | Msg::Note(t, _)) => t.clone(), Some(Msg::Tool { result: Some(r), .. }) => r.clone(), _ => return };
-            cx.stop_propagation();
-            crate::menu::show(e.position, crate::menu::Items::default().copy("Copy Message", text), window, cx);
-        }));
-        let body = match m {
-            Msg::User(t) => pad.pt(px(12.)).child(div().px(px(11.)).py(px(8.)).rounded(px(10.)).bg(u.active).text_color(u.active_fg).text_size(px(13.)).line_height(px(20.)).child(SharedString::from(t.clone()))),
-            Msg::Text(b, _) => pad.child(markdown::view(i, b, cx).text_color(u.text)),
-            Msg::Thought(t) => { let last: String = t.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Thinking").trim_matches('*').chars().take(140).collect(); pad.child(div().text_size(px(12.)).text_color(u.dim).italic().truncate().child(SharedString::from(last))) }
-            Msg::Note(t, bad) => pad.child(div().flex().gap(px(7.)).items_start().text_size(px(12.5)).line_height(px(18.)).text_color(if *bad { u.error } else { u.dim }).child(div().pt(px(2.)).child(icon(if *bad { "error" } else { "circle-slash" }, 14., if *bad { u.error } else { u.dim }))).child(div().flex_1().min_w_0().child(SharedString::from(t.clone())))),
-            Msg::Tool { name, input, result, error, open, .. } => {
-                let (ic, verb, what) = gist(name, input, &self.cwd);
-                let path = input["file_path"].as_str().map(PathBuf::from);
-                let diff = edit_lines(name, input);
-                let (add, del) = (diff.iter().filter(|d| d.0 == '+').count(), diff.iter().filter(|d| d.0 == '-').count());
-                let state = if result.is_none() { if self.busy { icon("loading", 13., u.accent).into_any_element() } else { icon("circle-slash", 13., u.dim).into_any_element() } } else if *error { icon("error", 13., u.error).into_any_element() } else { icon("check", 13., u.added).into_any_element() };
-                pad.child(div().rounded(px(8.)).border_1().border_color(u.border).overflow_hidden()
-                    .child(div().id(("tool", i)).flex().items_center().gap(px(7.)).px(px(9.)).h(px(29.)).text_size(px(12.5)).hover(|s| s.bg(u.hover)).on_click(cx.listener(move |c, _, _, cx| { if let Some(Msg::Tool { open, .. }) = c.msgs.get_mut(i) { *open = !*open; } c.touch(i); cx.notify(); }))
-                        .child(icon(ic, 14., u.dim)).child(div().flex_none().font_weight(FontWeight::MEDIUM).child(SharedString::from(verb)))
-                        .child(div().id(("what", i)).flex_1().min_w_0().truncate().text_color(u.dim).child(SharedString::from(what.replace('\n', " "))).when_some(path, |d, p| d.hover(|s| s.text_color(u.link)).on_click(cx.listener(move |_, _, _, cx| { cx.stop_propagation(); cx.emit(Out::Open(p.clone(), 0)); }))))
-                        .when(add > 0, |d| d.child(div().text_color(u.added).child(format!("+{add}")))).when(del > 0, |d| d.child(div().text_color(u.deleted).child(format!("−{del}"))))
-                        .child(state))
-                    .when(!diff.is_empty() && name != "Write" || *open && !diff.is_empty(), |d| d.child(diff_view(&diff, if *open { 400 } else { 14 }, &u)))
-                    .when(*open && diff.is_empty(), |d| d.child(div().id(("out", i)).max_h(px(260.)).overflow_y_scroll().border_t_1().border_color(u.border).px(px(10.)).py(px(6.)).font_family("Geist Mono").text_size(px(11.5)).line_height(px(17.)).text_color(u.dim)
-                        .when(name == "Bash", |d| d.child(div().text_color(u.fg).child(SharedString::from(format!("$ {}", input["command"].as_str().unwrap_or(""))))))
-                        .child(SharedString::from(result.as_deref().unwrap_or("").chars().take(6000).collect::<String>())))))
+    /// What was typed decides whether commands or files are offered.
+    fn typed_in(&mut self, cx: &mut Context<Self>) {
+        let (t, at) = self.text_at(cx);
+        let was = self.pop;
+        if t.starts_with('/') && !t.contains(char::is_whitespace) { if was != Some(Pop::Slash) { self.pop = Some(Pop::Slash); self.know(cx); } }
+        else if mention(&t, at).is_some() { if was != Some(Pop::Files) { self.pop = Some(Pop::Files); self.load_files(cx); } }
+        else if matches!(was, Some(Pop::Files)) || was == Some(Pop::Slash) && !t.is_empty() { self.pop = None; }
+        self.at = 0;
+        cx.notify();
+    }
+    fn text_at(&self, cx: &App) -> (String, usize) { let e = self.input.read(cx); (e.text(), e.sels.last().map_or(0, |s| s.head)) }
+    fn load_files(&mut self, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        let work = cx.background_spawn(async move { ignore::WalkBuilder::new(&cwd).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten().filter(|f| f.depth() > 0).take(100_000).map(|f| { let mut s = f.path().strip_prefix(&cwd).unwrap_or(f.path()).display().to_string(); if f.file_type().is_some_and(|t| t.is_dir()) { s.push('/'); } s }).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { c.files = Some(Rc::new(v)); cx.notify(); }); }).detach();
+    }
+    pub fn entries(&self, cx: &App) -> Vec<Entry> {
+        let e = |icon, label: &str, detail: &str, on, act| Entry { head: None, icon, label: label.into(), detail: detail.into(), on, act };
+        let mut v: Vec<Entry> = match self.pop {
+            None => vec![],
+            Some(Pop::Modes) => MODES.iter().enumerate().filter(|(i, _)| *i < 3 || self.can_auto()).map(|(i, m)| e(m.2, m.1, m.3, i == self.mode, Do::Mode(i))).collect(),
+            Some(Pop::Models) => {
+                let mut v: Vec<Entry> = offers().0.iter().map(|m| { let val = m["value"].as_str().unwrap_or(""); e("sparkle", m["displayName"].as_str().unwrap_or(val), m["description"].as_str().unwrap_or(""), if self.want.is_empty() { val == "default" } else { val == self.want }, Do::Model(val.into())) }).collect();
+                if let Some(x) = v.first_mut() { x.head = Some("Model"); }
+                let n = v.len();
+                for l in self.row_of().iter().flat_map(|m| m["supportedEffortLevels"].as_array().cloned().unwrap_or_default()) { let l = l.as_str().unwrap_or("").to_string(); let name = match &*l { "xhigh" => "Extra high".into(), l => { let mut c = l.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) } }; v.push(e("dashboard", &name, "", self.effort == l, Do::Effort(l))); }
+                if let Some(x) = v.get_mut(n) { x.head = Some("Effort"); }
+                v
             }
-            Msg::Ask { tool, input, suggest, answer, picks, .. } => {
-                let (ic, verb, what) = gist(tool, input, &self.cwd);
-                let done = *answer;
-                let btn = |id: &'static str, label: &'static str, main: bool| div().id((id, i)).px(px(12.)).h(px(26.)).flex().items_center().rounded(px(6.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).cursor_pointer().child(label)
-                    .map(|d| if main { d.bg(u.button).text_color(u.button_fg).hover(|s| s.bg(u.button_hover)) } else { d.border_1().border_color(u.input_border).hover(|s| s.bg(u.hover)) });
-                let card = div().rounded(px(10.)).border_1().border_color(if done.is_some() { u.border } else { u.accent.opacity(0.65) }).bg(u.widget).p(px(12.)).flex().flex_col().gap(px(9.)).text_size(px(13.));
-                if tool == "AskUserQuestion" {
-                    let qs = input["questions"].as_array().cloned().unwrap_or_default();
-                    let ready = qs.iter().all(|q| picks.get(q["question"].as_str().unwrap_or("")).is_some_and(|p| !p.is_empty()));
-                    pad.child(card.children(qs.iter().enumerate().map(|(qi, q)| {
-                        let title = q["question"].as_str().unwrap_or("").to_string();
-                        let many = q["multiSelect"] == true;
-                        div().flex().flex_col().gap(px(5.)).child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(title.clone()))).children(q["options"].as_array().into_iter().flatten().enumerate().map(|(oi, o)| {
-                            let label = o["label"].as_str().unwrap_or("").to_string();
-                            let on = picks.get(&title).is_some_and(|p| p.contains(&label));
-                            let (t, l) = (title.clone(), label.clone());
-                            div().id(("opt", i * 10_000 + qi * 100 + oi)).px(px(10.)).py(px(6.)).rounded(px(7.)).border_1().border_color(if on { u.accent } else { u.input_border }).when(on, |d| d.bg(u.accent.opacity(0.12))).when(done.is_none(), |d| d.cursor_pointer().hover(|s| s.bg(u.hover)))
-                                .child(SharedString::from(label)).children(o["description"].as_str().map(|d| div().text_size(px(11.5)).line_height(px(16.)).text_color(u.dim).child(SharedString::from(d.to_string()))))
-                                .on_click(cx.listener(move |c, _, _, cx| { if let Some(Msg::Ask { picks, answer: None, .. }) = c.msgs.get_mut(i) { let p = picks.entry(t.clone()).or_default(); if let Some(x) = p.iter().position(|x| *x == l) { p.remove(x); } else { if !many { p.clear(); } p.push(l.clone()); } } cx.notify(); }))
-                        }))
-                    })).map(|d| match done { Some(a) => d.child(div().text_color(u.dim).child(a)), None => d.child(div().flex().gap(px(7.)).child(btn("send", "Send answer", true).when(!ready, |d| d.opacity(0.45)).on_click(cx.listener(move |c, _, _, cx| if ready { c.answer(i, true, false, cx) }))).child(btn("skip", "Skip", false).on_click(cx.listener(move |c, _, _, cx| c.answer(i, false, false, cx))))) }))
-                } else {
-                    let plan = (tool == "ExitPlanMode").then(|| markdown::parse(input["plan"].as_str().unwrap_or("")));
-                    let diff = edit_lines(tool, input);
-                    let can_always = suggest.as_array().is_some_and(|a| !a.is_empty()) && plan.is_none();
-                    let command = input["command"].as_str().map(String::from);
-                    pad.child(card.child(div().flex().items_center().gap(px(7.)).child(icon(ic, 15., u.accent)).child(div().flex_none().font_weight(FontWeight::MEDIUM).child(SharedString::from(if plan.is_some() { "Claude has a plan".into() } else { format!("{verb}?") }))).when(plan.is_none(), |d| d.child(div().flex_1().min_w_0().truncate().text_color(u.dim).child(SharedString::from(what)))))
-                        .when_some(plan, |d, p| d.child(markdown::view(i, &p, cx)))
-                        // The whole command: what is allowed must be what is seen.
-                        .when_some(command, |d, c| d.child(div().id(("cmd", i)).max_h(px(220.)).overflow_y_scroll().px(px(9.)).py(px(6.)).rounded(px(6.)).bg(u.code_bg).font_family("Geist Mono").text_size(px(12.)).line_height(px(18.)).child(SharedString::from(c))))
-                        .when(!diff.is_empty(), |d| d.child(div().rounded(px(6.)).overflow_hidden().border_1().border_color(u.border).child(diff_view(&diff, 400, &u))))
-                        .map(|d| match done { Some(a) => d.child(div().text_color(u.dim).text_size(px(12.5)).child(a)), None => d.child(div().flex().flex_wrap().gap(px(7.))
-                            .child(btn("yes", "Allow", true).on_click(cx.listener(move |c, _, _, cx| c.answer(i, true, false, cx))))
-                            .when(can_always, |d| d.child(btn("always", "Always allow", false).on_click(cx.listener(move |c, _, _, cx| c.answer(i, true, true, cx)))))
-                            .child(btn("no", "Decline", false).on_click(cx.listener(move |c, _, _, cx| c.answer(i, false, false, cx))))) }))
+            Some(Pop::Slash) => {
+                let t = self.input.read(cx).text();
+                let q = t.strip_prefix('/').unwrap_or("").to_lowercase();
+                let mut v = vec![];
+                // Options are found by typing too, by the names Claude Code gives them.
+                let mut all = vec![e("attach", "Attach file…", "", false, Do::Attach), e("mention", "Mention a file from this project…", "", false, Do::Mention), e("add", "New conversation", "", false, Do::Fresh), e("sparkle", "Switch model or effort…", &self.model_name(), false, Do::Show(Pop::Models)), e("shield", "Change what Claude may do…", MODES[self.mode].1, false, Do::Show(Pop::Modes)), e("history", "Past conversations…", "", false, Do::Show(Pop::Sessions))];
+                if q.is_empty() { all[0].head = Some("Context"); all[3].head = Some("Options"); v = all; }
+                else {
+                    let names = ["attach file image", "mention file", "new conversation clear", "switch model effort", "permissions mode plan", "past conversations resume history"];
+                    v = all.into_iter().zip(names).filter(|(_, n)| n.split(' ').any(|w| w.starts_with(&q))).map(|(e, _)| e).collect();
+                    if let Some(x) = v.first_mut() { x.head = Some("Options"); }
                 }
+                let mut c: Vec<(i32, Entry)> = offers().1.iter().filter_map(|c| { let n = c["name"].as_str()?; if n.starts_with("__") { return None; } let s = if q.is_empty() { 0 } else { crate::editor::fuzzy(&q, &n.to_lowercase())? }; Some((s, e("terminal", &format!("/{n}"), c["description"].as_str().unwrap_or(""), false, Do::Command(n.into())))) }).collect();
+                c.sort_by_key(|c| -c.0);
+                let n = v.len();
+                v.extend(c.into_iter().map(|c| c.1));
+                if let Some(x) = v.get_mut(n) { x.head = Some("Commands"); }
+                v
+            }
+            Some(Pop::Files) => {
+                let (t, at) = self.text_at(cx);
+                let q = mention(&t, at).map_or(String::new(), |m| m.1.to_lowercase());
+                let mut v: Vec<(i32, &String)> = self.files.iter().flat_map(|f| f.iter()).filter_map(|f| Some((if q.is_empty() { -(f.len() as i32) } else { crate::editor::fuzzy(&q, &f.to_lowercase())? }, f))).collect();
+                v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
+                v.into_iter().take(40).map(|(_, f)| { let p = f.trim_end_matches('/'); let (d, n) = p.rsplit_once('/').unwrap_or(("", p)); e(if f.ends_with('/') { "folder" } else { "file" }, n, d, false, Do::File(f.clone())) }).collect()
+            }
+            Some(Pop::Sessions) => {
+                let q = self.find.read(cx).text().to_lowercase();
+                let mut last = "";
+                self.history.iter().flatten().filter(|p| q.is_empty() || p.title.to_lowercase().contains(q.trim())).map(|p| {
+                    let days = p.when.elapsed().map_or(0, |d| d.as_secs() / 86400);
+                    let h = match days { 0 => "Last 24 hours", 1..7 => "Last 7 days", 7..30 => "Last 30 days", _ => "Older" };
+                    Entry { head: (h != std::mem::replace(&mut last, h)).then_some(h), icon: "comment-discussion", label: p.title.clone(), detail: ago(p.when), on: self.session.as_deref() == Some(&p.id), act: Do::Session(p.id.clone(), p.title.clone()) }
+                }).collect()
             }
         };
-        // New messages settle in rather than appear.
-        if self.busy && i + 1 == self.msgs.len() && config::Settings::get(cx).motion() { return body.with_animation(("in", i), Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()), |d, t| d.opacity(0.2 + 0.8 * t)).into_any_element(); }
-        body.into_any_element()
+        v.truncate(140);
+        v
+    }
+    pub fn pop_step(&mut self, by: isize, cx: &mut Context<Self>) { let n = self.entries(cx).len(); if n > 0 { self.at = (self.at as isize + by).rem_euclid(n as isize) as usize; self.pop_scroll.scroll_to_item(self.at); } cx.notify(); }
+    pub fn pop_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.entries(cx).get(self.at).cloned() { Some(e) => self.act(e.act, window, cx), None => { let t = self.input.read(cx).text(); if self.pop == Some(Pop::Slash) && t.len() > 1 { self.send(cx) } } }
+    }
+    pub fn act(&mut self, d: Do, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop = None;
+        let slash = self.input.read(cx).text() == "/";
+        if slash && !matches!(d, Do::Command(_)) { self.input.update(cx, |e, cx| e.set_text("", cx)); }
+        match d {
+            Do::Mode(m) => self.set_mode(m, cx),
+            Do::Model(m) => { self.want = if m == "default" { String::new() } else { m.clone() }; if self.busy { self.control(json!({"subtype":"set_model","model":m})); self.stale = true; } else { self.let_go(); } }
+            Do::Effort(l) => { self.effort = l; if self.busy { self.stale = true; } else { self.let_go(); } }
+            Do::Command(c) => self.put_text(format!("/{c} "), usize::MAX, cx),
+            Do::File(f) => { let (t, at) = self.text_at(cx); let i = mention(&t, at).map_or(at, |m| m.0); let c: Vec<char> = t.chars().collect(); let word = format!("@{f} "); let to = i + word.chars().count(); self.put_text(c[..i].iter().collect::<String>() + &word + &c[at..].iter().collect::<String>(), to, cx); }
+            Do::Session(id, title) => return self.resume(id, title, window, cx),
+            Do::Attach => self.pick_files(cx),
+            Do::Mention => { let (t, at) = self.text_at(cx); let c: Vec<char> = t.chars().collect(); let gap = at > 0 && !c[at - 1].is_whitespace(); let word = if gap { " @" } else { "@" }; self.put_text(c[..at].iter().collect::<String>() + word + &c[at..].iter().collect::<String>(), at + word.len(), cx); self.typed_in(cx); }
+            Do::Fresh => return self.fresh(window, cx),
+            // What was typed to find this isn't part of a message.
+            Do::Show(p) => { if self.pop == Some(Pop::Slash) { self.pop = None; self.input.update(cx, |e, cx| e.set_text("", cx)); } return self.open_pop(p, window, cx) }
+        }
+        self.focus(window, cx);
+    }
+    fn put_text(&mut self, t: String, at: usize, cx: &mut Context<Self>) { let n = t.chars().count().min(at); self.input.update(cx, |e, cx| { e.set_text(&t, cx); e.sels = vec![crate::buffer::Sel::new(n, n)]; cx.notify(); }); }
+    /// Adds a mention to what is being written.
+    pub fn mention_file(&mut self, m: String, cx: &mut Context<Self>) { let t = self.input.read(cx).text(); let t = if t.is_empty() || t.ends_with(char::is_whitespace) { t } else { t + " " }; self.put_text(format!("{t}@{m} "), usize::MAX, cx); }
+
+    // ---- files and pictures ----
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn(async move |this, cx| if let Ok(Ok(Some(v))) = ask.await { let _ = this.update(cx, |c, cx| c.attach(v, cx)); }).detach();
+    }
+    /// Pictures go along with the message; other files are mentioned, and Claude reads them itself.
+    pub fn attach(&mut self, v: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for p in v {
+            let f = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() { "png" => Some(ImageFormat::Png), "jpg" | "jpeg" => Some(ImageFormat::Jpeg), "gif" => Some(ImageFormat::Gif), "webp" => Some(ImageFormat::Webp), _ => None };
+            match f { Some(f) => match std::fs::read(&p) { Ok(b) => self.add_image(Image::from_bytes(f, b), cx), Err(e) => cx.emit(Out::Say(e.to_string())) }, None => { let m = p.strip_prefix(&self.cwd).unwrap_or(&p).display().to_string(); self.mention_file(m, cx) } }
+        }
+        cx.notify();
+    }
+    fn add_image(&mut self, i: Image, cx: &mut Context<Self>) {
+        if !matches!(i.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) { return cx.emit(Out::Say("Claude can look at PNG, JPEG, GIF and WebP pictures".into())); }
+        if i.bytes.len() > 5 << 20 { return cx.emit(Out::Say("That picture is over 5 MB, more than Claude takes".into())); }
+        self.images.push(Arc::new(i));
+        cx.notify();
+    }
+    /// Takes a picture or files from the clipboard. False if it holds neither, so that text is pasted as usual.
+    pub fn paste(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(c) = cx.read_from_clipboard() else { return false };
+        let mut took = false;
+        for e in c.into_entries() { match e { ClipboardEntry::Image(i) => { self.add_image(i, cx); took = true; } ClipboardEntry::ExternalPaths(p) => { self.attach(p.paths().to_vec(), cx); took = true; } _ => {} } }
+        took
     }
 }
-fn diff_view(d: &[(char, String)], max: usize, u: &Ui) -> Div {
-    let more = d.len().saturating_sub(max);
-    div().border_t_1().border_color(u.border).py(px(4.)).font_family("Geist Mono").text_size(px(11.5)).line_height(px(17.)).overflow_hidden().children(d.iter().take(max).map(|(k, t)| {
-        let (bg, fg) = match k { '+' => (u.added.opacity(0.13), u.fg), '-' => (u.deleted.opacity(0.14), u.fg), _ => (transparent_black(), u.dim) };
-        div().flex().bg(bg).text_color(fg).whitespace_nowrap().child(div().w(px(20.)).flex_none().text_center().text_color(match k { '+' => u.added, '-' => u.deleted, _ => u.dim }).child(match k { '+' => "+", '-' => "−", _ => " " })).child(SharedString::from(t.replace('\t', "    ")))
-    })).when(more > 0, |x| x.child(div().px(px(20.)).text_color(u.dim).child(format!("{more} more lines"))))
+impl Touched {
+    /// Takes Claude's patches back out of the file as it is now, the newest first.
+    fn work_back(&mut self) {
+        if self.was != Was::Unknown || self.later.is_empty() { return; }
+        let Ok(now) = std::fs::read_to_string(&self.path) else { return };
+        if let Some(t) = self.later.iter().rev().try_fold(now, |t, p| hunks::unpatch(&t, p)) { self.was = Was::Text(t); self.later.clear(); }
+    }
 }
 pub fn ago(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..60 => "now".into(), 60..3600 => format!("{} min", s / 60), 3600..86400 => format!("{} h", s / 3600), _ => format!("{} d", s / 86400) } }
-
-impl Render for Claude {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("claude");
-        let u = ui(cx);
-        let head = |id: &'static str, ic: &'static str, t: &'static str| div().id(id).p(px(5.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 15., u.dim)).tooltip(tip(t));
-        let empty = self.msgs.is_empty();
-        let middle = if let Some(h) = &self.history {
-            div().id("past").flex_1().min_h_0().overflow_y_scroll().p(px(8.)).when(h.is_empty(), |d| d.child(div().p(px(12.)).text_color(u.dim).child("No conversations in this folder yet"))).children(h.iter().enumerate().map(|(i, p)| {
-                let (id, title) = (p.id.clone(), p.title.clone());
-                div().id(("option", i)).flex().gap(px(8.)).items_center().px(px(9.)).h(px(32.)).rounded(px(6.)).hover(|s| s.bg(u.hover)).child(icon("comment-discussion", 14., u.dim)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(p.title.clone()))).child(div().flex_none().text_size(px(11.5)).text_color(u.dim).child(ago(p.when)))
-                    .on_click(cx.listener(move |c, _, w, cx| c.resume(id.clone(), title.clone(), w, cx)))
-            })).into_any_element()
-        } else if empty {
-            let missing = self.installed == Some(false);
-            div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap(px(10.)).px(px(28.)).child(self.comet.clone())
-                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(if missing { "Claude Code isn't installed" } else { "What shall we make?" }))
-                .child(div().text_center().text_size(px(12.5)).line_height(px(18.)).text_color(u.dim).child(if missing { "Kalpa Code uses the claude program from Anthropic." } else { "Claude can read this workspace, edit it and run commands. You approve what it changes." }))
-                .when(missing, |d| d.child(div().id("install").mt(px(6.)).px(px(14.)).h(px(28.)).flex().items_center().rounded(px(6.)).bg(u.button).text_color(u.button_fg).hover(|s| s.bg(u.button_hover)).child("Install in the terminal").on_click(cx.listener(|_, _, _, cx| cx.emit(Out::Install)))))
-                .into_any_element()
-        } else { div().flex_1().min_h_0().child(list(self.list.clone(), cx.processor(|c: &mut Self, i, w, cx| c.row(i, w, cx))).size_full()).into_any_element() };
-        let mode = MODES[self.mode];
-        let chip = self.context.file.as_ref().map(|f| { let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned(); match self.context.lines { Some((a, z)) if a != z => format!("{n} {a}–{z}"), Some((a, _)) => format!("{n} {a}"), None => n } });
-        let has = !self.input.read(cx).text().trim().is_empty();
-        let busy = self.busy;
-        let secs = self.since.elapsed().as_secs();
-        let model = self.model.trim_start_matches("claude-").split('[').next().unwrap_or("").to_string();
-        div().size_full().flex().flex_col().bg(u.side_bg).text_color(u.side_fg).text_size(px(13.)).font_family("Geist")
-            .child(div().flex().flex_none().items_center().gap(px(2.)).h(px(36.)).pl(px(14.)).pr(px(6.)).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(if self.title.is_empty() { "Claude Code".into() } else { self.title.clone() })))
-                .child(head("hist", "history", "Past conversations").on_click(cx.listener(|c, _, _, cx| c.open_history(cx)))).child(head("new", "add", "New conversation").on_click(cx.listener(|c, _, w, cx| c.fresh(w, cx)))))
-            .child(middle)
-            .when(busy, |d| d.child(div().flex_none().flex().items_center().gap(px(7.)).px(px(14.)).h(px(24.)).text_size(px(12.)).text_color(u.dim).when(!empty, |d| d.child(div().size(px(20.)).child(self.tiny.clone()))).child(if self.msgs.iter().any(|m| matches!(m, Msg::Ask { answer: None, .. })) { "Waiting for you".into() } else if secs > 4 { format!("Working, {secs} s") } else { "Working".to_string() })))
-            .child(div().flex_none().p(px(10.)).pt(px(6.)).child(div().rounded(px(11.)).border_1().border_color(if has { u.accent.opacity(0.6) } else { u.input_border }).bg(u.input_bg)
-                .child(div().px(px(11.)).pt(px(9.)).pb(px(5.)).child(self.input.clone()))
-                .child(div().flex().items_center().gap(px(4.)).px(px(6.)).pb(px(6.)).text_size(px(11.5)).text_color(u.dim)
-                    .child(div().id("mode").flex().flex_none().items_center().gap(px(5.)).px(px(6.)).h(px(22.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(mode.2, 13., u.dim)).child(mode.1).tooltip(tip("How Claude may change files. Click to switch")).on_click(cx.listener(|c, _, _, cx| c.cycle_mode(cx))))
-                    .when_some(chip, |d, c| d.child(div().id("ctx").flex().min_w_0().items_center().gap(px(5.)).px(px(6.)).h(px(22.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).when(!self.share, |d| d.opacity(0.5)).child(icon(if self.share { "eye" } else { "eye-closed" }, 13., u.dim)).child(div().truncate().child(SharedString::from(c))).tooltip(tip("Tell Claude what you have open")).on_click(cx.listener(|c, _, _, cx| { c.share = !c.share; cx.notify(); }))))
-                    .child(div().flex_1().min_w(px(4.)).truncate().text_right().child(SharedString::from(model)))
-                    .child(div().id("go").flex_none().size(px(24.)).rounded(px(7.)).flex().items_center().justify_center().map(|d| if busy && !has { d.bg(u.active).hover(|s| s.bg(u.hover)).child(icon("debug-stop", 14., u.text)).tooltip(tip("Stop")).on_click(cx.listener(|c, _, _, cx| c.stop(cx))) }
-                        else { d.bg(if has { u.button } else { u.active }).child(icon("arrow-up", 14., if has { u.button_fg } else { u.dim })).tooltip(tip("Send")).on_click(cx.listener(|c, _, _, cx| c.send(cx))) })))))
-    }
-}
 impl Drop for Claude { fn drop(&mut self) { self.proc = None; } }
+
+/// "claude-haiku-5-5-20260101" as people say it.
+fn plain_model(m: &str) -> String {
+    let m = m.trim_start_matches("claude-").split('[').next().unwrap_or("");
+    let (name, n) = m.split_once('-').unwrap_or((m, ""));
+    let mut c = name.chars();
+    let name = c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str());
+    let n: Vec<&str> = n.split('-').filter(|p| !p.is_empty() && p.len() < 4).collect();
+    format!("{name} {}", n.join(".")).trim().into()
+}
+
+/// What Claude is told when only some of an edit was accepted.
+fn left_out(a: &Ask) -> Option<String> {
+    let v: Vec<String> = a.parts.iter().zip(&a.keep).filter(|(_, k)| !**k).map(|(p, _)| p.iter().map(|(k, t)| format!("{k}{t}")).collect::<Vec<_>>().join("\n")).collect();
+    (!v.is_empty()).then(|| format!("The user accepted only part of this edit. {} of its {} changes were left out, so the file does NOT contain them and those lines are as they were. Don't make them again unless asked. Left out:\n{}", v.len(), a.parts.len(), v.join("\n…\n")))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn model_names_read_well() { assert_eq!((&*plain_model("claude-haiku-5-5"), &*plain_model("claude-sonnet-5-20260101"), &*plain_model("")), ("Haiku 5.5", "Sonnet 5", "")); }
     #[test]
     fn finds_what_was_typed() {
         assert_eq!(typed(&json!({"message":{"content":[{"type":"text","text":"<ide_context>x</ide_context>"},{"type":"text","text":" fix it "}]}})).unwrap(), "fix it");
@@ -454,4 +770,19 @@ mod tests {
     }
     #[test]
     fn diffs() { assert_eq!(edit_lines("Edit", &json!({"old_string":"a\nb","new_string":"a\nc"})), vec![(' ', "a".into()), ('-', "b".into()), ('+', "c".into())]); }
+    #[test]
+    fn finds_mentions() {
+        assert_eq!(mention("see @src/ma", 11), Some((4, "src/ma".into())));
+        assert_eq!(mention("see @src/ma now", 15), None);
+        assert_eq!(mention("me@home", 7), None);
+    }
+    fn ask(tool: &str, suggest: Value, keep: Vec<bool>) -> Ask { Ask { req: "r".into(), tool: tool.into(), input: json!({}), suggest, answer: None, picks: HashMap::new(), pairs: vec![], parts: vec![], keep, of: String::new() } }
+    #[test]
+    fn answers_say_what_they_do() {
+        let t = |a: &Ask| Claude::replies(a).into_iter().map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(t(&ask("Edit", json!([{"type":"setMode","mode":"acceptEdits"}]), vec![true, true])), ["Yes", "Yes, and allow all edits this session", "No"]);
+        assert_eq!(t(&ask("Edit", json!([{"type":"setMode","mode":"acceptEdits"}]), vec![true, false])), ["Yes, make 1 of the 2 changes", "No"]);
+        assert_eq!(t(&ask("Bash", json!([{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git *"}]}]), vec![]))[1], "Yes, and don't ask again for git *");
+        assert_eq!(Claude::replies(&ask("ExitPlanMode", json!([]), vec![]))[0].0, Reply::AutoEdits);
+    }
 }

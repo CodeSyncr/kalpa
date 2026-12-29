@@ -180,9 +180,17 @@ impl Workspace {
         let ms = if motion { 170 } else { 1 };
         Some(deferred(div().absolute().top(px(6.)).left_0().right_0().flex().justify_center().px(px(20.)).child(card.with_animation("pal-in", Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mt(px(-10. * (1. - t)))))).with_priority(1))
     }
+    /// Mentions the open file, and the lines selected in it, in the message being written.
     pub fn ask_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Claude's panel already knows the selection; it only needs the keyboard.
+        let m = self.editor().and_then(|e| { let r = e.read(cx); let b = r.buf.borrow(); let p = self.relative(b.path.as_ref()?); let s = *r.sels.last()?; let (a, z) = b.lines_of(s.start(), s.end()); Some(if s.is_empty() { p } else if a == z { format!("{p}#L{a}") } else { format!("{p}#L{a}-{z}") }) });
         self.focus_claude(&FocusClaude, window, cx);
-        let _ = claude::MODES;
+        let c = if let Some(Tab::Claude(c)) = self.tab() { Some(c.clone()) } else { self.claude.clone() };
+        if let (Some(m), Some(c)) = (m, c) { c.update(cx, |c, cx| c.mention_file(m, cx)); }
+    }
+    /// Sends Claude something to do, in the panel.
+    pub fn ask_claude(&mut self, t: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_claude(&FocusClaude, window, cx);
+        let c = if let Some(Tab::Claude(c)) = self.tab() { Some(c.clone()) } else { self.claude.clone() };
+        if let Some(c) = c { c.update(cx, |c, cx| if c.asking().is_some() { cx.emit(claude::Out::Say("Claude is waiting for an answer first".into())) } else { c.say(t, cx) }); }
     }
 }
