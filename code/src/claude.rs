@@ -5,7 +5,7 @@ use base64::Engine;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime}};
 
 /// How long the program may sit idle before it is let go. The conversation carries on from disk.
 const LINGER: Duration = Duration::from_secs(300);
@@ -20,6 +20,10 @@ pub const MODES: [(&str, &str, &str, &str); 4] = [
 static OFFERS: Mutex<(Vec<Value>, Vec<Value>)> = Mutex::new((vec![], vec![]));
 pub fn offers() -> (Vec<Value>, Vec<Value>) { OFFERS.lock().unwrap().clone() }
 
+#[path = "claude_sync.rs"]
+mod sync;
+
+#[derive(Clone)]
 pub enum Msg {
     User(String, Vec<Arc<Image>>),
     Text(Vec<Block>, String),
@@ -29,11 +33,14 @@ pub enum Msg {
     Note(String, bool),
 }
 /// Something Claude wants a yes for. `parts` are the separate changes of an edit, and `keep` those to make.
+#[derive(Clone)]
 pub struct Ask { req: String, pub tool: String, pub input: Value, pub suggest: Value, pub answer: Option<&'static str>, pub picks: HashMap<String, Vec<String>>, pub pairs: Vec<(String, String)>, pub parts: Vec<Lines>, pub keep: Vec<bool>, of: String }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Reply { Yes, Always, AutoEdits, No }
 
-struct Proc { child: Child, tx: std::sync::mpsc::Sender<Value> }
+/// The running program. What it says goes to whoever has the `seat`.
+struct Proc { child: Child, tx: std::sync::mpsc::Sender<Value>, run: u64, seat: Rc<RefCell<WeakEntity<Claude>>> }
+static RUNS: AtomicU64 = AtomicU64::new(0);
 impl Drop for Proc { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
 
 #[derive(Clone, Default)]
@@ -47,6 +54,7 @@ pub struct Past { pub id: String, pub title: String, pub when: SystemTime, pub g
 pub enum Naming { Talk(String), Group(String), Regroup(String) }
 
 /// A file Claude changed in this conversation and what it held before. `later` are patches still to be taken back out to know that.
+#[derive(Clone)]
 pub struct Touched { pub path: PathBuf, pub was: Was, later: Vec<Value>, pub count: (usize, usize) }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Was { New, Text(String), Unknown }
@@ -61,14 +69,16 @@ pub struct Entry { pub head: Option<String>, /// The head is a group's name.
     pub grouped: bool, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
 
 pub struct Claude {
-    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, runs: u64, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
+    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
     pub mode: usize, mode_was: usize, pub model: String, pub want: String, pub effort: String, stale: bool, pub used: (u64, u64), spoke: bool,
     pub input: Entity<Editor>, pub find: Entity<Editor>, pub instead: Entity<Editor>, pub ask_focus: FocusHandle, pub choice: usize, pub grab: bool,
     pub list: ListState, pub comet: Entity<Comet>, pub tiny: Entity<Comet>, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
     pub pop: Option<Pop>, pub at: usize, pub pop_scroll: ScrollHandle, pub history: Option<Vec<Past>>, files: Option<Rc<Vec<String>>>, /// Whether the ones put away are listed.
     pub away: bool, pub naming: Option<Naming>, pub name: Entity<Editor>, name_later: Option<String>,
     pub changed: Vec<Touched>, pub reviewing: bool, sent: Vec<String>, recall: usize, pub title: String, pub installed: Option<bool>, /// In a tab of its own rather than the panel.
-    pub tab: bool, _idle: Option<Task<()>>, _tick: Option<Task<()>>, _subs: Vec<Subscription>,
+    pub tab: bool, me: EntityId, /// Whose messages these are, when another window leads.
+    follows: Option<EntityId>, /// The first message the others don't have as it is now.
+    dirty: Cell<usize>, refiled: bool, due: bool, jump: bool, _idle: Option<Task<()>>, _tick: Option<Task<()>>, _subs: Vec<Subscription>,
 }
 
 /// What a call is named and about: "Bash", and the command's purpose.
@@ -134,14 +144,14 @@ impl Claude {
             EdEvent::Up => c.old(1, cx), EdEvent::Down => c.old(-1, cx),
             _ => {}
         }), cx.subscribe(&find, |c: &mut Self, _, e, cx| if let EdEvent::Changed = e { c.at = 0; cx.notify(); }),
-        cx.subscribe(&instead, |c: &mut Self, _, e, cx| match e { EdEvent::Submit => c.say_instead(cx), EdEvent::Cancel => c.reply(Reply::No, cx), EdEvent::Changed => cx.notify(), _ => {} })];
+        cx.subscribe(&instead, |c: &mut Self, _, e, cx| match e { EdEvent::Submit => c.say_instead(cx), EdEvent::Cancel => c.reply(Reply::No, cx), EdEvent::Changed => cx.notify(), _ => {} }), Self::enlist(cx)];
         let look = cx.background_spawn(async { config::which("claude").is_some() });
         cx.spawn(async move |this, cx| { let ok = look.await; let _ = this.update(cx, |c, cx| { c.installed = Some(ok); cx.notify(); }); }).detach();
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Claude { cwd, extra, proc: None, runs: 0, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: String::new(), want: String::new(), effort: String::new(), stale: false, used: (0, 0), spoke: false,
+        Claude { cwd, extra, proc: None, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: String::new(), want: String::new(), effort: String::new(), stale: false, used: (0, 0), spoke: false,
             away: false, naming: None, name, name_later: None, input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, comet, tiny, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
-            changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, _idle: None, _tick: None, _subs: subs }
+            changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, me: cx.entity_id(), follows: None, dirty: Cell::new(usize::MAX), refiled: false, due: false, jump: false, _idle: None, _tick: None, _subs: subs }
     }
     fn old(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.recall as isize + by;
@@ -154,7 +164,8 @@ impl Claude {
         // Thinking is over once anything follows it.
         if let Some(Msg::Thought { since, took, .. }) = self.msgs.last_mut() { took.get_or_insert(since.elapsed().as_secs()); }
         let n = self.msgs.len(); self.msgs.push(m); self.list.splice(n..n, 1);
-        if n > 0 { self.touch(n - 1); }
+        self.dirty.set(self.dirty.get().min(n));
+        if n > 0 { self.edited(n - 1); }
     }
     pub fn touch(&self, i: usize) { self.list.remeasure_items(i..i + 1); }
 
@@ -182,29 +193,32 @@ impl Claude {
             let e = errs.join().unwrap_or_default();
             let _ = otx.unbounded_send(json!({"type":"_gone","error": e.iter().rev().take(4).rev().cloned().collect::<Vec<_>>().join("\n")}));
         });
-        self.runs += 1;
-        let run = self.runs;
-        cx.spawn(async move |this, cx| {
+        let run = RUNS.fetch_add(1, Ordering::Relaxed);
+        let seat = Rc::new(RefCell::new(cx.weak_entity()));
+        let to = seat.clone();
+        cx.spawn(async move |_, cx| {
             while let Some(v) = orx.next().await {
                 let mut batch = vec![v];
                 cx.background_executor().timer(Duration::from_millis(24)).await;
                 while let Ok(v) = orx.try_recv() { batch.push(v); }
-                let ok = this.update(cx, |c, cx| { if c.runs == run { for v in batch { c.hear(v, cx); } cx.notify(); } });
+                let this = to.borrow().clone();
+                let ok = this.update(cx, |c, cx| { if c.proc.as_ref().is_some_and(|p| p.run == run) { for v in batch { c.hear(v, cx); } c.share(cx); cx.notify(); } });
                 if ok.is_err() { return; }
             }
         }).detach();
         let _ = tx.send(json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","hooks":{"PostToolUse":[{"matcher":"Edit|MultiEdit|Write","hookCallbackIds":["edited"]}]}}}));
         self.stale = false;
-        self.proc = Some(Proc { child, tx });
+        self.follows = None;
+        self.proc = Some(Proc { child, tx, run, seat });
         Ok(())
     }
     fn tell(&self, v: Value) { if let Some(p) = &self.proc { let _ = p.tx.send(v); } }
     fn control(&mut self, req: Value) { self.asked += 1; let id = format!("k{}", self.asked); self.tell(json!({"type":"control_request","request_id":id,"request":req})); }
 
     /// Lets the program go; the next message starts it again where the conversation was.
-    fn let_go(&mut self) { self.runs += 1; self.proc = None; self.stale = false; }
+    fn let_go(&mut self) { self.proc = None; self.stale = false; }
     /// The models and commands come from the program, so it has to run to list them.
-    fn know(&mut self, cx: &mut Context<Self>) { if self.proc.is_none() && OFFERS.lock().unwrap().0.is_empty() { if let Err(e) = self.start(cx) { cx.emit(Out::Say(e.to_string())); } self.rest(cx); } }
+    fn know(&mut self, cx: &mut Context<Self>) { if self.proc.is_none() && self.leader(cx).is_none() && OFFERS.lock().unwrap().0.is_empty() { if let Err(e) = self.start(cx) { cx.emit(Out::Say(e.to_string())); } self.rest(cx); } }
     fn rest(&mut self, cx: &mut Context<Self>) {
         self._idle = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LINGER).await;
@@ -224,26 +238,39 @@ impl Claude {
         if let Some(t) = text.strip_prefix("/rename ").and_then(crate::talks::tidy) { return self.rename_this(t, cx); }
         // What is taken up again isn't put away any more.
         if let Some(id) = &self.session && crate::talks::marks().get(id).is_some_and(|m| m.away) { let _ = crate::talks::mark([id.as_str()], |m| m.away = false); }
-        if self.proc.is_none() && let Err(e) = self.start(cx) { self.push(Msg::Note(e.to_string(), true)); self.input.update(cx, |i, cx| i.set_text(&text, cx)); cx.notify(); return; }
+        self.sent.push(text.clone());
+        self.recall = 0;
+        let (images, about, share) = (std::mem::take(&mut self.images), self.context.clone(), self.share);
+        // Where it already runs in another window, it is said there.
+        if let Some(p) = self.leader(cx) { self.jump = true; p.update(cx, |p, cx| p.put(text, images, about, share, cx)); return cx.notify(); }
+        if self.proc.is_none() && let Err(e) = self.start(cx) {
+            self.push(Msg::Note(e.to_string(), true));
+            self.dirty.set(usize::MAX);
+            self.images = images;
+            self.input.update(cx, |i, cx| i.set_text(&text, cx));
+            return cx.notify();
+        }
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.put(text, images, about, share, cx);
+        self.list.scroll_to_end();
+    }
+    /// Gives the program a message and what goes with it.
+    fn put(&mut self, text: String, images: Vec<Arc<Image>>, about: Context_, share: bool, cx: &mut Context<Self>) {
         self._idle = None;
-        let images = std::mem::take(&mut self.images);
         let mut content = vec![];
-        if self.share && let Some(f) = &self.context.file && !text.starts_with('/') {
+        if share && let Some(f) = &about.file && !text.starts_with('/') {
             let mut s = format!("<ide_context>The user has {} open in Kalpa Code.", f.display());
-            if let Some((a, z)) = self.context.lines { s += &format!(" They selected lines {a} to {z}:\n{}", self.context.text.chars().take(8000).collect::<String>()); }
+            if let Some((a, z)) = about.lines { s += &format!(" They selected lines {a} to {z}:\n{}", about.text.chars().take(8000).collect::<String>()); }
             content.push(json!({"type":"text","text": s + "</ide_context>"}));
         }
         for i in &images { content.push(json!({"type":"image","source":{"type":"base64","media_type":i.format.mime_type(),"data":base64::engine::general_purpose::STANDARD.encode(&i.bytes)}})); }
         if !text.is_empty() { content.push(json!({"type":"text","text":text})); }
         self.tell(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}));
         if self.title.is_empty() { self.title = if text.is_empty() { "Picture".into() } else { text.lines().next().unwrap_or("").chars().take(60).collect() }; }
-        self.sent.push(text.clone());
-        self.recall = 0;
         self.spoke = false;
         self.push(Msg::User(text, images));
-        self.list.set_follow_mode(FollowMode::Tail);
-        self.list.scroll_to_end();
         self.set_busy(true, cx);
+        self.share(cx);
     }
     fn set_busy(&mut self, on: bool, cx: &mut Context<Self>) {
         if on != self.busy { self.since = Instant::now(); }
@@ -263,12 +290,24 @@ impl Claude {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if self.pop.take().is_some() { return cx.notify(); }
         if !self.busy { return; }
-        for m in &mut self.msgs { if let Msg::Ask(a) = m { a.answer.get_or_insert("Stopped"); } }
+        if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.halt(cx)); }
+        self.halt(cx);
+    }
+    fn halt(&mut self, cx: &mut Context<Self>) {
+        self.drop_asks("Stopped", |_| true);
         self.control(json!({"subtype":"interrupt"}));
+        self.share(cx);
         cx.notify();
     }
+    /// Questions that don't need an answer any more.
+    fn drop_asks(&mut self, why: &'static str, which: impl Fn(&Ask) -> bool) {
+        for (k, m) in self.msgs.iter_mut().enumerate() { if let Msg::Ask(a) = m && a.answer.is_none() && which(a) { a.answer = Some(why); self.dirty.set(self.dirty.get().min(k)); } }
+    }
     pub fn fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hand_over(cx);
         self.let_go();
+        (self.follows, self.name_later) = (None, None);
+        self.dirty.set(usize::MAX);
         (self.session, self.live, self.pop) = (None, None, None);
         self.title.clear();
         self.msgs.clear();
@@ -283,9 +322,25 @@ impl Claude {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { let f = if self.asking().is_some() { self.ask_focus.clone() } else { self.input.read(cx).focus.clone() }; window.focus(&f, cx); cx.notify(); }
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool { self.ask_focus.is_focused(window) || [&self.input, &self.find, &self.instead].iter().any(|e| e.read(cx).focus.is_focused(window)) }
     pub fn set_mode(&mut self, m: usize, cx: &mut Context<Self>) {
+        if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.set_mode(m, cx)); }
         self.mode_was = self.mode;
         self.mode = m;
+        self.share(cx);
         self.control(json!({"subtype":"set_permission_mode","mode":MODES[m].0}));
+        cx.notify();
+    }
+    fn set_model(&mut self, m: String, cx: &mut Context<Self>) {
+        if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.set_model(m, cx)); }
+        self.want = if m == "default" { String::new() } else { m.clone() };
+        if self.busy { self.control(json!({"subtype":"set_model","model":m})); self.stale = true; } else { self.let_go(); }
+        self.share(cx);
+        cx.notify();
+    }
+    fn set_effort(&mut self, l: String, cx: &mut Context<Self>) {
+        if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.set_effort(l, cx)); }
+        self.effort = l;
+        if self.busy { self.stale = true; } else { self.let_go(); }
+        self.share(cx);
         cx.notify();
     }
     pub fn cycle_mode(&mut self, cx: &mut Context<Self>) { let n = if self.can_auto() { 4 } else { 3 }; self.set_mode((self.mode + 1) % n, cx); }
@@ -306,7 +361,7 @@ impl Claude {
             "system" => {
                 if let Some(m) = v["permissionMode"].as_str().and_then(mode_at) { self.mode = m; }
                 if v["subtype"] == "init" {
-                    self.session = v["session_id"].as_str().map(String::from);
+                    if let Some(s) = v["session_id"].as_str() { self.known_as(s, cx); }
                     self.model = v["model"].as_str().unwrap_or("").into();
                 }
             }
@@ -334,7 +389,7 @@ impl Claude {
                             Some(Msg::Thought { text, .. }) => if let Some(t) = e["delta"]["thinking"].as_str() { text.push_str(t); },
                             _ => {}
                         }
-                        self.touch(i);
+                        self.edited(i);
                     },
                     _ => {}
                 }
@@ -354,10 +409,9 @@ impl Claude {
                 let parts: Vec<Lines> = pairs.iter().flat_map(|(a, b)| hunks::parts(a, b)).collect();
                 let keep = vec![true; parts.len()];
                 self.push(Msg::Ask(Ask { req: v["request_id"].as_str().unwrap_or("").into(), tool, input, suggest: r["permission_suggestions"].clone(), answer: None, picks: HashMap::new(), pairs, parts, keep, of: r["tool_use_id"].as_str().unwrap_or("").into() }));
-                let hint = if v["request"]["tool_name"] == "AskUserQuestion" { "Something else…" } else { "Tell Claude what to do instead" };
-                self.instead.update(cx, |e, _| e.placeholder = hint.into());
-                (self.choice, self.grab, self.pop) = (0, true, None);
-                cx.emit(Out::Busy);
+                self.pop = None;
+                // One that comes while another is up waits its turn.
+                if self.msgs.iter().filter(|m| matches!(m, Msg::Ask(a) if a.answer.is_none())).count() == 1 { self.asked_anew(cx); } else { cx.emit(Out::Busy); }
             }
             // After an edit Claude hears which parts of it were left out; otherwise he would think all of it was made.
             "control_request" if v["request"]["subtype"] == "hook_callback" => {
@@ -366,10 +420,10 @@ impl Claude {
                 let response = left.map_or(json!({}), |t| json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":t}}));
                 self.tell(json!({"type":"control_response","response":{"subtype":"success","request_id":v["request_id"],"response":response}}));
             }
-            "control_cancel_request" => { let id = v["request_id"].as_str().unwrap_or(""); for m in &mut self.msgs { if let Msg::Ask(a) = m && a.req == id { a.answer.get_or_insert("No longer needed"); } } }
+            "control_cancel_request" => { let id = v["request_id"].as_str().unwrap_or(""); self.drop_asks("No longer needed", |a| a.req == id); }
             "result" => {
                 self.live = None;
-                if let Some(s) = v["session_id"].as_str() { self.session = Some(s.into()); }
+                if let Some(s) = v["session_id"].as_str() { self.known_as(s, cx); }
                 if let Some(n) = v["modelUsage"].as_object().and_then(|m| m.iter().find(|(k, _)| **k == self.model).map(|x| x.1).or(m.values().next())).and_then(|m| m["contextWindow"].as_u64()) { self.used.1 = n; }
                 let said = v["result"].as_str().unwrap_or("").to_string();
                 if v["is_error"] == true || v["subtype"] != "success" {
@@ -397,12 +451,12 @@ impl Claude {
                 self.spoke = true;
                 let b = markdown::parse(&t);
                 // The finished text takes the place of the one that streamed in.
-                if let Some(i) = self.live.take() && let Some(Msg::Text(bs, s)) = self.msgs.get_mut(i) { (*bs, *s) = (b, t); return self.touch(i); }
+                if let Some(i) = self.live.take() && let Some(Msg::Text(bs, s)) = self.msgs.get_mut(i) { (*bs, *s) = (b, t); return self.edited(i); }
                 self.push(Msg::Text(b, t));
             }
             "thinking" => {
                 let t = c["thinking"].as_str().unwrap_or("").to_string();
-                if let Some(i) = self.live.take() && let Some(Msg::Thought { text, since, took, .. }) = self.msgs.get_mut(i) { if !t.is_empty() { *text = t; } took.get_or_insert(since.elapsed().as_secs()); return self.touch(i); }
+                if let Some(i) = self.live.take() && let Some(Msg::Thought { text, since, took, .. }) = self.msgs.get_mut(i) { if !t.is_empty() { *text = t; } took.get_or_insert(since.elapsed().as_secs()); return self.edited(i); }
                 if !t.is_empty() { self.push(Msg::Thought { text: t, open: false, since: Instant::now(), took: Some(0) }); }
             }
             "tool_use" => { self.live = None; self.spoke = true; self.push(Msg::Tool { id: c["id"].as_str().unwrap_or("").into(), name: c["name"].as_str().unwrap_or("").into(), input: c["input"].clone(), result: None, error: false, open: false }); }
@@ -418,7 +472,7 @@ impl Claude {
         if c["type"] != "tool_result" { return; }
         let of = c["tool_use_id"].as_str().unwrap_or("");
         let i = self.msgs.iter().rposition(|m| matches!(m, Msg::Tool { id, .. } if id == of));
-        if let Some(i) = i { if let Msg::Tool { result, error, .. } = &mut self.msgs[i] { let t = plain(&c["content"]); *result = Some(t.chars().take(20_000).collect()); *error = c["is_error"] == true; } self.touch(i); }
+        if let Some(i) = i { if let Msg::Tool { result, error, .. } = &mut self.msgs[i] { let t = plain(&c["content"]); *result = Some(t.chars().take(20_000).collect()); *error = c["is_error"] == true; } self.edited(i); }
     }
 
     // ---- what it asks ----
@@ -441,6 +495,8 @@ impl Claude {
     pub fn reply(&mut self, r: Reply, cx: &mut Context<Self>) { self.reply_with(r, None, cx); }
     fn reply_with(&mut self, r: Reply, why: Option<String>, cx: &mut Context<Self>) {
         let Some(i) = self.asking() else { return };
+        let Some(Msg::Ask(a)) = self.msgs.get(i) else { return };
+        if let Some(p) = self.leader(cx) { let (req, picks, keep) = (a.req.clone(), a.picks.clone(), a.keep.clone()); return p.update(cx, |p, cx| p.reply_from(&req, picks, keep, r, why, cx)); }
         let Some(Msg::Ask(a)) = self.msgs.get_mut(i) else { return };
         let none = !a.keep.is_empty() && !a.keep.iter().any(|k| *k);
         let r = if none { Reply::No } else { r };
@@ -463,11 +519,10 @@ impl Claude {
         self.tell(m);
         if let Some(m) = mode { self.mode = m; }
         // The timeline shows what is really made.
-        if let Some((of, new)) = changed { for (k, m) in self.msgs.iter_mut().enumerate() { if let Msg::Tool { id, input, .. } = m && *id == of { *input = new.clone(); self.list.remeasure_items(k..k + 1); } } }
-        self.touch(i);
-        self.instead.update(cx, |e, cx| e.set_text("", cx));
-        (self.choice, self.grab) = (0, true);
-        cx.emit(Out::Busy);
+        if let Some((of, new)) = changed { for (k, m) in self.msgs.iter_mut().enumerate() { if let Msg::Tool { id, input, .. } = m && *id == of { *input = new.clone(); self.list.remeasure_items(k..k + 1); self.dirty.set(self.dirty.get().min(k)); } } }
+        self.edited(i);
+        self.asked_anew(cx);
+        self.share(cx);
         cx.notify();
     }
     /// The line under the answers: other instructions, or an answer that isn't on the list.
@@ -517,13 +572,14 @@ impl Claude {
         });
         let t = &mut self.changed[i];
         if t.was == Was::Unknown { t.later.push(r["structuredPatch"].clone()); }
-        if now { t.work_back(); self.recount(cx); }
+        if now { t.work_back(); self.refiled = true; self.recount(cx); }
     }
     pub fn recount(&mut self, cx: &mut Context<Self>) {
         let v: Vec<(PathBuf, String)> = self.changed.iter().filter_map(|t| match &t.was { Was::New => Some((t.path.clone(), String::new())), Was::Text(s) => Some((t.path.clone(), s.clone())), Was::Unknown => None }).collect();
         let work = cx.background_spawn(async move { v.into_iter().map(|(p, was)| { let now = std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(); let n = hunks::count(&was, &now); (p, n) }).collect::<Vec<_>>() });
-        cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { for (p, n) in v { if let Some(t) = c.changed.iter_mut().find(|t| t.path == p) { t.count = n; } } cx.notify(); }); }).detach();
+        cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { for p in c.others(cx) { p.update(cx, |p, cx| p.counted(&v, cx)); } c.counted(&v, cx); }); }).detach();
     }
+    fn counted(&mut self, v: &[(PathBuf, (usize, usize))], cx: &mut Context<Self>) { for (p, n) in v { if let Some(t) = self.changed.iter_mut().find(|t| t.path == *p) { t.count = *n; } } cx.notify(); }
     /// Files that are different now from when the conversation began.
     pub fn review(&self) -> Vec<&Touched> { self.changed.iter().filter(|t| t.count != (0, 0) || t.was == Was::Unknown || t.was == Was::New && t.path.exists()).collect() }
     pub fn look_at_change(&self, p: &Path, cx: &mut Context<Self>) {
@@ -584,7 +640,7 @@ impl Claude {
             let f = file.clone();
             let Some(t) = cx.background_spawn(async move { named(&f) }).await else { continue };
             // Not if it was renamed, or another conversation was opened, in the meantime.
-            let _ = this.update(cx, |c, cx| if c.session.as_deref() == Some(&id) && c.name_later.is_none() && c.title == before && c.title != t { c.title = t; cx.notify(); });
+            let _ = this.update(cx, |c, cx| if c.session.as_deref() == Some(&id) && c.name_later.is_none() && c.title == before && c.title != t { c.title = t; c.share(cx); cx.notify(); });
         }).detach();
     }
     pub fn resume(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) { self.fresh(window, cx); self.reopen(id, title, cx); }
@@ -592,6 +648,7 @@ impl Claude {
     pub fn reopen(&mut self, id: String, title: String, cx: &mut Context<Self>) {
         let file = projects(&self.cwd).join(format!("{id}.jsonl"));
         (self.session, self.title) = (Some(id.clone()), title.clone());
+        if self.join(cx) { return; }
         let work = cx.background_spawn(async move {
             let title = if title.is_empty() { named(&file).unwrap_or_default() } else { title };
             let v: Vec<Value> = std::fs::File::open(file).map(|f| BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.contains("\"type\":\"user\"") || l.contains("\"type\":\"assistant\"")).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["isSidechain"] != true).collect()).unwrap_or_default();
@@ -610,6 +667,7 @@ impl Claude {
                         _ => {}
                     }
                 }
+                c.dirty.set(usize::MAX);
                 for t in &mut c.changed { t.work_back(); }
                 if !c.changed.is_empty() { c.recount(cx); }
                 c.list.scroll_to_end();
@@ -657,14 +715,14 @@ impl Claude {
     pub fn to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.pop = Some(Pop::Sessions); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); cx.notify(); }
     fn rename_this(&mut self, t: String, cx: &mut Context<Self>) {
         self.title = t.clone();
-        match &self.session { Some(id) if !self.busy => cx.emit(Out::Name(id.clone(), t)), _ => self.name_later = Some(t) }
+        match &self.session { Some(id) if !self.busy || self.proc.is_none() => cx.emit(Out::Name(id.clone(), t)), _ => self.name_later = Some(t) }
         cx.notify();
     }
     /// Takes a new name for the conversation that is open here. Says whether it has to wait: while the program
     /// runs it writes the name it knows, so it is let go first, and never in the middle of its work.
     pub fn take_name(&mut self, t: &str, cx: &mut Context<Self>) -> bool {
         self.title = t.into();
-        if self.busy { self.name_later = Some(t.into()); } else { self.let_go(); }
+        if self.busy { if self.proc.is_some() { self.name_later = Some(t.into()); } } else { self.let_go(); }
         cx.notify();
         self.busy
     }
@@ -776,8 +834,8 @@ impl Claude {
         if slash && !matches!(d, Do::Command(_)) { self.input.update(cx, |e, cx| e.set_text("", cx)); }
         match d {
             Do::Mode(m) => self.set_mode(m, cx),
-            Do::Model(m) => { self.want = if m == "default" { String::new() } else { m.clone() }; if self.busy { self.control(json!({"subtype":"set_model","model":m})); self.stale = true; } else { self.let_go(); } }
-            Do::Effort(l) => { self.effort = l; if self.busy { self.stale = true; } else { self.let_go(); } }
+            Do::Model(m) => self.set_model(m, cx),
+            Do::Effort(l) => self.set_effort(l, cx),
             Do::Command(c) => self.put_text(format!("/{c} "), usize::MAX, cx),
             Do::File(f) => { let (t, at) = self.text_at(cx); let i = mention(&t, at).map_or(at, |m| m.0); let c: Vec<char> = t.chars().collect(); let word = format!("@{f} "); let to = i + word.chars().count(); self.put_text(c[..i].iter().collect::<String>() + &word + &c[at..].iter().collect::<String>(), to, cx); }
             Do::Session(id, title) => return self.resume(id, title, window, cx),

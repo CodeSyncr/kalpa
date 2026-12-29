@@ -449,7 +449,7 @@ impl Workspace {
 
     pub fn close(&mut self, g: usize, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.groups.get(g).and_then(|g| g.tabs.get(i)).cloned() else { return };
-        if let Tab::Claude(c) = &t && c.read(cx).busy {
+        if let Tab::Claude(c) = &t && c.read(cx).stops(cx) {
             let c = c.clone();
             let ask = window.prompt(PromptLevel::Warning, "Claude is still working here", Some("Closing the tab stops it. The conversation stays in the list of past ones."), &["Stop and Close", "Cancel"], cx);
             cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, window, cx| { let at = w.groups.iter().enumerate().find_map(|(g, x)| x.tabs.iter().position(|t| matches!(t, Tab::Claude(x) if *x == c)).map(|i| (g, i))); if let Some((g, i)) = at { w.drop_tab(g, i, window, cx); } }); }).detach();
@@ -804,7 +804,7 @@ if all.is_empty() { return; }
         let mut kept = 0;
         for i in (0..self.groups.get(g).map_or(0, |g| g.tabs.len())).rev().filter(|i| which(*i)) {
             let t = self.groups[g].tabs[i].clone();
-            if self.dirty(&t, cx) || matches!(&t, Tab::Claude(c) if c.read(cx).busy) { kept += 1; } else { self.drop_tab(g, i, window, cx); }
+            if self.dirty(&t, cx) || matches!(&t, Tab::Claude(c) if c.read(cx).stops(cx)) { kept += 1; } else { self.drop_tab(g, i, window, cx); }
         }
         if kept > 0 { self.toast(if kept == 1 { "One tab has unsaved or running work, so it stays open".to_string() } else { format!("{kept} tabs have unsaved or running work, so they stay open") }, false, cx); }
     }

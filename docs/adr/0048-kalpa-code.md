@@ -48,6 +48,11 @@ terminal shows it too. Groups and the archive are ours alone, in `conversations.
 A terminal that has the conversation open writes back the name it started with, so the name chosen here is kept
 there too, with the names it replaced: those lose to it, and any other name counts as a newer rename.
 
+**One conversation in several windows** runs one `claude`, not one in each: two would write to the same saved
+conversation and split it. The window that runs it sends the others what changed, and they pass on what is said,
+answered or stopped there. If that window closes while Claude is at work, the program goes on in another one that
+shows the conversation. A terminal, or another app, runs its own and isn't followed.
+
 **Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
 for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder
 someone else made should never run its commands.

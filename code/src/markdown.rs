@@ -3,7 +3,7 @@ use crate::{icons::icon, theme::{self, Ui, ui}};
 use gpui::{prelude::*, *};
 use std::ops::Range;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Block { Text(String), Head(u8, String), Item(usize, String, String), Quote(String), Code(String, String), Table(Vec<Vec<String>>), Rule }
 
 pub fn parse(s: &str) -> Vec<Block> {
