@@ -26,7 +26,7 @@ fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
     macro_rules! c { ($($t:literal $a:expr),* $(,)?) => { vec![$(($t, Box::new($a) as Box<dyn Action>)),*] } }
     c!["File: New File" NewFile, "File: New Window" NewWindow, "File: Open Folder…" OpenFolder, "File: Open File…" OpenFile, "File: Open Recent…" OpenRecent, "File: Save" Save, "File: Save As…" SaveAs, "File: Save All" SaveAll, "File: Close Folder" CloseFolder, "File: Reveal in Finder" RevealInFinder,
         "Workspaces: Add Folder to Workspace…" AddFolder, "Workspaces: Save Workspace As…" SaveWorkspace,
-        "View: Close Editor" CloseTab, "View: Close Other Editors" CloseOthers, "View: Reopen Closed Editor" ReopenTab, "View: Split Editor Right" SplitRight, "View: Show Explorer" ShowExplorer, "View: Show Search" ShowSearch, "View: Show Source Control" ShowGit, "View: Show Extensions" ShowExtensions, "View: Toggle Side Bar" ToggleSide, "View: Toggle Panel" TogglePanel, "View: Problems" ShowProblems, "View: Toggle Minimap" ToggleMap, "View: Zoom In" ZoomIn, "View: Zoom Out" ZoomOut, "View: Reset Zoom" ZoomReset, "View: Toggle Word Wrap" editor::WordWrap,
+        "View: Close Editor" CloseTab, "View: Close Other Editors" CloseOthers, "View: Reopen Closed Editor" ReopenTab, "View: Split Editor Right" SplitRight, "View: Show Explorer" ShowExplorer, "View: Show Search" ShowSearch, "View: Show Source Control" ShowGit, "View: Show Extensions" ShowExtensions, "View: Toggle Side Bar" ToggleSide, "View: Toggle Panel" TogglePanel, "View: Problems" ShowProblems, "View: Output" ShowOutput, "View: Debug Console" ShowDebug, "View: Toggle Minimap" ToggleMap, "View: Zoom In" ZoomIn, "View: Zoom Out" ZoomOut, "View: Reset Zoom" ZoomReset, "View: Toggle Word Wrap" editor::WordWrap,
         "Terminal: Toggle Terminal" ToggleTerminal, "Terminal: Create New Terminal" NewTerminal,
         "Claude Code: Focus" FocusClaude, "Claude Code: Toggle Panel" ToggleClaude, "Claude Code: New Conversation" NewClaude, "Claude Code: Ask About Selection" AskSelection,
         "Go to File…" QuickOpen, "Go to Line…" GoToLine, "Go to Symbol in Editor…" GoToSymbol, "Go to Definition" editor::Definition, "Go to Next Problem" editor::NextProblem,
@@ -51,7 +51,7 @@ impl Palette {
         });
         window.focus(&field.read(cx).focus.clone(), cx);
         let theme = ui(cx).name.clone();
-        w.menu = None;
+        w.close_menu(window, cx);
         w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, _sub: sub });
         if kind == "branch " && let Some(repo) = w.git.as_ref().map(|g| g.repo.clone()) {
             let work = cx.background_spawn(async move { git::run(&repo, &["branch", "--sort=-committerdate", "--format=%(refname:short)"]).unwrap_or_default() });
@@ -171,7 +171,7 @@ impl Workspace {
                 let (mut k, mut marks) = (0, vec![]);
                 for (b, c) in it.label.char_indices() { if k < q.len() && c.to_lowercase().next() == Some(q[k]) { marks.push((b..b + c.len_utf8(), HighlightStyle { color: Some(u.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })); k += 1; } }
                 if k < q.len() { marks.clear(); }
-                Some(div().id(i).flex().items_center().gap(px(8.)).h(px(28.)).mx(px(6.)).px(px(9.)).rounded(px(6.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
+                Some(div().id(("choice", i)).flex().items_center().gap(px(8.)).h(px(28.)).mx(px(6.)).px(px(9.)).rounded(px(6.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
                     .map(|d| match &it.icon { Pic::File(n) => d.child(file_icon(cx, n, None)), Pic::Icon(n) => d.child(icon(n, 15., u.dim)), Pic::None => d })
                     .child(div().flex_none().max_w(px(430.)).truncate().child(StyledText::new(it.label.clone()).with_highlights(marks))).child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.detail.clone())))
                     .when(!it.key.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.key.clone())))).on_click(cx.listener(move |w, _, window, cx| w.pick(Some(i), window, cx))))

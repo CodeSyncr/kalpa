@@ -321,7 +321,11 @@ impl Claude {
     fn row(&mut self, i: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let u = ui(cx);
         let Some(m) = self.msgs.get(i) else { return div().into_any_element() };
-        let pad = div().w_full().px(px(14.)).py(px(5.));
+        let pad = div().w_full().px(px(14.)).py(px(5.)).on_mouse_down(MouseButton::Right, cx.listener(move |c, e: &MouseDownEvent, window, cx| {
+            let text = match c.msgs.get(i) { Some(Msg::User(t) | Msg::Text(_, t) | Msg::Thought(t) | Msg::Note(t, _)) => t.clone(), Some(Msg::Tool { result: Some(r), .. }) => r.clone(), _ => return };
+            cx.stop_propagation();
+            crate::menu::show(e.position, crate::menu::Items::default().copy("Copy Message", text), window, cx);
+        }));
         let body = match m {
             Msg::User(t) => pad.pt(px(12.)).child(div().px(px(11.)).py(px(8.)).rounded(px(10.)).bg(u.active).text_color(u.active_fg).text_size(px(13.)).line_height(px(20.)).child(SharedString::from(t.clone()))),
             Msg::Text(b, _) => pad.child(markdown::view(i, b, cx).text_color(u.text)),
@@ -404,7 +408,7 @@ impl Render for Claude {
         let middle = if let Some(h) = &self.history {
             div().id("past").flex_1().min_h_0().overflow_y_scroll().p(px(8.)).when(h.is_empty(), |d| d.child(div().p(px(12.)).text_color(u.dim).child("No conversations in this folder yet"))).children(h.iter().enumerate().map(|(i, p)| {
                 let (id, title) = (p.id.clone(), p.title.clone());
-                div().id(i).flex().gap(px(8.)).items_center().px(px(9.)).h(px(32.)).rounded(px(6.)).hover(|s| s.bg(u.hover)).child(icon("comment-discussion", 14., u.dim)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(p.title.clone()))).child(div().flex_none().text_size(px(11.5)).text_color(u.dim).child(ago(p.when)))
+                div().id(("option", i)).flex().gap(px(8.)).items_center().px(px(9.)).h(px(32.)).rounded(px(6.)).hover(|s| s.bg(u.hover)).child(icon("comment-discussion", 14., u.dim)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(p.title.clone()))).child(div().flex_none().text_size(px(11.5)).text_color(u.dim).child(ago(p.when)))
                     .on_click(cx.listener(move |c, _, w, cx| c.resume(id.clone(), title.clone(), w, cx)))
             })).into_any_element()
         } else if empty {

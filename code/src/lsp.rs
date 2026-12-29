@@ -72,7 +72,10 @@ fn read(r: &mut impl BufRead) -> Option<Value> {
 impl Server {
     pub fn start(name: &'static str, args: &[&str], root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
         let bin = config::which(name).ok_or_else(|| anyhow::anyhow!("{name} is not installed"))?;
-        let mut child = config::command(bin).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut child = config::command(bin).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        crate::output::say("Language servers", &format!("{name} started for {}", root.display()));
+        let stderr = child.stderr.take().unwrap();
+        std::thread::spawn(move || for l in BufReader::new(stderr).split(b'\n') { let Ok(l) = l else { break }; crate::output::say("Language servers", &format!("[{name}] {}", String::from_utf8_lossy(&l))); });
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = std::sync::mpsc::channel::<Value>();
@@ -128,11 +131,13 @@ impl Server {
                         if !own { busy.store(doing.iter().any(|d| readies(&d.0)), Ordering::Relaxed); }
                         let _ = notes.unbounded_send(Note::Status(name, doing.last().map(|d| d.1.clone()).unwrap_or_default()));
                     }
+                    (Some("window/logMessage" | "window/showMessage"), _) => crate::output::say("Language servers", &format!("[{name}] {}", m["params"]["message"].as_str().unwrap_or(""))),
                     (Some("experimental/serverStatus"), _) => busy.store(m["params"]["quiescent"] == false, Ordering::Relaxed),
                     _ => {}
                 }
             }
             p.lock().unwrap().clear();
+            crate::output::say("Language servers", &format!("{name} stopped"));
             let _ = notes.unbounded_send(Note::Gone(name));
         });
         Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child), loading }))

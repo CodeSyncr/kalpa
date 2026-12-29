@@ -1,5 +1,5 @@
 //! What the side bar shows, the settings page and an extension's page.
-use crate::{config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Extension, Found, Installed, Support}, icons::{FileIcons, file_icon, icon}, theme::{self, Ui, ui}, workspace::*};
+use crate::{config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Details, Extension, Found, Installed, Support}, icons::{FileIcons, file_icon, icon}, markdown, menu::Items, readme::Piece, theme::{self, Ui, ui}, workspace::*};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range, path::{Path, PathBuf}, rc::Rc, sync::atomic::{AtomicU64, Ordering}, time::Duration};
@@ -22,6 +22,11 @@ fn text_button(id: impl Into<ElementId>, t: impl Into<SharedString>, main: bool,
     div().id(id).flex().flex_none().items_center().justify_center().h(px(28.)).px(px(13.)).rounded(px(7.)).bg(bg).text_color(fg).text_size(px(12.5)).when(!main, |d| d.border_1().border_color(u.input_border)).hover(move |s| s.bg(h)).child(t.into())
 }
 /// A list row is only as wide as its text unless something stretches it.
+/// Whether an extension works here.
+fn verdict(ok: bool, u: &Ui) -> Div {
+    let (ic, c, t) = if ok { ("check", u.added, "Supported") } else { ("circle-slash", u.dim, "Not supported") };
+    div().flex().flex_none().items_center().gap(px(4.)).h(px(18.)).px(px(6.)).rounded(px(5.)).bg(c.opacity(0.14)).text_color(c).text_size(px(11.)).font_weight(FontWeight::MEDIUM).child(icon(ic, 11., c)).child(t)
+}
 fn wide(e: impl IntoElement) -> Div { div().w_full().flex().flex_col().child(e) }
 fn boxed(e: &Entity<Editor>, u: &Ui) -> Div { div().px(px(8.)).py(px(4.)).rounded(px(7.)).bg(u.input_bg).border_1().border_color(u.input_border).text_size(px(12.5)).child(e.clone()) }
 
@@ -76,7 +81,7 @@ impl Workspace {
                 .child(button("nf", "new-file", "New file", u).on_click(cx.listener(|w, _, window, cx| { let d = w.target_dir(); w.start_naming(d, Some(false), window, cx) })))
                 .child(button("nd", "new-folder", "New folder", u).on_click(cx.listener(|w, _, window, cx| { let d = w.target_dir(); w.start_naming(d, Some(true), window, cx) })))
                 .child(button("ca", "collapse-all", "Collapse folders", u).on_click(cx.listener(|w, _, _, cx| { w.expanded = w.roots.iter().cloned().collect(); w.refresh_tree(cx); }))))
-            .child(div().id("treebox").flex_1().min_h_0().track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key)).on_mouse_down(MouseButton::Right, cx.listener(|w, e: &MouseDownEvent, _, cx| { let r = w.roots[0].clone(); w.tree_menu(r, true, e.position, cx); })).child(list))
+            .child(div().id("treebox").flex_1().min_h_0().track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key)).on_mouse_down(MouseButton::Right, cx.listener(|w, e: &MouseDownEvent, window, cx| { let r = w.roots[0].clone(); w.tree_menu(r, true, e.position, window, cx); })).child(list))
     }
     fn name_row(&self, depth: usize, cx: &App) -> AnyElement {
         let u = ui(cx);
@@ -93,13 +98,13 @@ impl Workspace {
         let st = self.colors.get(&e.path).copied();
         let bad = self.diags.get(&e.path).is_some_and(|d| d.iter().any(|d| d.severity == 1));
         let (p, q) = (e.path.clone(), e.path.clone());
-        div().id(i).relative().flex().items_center().gap(px(5.)).h(px(24.)).mx(px(5.)).pr(px(8.)).pl(px(e.depth as f32 * 12. + 6.)).rounded(px(5.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover))).when(e.root, |d| d.font_weight(FontWeight::SEMIBOLD))
+        div().id(("path", i)).relative().flex().items_center().gap(px(5.)).h(px(24.)).mx(px(5.)).pr(px(8.)).pl(px(e.depth as f32 * 12. + 6.)).rounded(px(5.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover))).when(e.root, |d| d.font_weight(FontWeight::SEMIBOLD))
             .children((1..e.depth + 1).map(|k| div().absolute().top_0().bottom_0().left(px(k as f32 * 12. + 1.)).w(px(1.)).bg(u.border.opacity(0.0)).group_hover("tree", |s| s.bg(u.border))))
             .child(div().w(px(16.)).flex_none().when(e.dir, |d| d.child(icon(if open { "chevron-down" } else { "chevron-right" }, 15., u.dim))))
             .when(!(e.root || e.dir && cx.global::<FileIcons>().font), |d| d.child(file_icon(cx, &name, e.dir.then_some(open))))
             .child(div().flex_1().min_w_0().truncate().when_some(st.filter(|_| !on || bad), |d, c| d.text_color(state_color(c, &u))).when(bad, |d| d.text_color(u.error)).child(SharedString::from(name)))
             .when_some(st, |d, c| d.child(div().flex_none().text_size(px(11.)).text_color(state_color(c, &u)).child(if c == '·' { "•".into() } else { c.to_string() })))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); w.picked = Some(q.clone()); w.tree_menu(q.clone(), false, e.position, cx); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { cx.stop_propagation(); w.picked = Some(q.clone()); w.tree_menu(q.clone(), false, e.position, window, cx); }))
             .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| {
                 w.naming = None;
                 w.picked = Some(p.clone());
@@ -128,27 +133,19 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
     }
-    fn tree_menu(&mut self, p: PathBuf, blank: bool, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn tree_menu(&mut self, p: PathBuf, blank: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.roots.contains(&p);
         let dir = if p.is_dir() { p.clone() } else { p.parent().unwrap_or(&p).to_path_buf() };
-        let mut v: Vec<Option<(SharedString, Act)>> = vec![];
-        let mut add = |n: &'static str, f: Act| v.push(Some((n.into(), f)));
-        { let d = dir.clone(); add("New File…", Rc::new(move |w, window, cx| w.start_naming(d.clone(), Some(false), window, cx))); }
-        { let d = dir.clone(); add("New Folder…", Rc::new(move |w, window, cx| w.start_naming(d.clone(), Some(true), window, cx))); }
-        { let p = p.clone(); add("Reveal in Finder", Rc::new(move |_, _, cx| cx.reveal_path(&p))); }
-        { let d = dir.clone(); add("Open in Terminal", Rc::new(move |w, window, cx| w.terminal_in(&d, window, cx))); }
-        { let p = p.clone(); add("Copy Path", Rc::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string())))); }
-        { let r = self.relative(&p); add("Copy Relative Path", Rc::new(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(r.clone())))); }
-        if !blank && !root {
-            { let p = p.clone(); add("Rename…", Rc::new(move |w, window, cx| w.start_naming(p.clone(), None, window, cx))); }
-            add("Move to Trash", Rc::new(move |w, window, cx| w.delete(p.clone(), window, cx)));
-        } else {
-            add("Add Folder to Workspace…", Rc::new(|_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)));
-            if root && self.roots.len() > 1 { add("Remove Folder from Workspace", Rc::new(move |w, window, cx| w.remove_root(&p, window, cx))); }
-        }
-        self.menu = Some((at, v));
-        cx.notify();
+        let (d1, d2, d3) = (dir.clone(), dir.clone(), dir);
+        let m = Items::default().when(p.is_file(), |m| { let (a, b) = (p.clone(), p.clone()); m.add("Open", move |w, window, cx| { w.open(&a, None, false, window, cx); }).add("Open to the Side", move |w, window, cx| w.open_beside(&b, window, cx)).line() })
+            .add("New File…", move |w, window, cx| w.start_naming(d1.clone(), Some(false), window, cx)).add("New Folder…", move |w, window, cx| w.start_naming(d2.clone(), Some(true), window, cx)).line()
+            .add("Open in Terminal", move |w, window, cx| w.terminal_in(&d3, window, cx));
+        let m = self.path_items(m, &p).line();
+        let m = if !blank && !root { let q = p.clone(); m.add("Rename…", move |w, window, cx| w.start_naming(q.clone(), None, window, cx)).add("Move to Trash", move |w, window, cx| w.delete(p.clone(), window, cx)) }
+            else { m.add("Add Folder to Workspace…", |_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)).when(root && self.roots.len() > 1, |m| m.add("Remove Folder from Workspace", move |w, window, cx| w.remove_root(&p, window, cx))) };
+        self.open_menu(at, m, window, cx);
     }
+    pub fn path_items(&self, m: Items, p: &Path) -> Items { let q = p.to_path_buf(); m.add("Reveal in Finder", move |_, _, cx| cx.reveal_path(&q)).copy("Copy Path", p.display().to_string()).copy("Copy Relative Path", self.relative(p)) }
     fn start_naming(&mut self, at: PathBuf, new_dir: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let old = if new_dir.is_none() { name_of(&at) } else { String::new() };
         let field = cx.new(|cx| { let mut e = Editor::field(Mode::Line, "", window, cx); e.set_text(&old, cx); let end = old.rfind('.').filter(|i| *i > 0).map_or(old.chars().count(), |i| old[..i].chars().count()); e.go_to_range(0..end, cx); e });
@@ -256,7 +253,8 @@ impl Workspace {
         let list = uniform_list("hits", count, cx.processor(move |w: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); r.filter_map(|i| {
             let (head, k, n) = *rows.get(i)?;
             let h = w.hits.get(k)?.clone();
-            let base = div().id(i).flex().items_center().gap(px(5.)).h(px(23.)).mx(px(5.)).px(px(5.)).rounded(px(5.)).text_size(px(12.5)).hover(|s| s.bg(u.hover));
+            let (p2, line) = (h.path.clone(), (!head).then(|| h.text.trim().to_string()));
+            let base = div().id(("hit", i)).on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let p = p2.clone(); let m = Items::default().add("Open", move |w, window, cx| { w.open(&p, None, false, window, cx); }); let m = match &line { Some(t) => m.copy("Copy Line", t.clone()), None => m }; let m = w.path_items(m.line(), &p2); w.open_menu(e.position, m, window, cx); })).flex().items_center().gap(px(5.)).h(px(23.)).mx(px(5.)).px(px(5.)).rounded(px(5.)).text_size(px(12.5)).hover(|s| s.bg(u.hover));
             Some(if head {
                 let name = name_of(&h.path);
                 base.child(icon(if w.shut.contains(&h.path) { "chevron-right" } else { "chevron-down" }, 14., u.dim)).child(file_icon(cx, &name, None)).child(div().flex_none().child(SharedString::from(name))).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(w.relative(h.path.parent().unwrap_or(&h.path))))).child(badge(n, &u))
@@ -286,7 +284,7 @@ impl Workspace {
         let go: Act = Rc::new(move |w, window, cx| { let done: Act = Rc::new(|w, _, cx| { w.commit.clone().update(cx, |e, cx| e.set_text("", cx)); w.toast("Committed", false, cx); }); w.git_do(vec!["commit".into(), "-m".into(), msg.clone()], Some(done), window, cx) });
         if !g.staged.is_empty() { return go(self, window, cx); }
         let n = g.changes.len();
-        let ask = window.prompt(PromptLevel::Info, "Nothing is staged. Commit every change?", Some(&format!("{n} files will be committed.")), &["Commit All", "Cancel"], cx);
+        let ask = window.prompt(PromptLevel::Info, "Nothing is staged. Commit every change?", Some(&if n == 1 { "1 file will be committed.".to_string() } else { format!("{n} files will be committed.") }), &["Commit All", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, window, cx| w.git_do(vec!["add".into(), "-A".into()], Some(go), window, cx)); }).detach();
     }
     fn discard(&mut self, v: Vec<(PathBuf, char)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,7 +308,7 @@ impl Workspace {
         let clean = g.staged.is_empty() && g.changes.is_empty();
         let list = uniform_list("changes", rows.len(), cx.processor(move |_: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); r.filter_map(|i| {
             let (k, p, c, n) = rows.get(i)?.clone();
-            let base = div().id(i).group("ch").flex().items_center().gap(px(5.)).h(px(24.)).mx(px(5.)).px(px(7.)).rounded(px(5.)).text_size(px(12.5));
+            let base = div().id(("change", i)).group("ch").flex().items_center().gap(px(5.)).h(px(24.)).mx(px(5.)).px(px(7.)).rounded(px(5.)).text_size(px(12.5));
             let f = p.to_string_lossy().into_owned();
             let hid = |d: Stateful<Div>| div().opacity(0.).group_hover("ch", |s| s.opacity(1.)).child(d.p(px(2.)));
             Some(match k {
@@ -320,6 +318,15 @@ impl Workspace {
                     let staged = k == 1;
                     let name = name_of(&p);
                     let (f2, p2) = (f.clone(), p.clone());
+                    let (f3, p3) = (f.clone(), p.clone());
+                    let base = base.on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| {
+                        let (a, b, d, f) = (p3.clone(), p3.clone(), p3.clone(), f3.clone());
+                        let m = Items::default().add("Open Changes", move |w, window, cx| w.open_diff(&a, staged, window, cx)).add_if(c != 'D', "Open File", move |w, window, cx| { w.open(&b, None, false, window, cx); }).line()
+                            .add(if staged { "Unstage" } else { "Stage" }, move |w, window, cx| { let a: &[&str] = if staged { &["reset", "-q", "--"] } else { &["add", "-A", "--"] }; w.git_do(a.iter().map(|s| s.to_string()).chain([f.clone()]).collect(), None, window, cx) })
+                            .when(!staged, |m| m.add("Discard Changes…", move |w, window, cx| w.discard(vec![(d.clone(), c)], window, cx))).line();
+                        let m = w.path_items(m, &p3);
+                        w.open_menu(e.position, m, window, cx);
+                    }));
                     base.hover(|s| s.bg(u.hover)).child(file_icon(cx, &name, None)).child(div().flex_none().max_w(px(190.)).truncate().when(c == 'D', |d| d.line_through()).child(SharedString::from(name))).child(div().flex_1().min_w_0())
                         .when(!staged, |d| d.child(hid(button("d", "discard", "Discard", &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.discard(vec![(p2.clone(), c)], window, cx) })))))
                         .child(hid(button("s", if staged { "remove" } else { "add" }, if staged { "Unstage" } else { "Stage" }, &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); let a: &[&str] = if staged { &["reset", "-q", "--"] } else { &["add", "-A", "--"] }; w.git_do(a.iter().map(|s| s.to_string()).chain([f2.clone()]).collect(), None, window, cx) }))))
@@ -329,7 +336,7 @@ impl Workspace {
         }).map(wide).collect::<Vec<_>>() })).size_full();
         let (branch, up) = (g.branch.clone(), g.upstream);
         div().size_full().flex().flex_col()
-            .child(self.head("Source control", u).child(button("pl", "repo-pull", "Pull", u).on_click(cx.listener(|w, _, window, cx| w.git_do(vec!["pull".into(), "--ff-only".into()], Some(Rc::new(|w, _, cx| w.toast("Pulled", false, cx))), window, cx))))
+            .child(self.head("Source control", u).child(button("pl", "repo-pull", "Pull", u).on_click(cx.listener(|w, _, window, cx| w.pull(&["--ff-only"], window, cx))))
                 .child(button("ps", if up { "repo-push" } else { "cloud-upload" }, if up { "Push" } else { "Publish branch" }, u).on_click(cx.listener(move |w, _, window, cx| { let a: Vec<String> = if up { vec!["push".into()] } else { ["push", "-u", "origin", &branch].map(String::from).to_vec() }; w.git_do(a, Some(Rc::new(|w, _, cx| w.toast("Pushed", false, cx))), window, cx) }))).child(button("rf", "refresh", "Refresh", u).on_click(cx.listener(|w, _, _, cx| w.refresh_git(cx)))))
             .child(div().flex().flex_col().gap(px(7.)).px(px(12.)).pb(px(10.)).child(boxed(&self.commit, u)).child(text_button("cm", if self.git_busy { "Working…" } else { "Commit" }, true, u).when(clean, |d| d.opacity(0.5)).on_click(cx.listener(|w, _, window, cx| if !w.git_busy { w.do_commit(window, cx) }))))
             .child(div().flex_1().min_h_0().child(list))
@@ -347,9 +354,28 @@ impl Workspace {
             cx.background_executor().timer(Duration::from_millis(350)).await;
             if this.update(cx, |w, _| w.ext_job != job).unwrap_or(true) { return; }
             let r = cx.background_spawn(async move { extensions::search(&q) }).await;
-            let _ = this.update(cx, |w, cx| if w.ext_job == job { w.ext_busy = match r { Ok(v) => { let e = v.is_empty(); w.found = v; e.then(|| "Nothing found".into()) } Err(_) => Some("The marketplace can't be reached".into()) }; cx.notify(); });
+            let _ = this.update(cx, |w, cx| if w.ext_job == job { w.ext_busy = match r { Ok(v) => { let e = v.is_empty(); w.found = v; w.look_up(job, cx); e.then(|| "Nothing found".into()) } Err(_) => Some("The marketplace can't be reached".into()) }; cx.notify(); });
         }).detach();
         cx.notify();
+    }
+    /// Finds the icon of each result and whether it is supported, a few at a time.
+    fn look_up(&mut self, job: u64, cx: &mut Context<Self>) {
+        let todo: std::collections::VecDeque<Found> = self.found.iter().filter(|f| !self.facts.contains_key(&f.id.to_lowercase())).cloned().collect();
+        let todo = Rc::new(std::cell::RefCell::new(todo));
+        for _ in 0..6 {
+            let todo = todo.clone();
+            cx.spawn(async move |this, cx| loop {
+                let Some(f) = todo.borrow_mut().pop_front() else { return };
+                let id = f.id.to_lowercase();
+                let r = cx.background_spawn(async move { extensions::look(&f) }).await;
+                let Ok(true) = this.update(cx, |w, cx| { w.facts.insert(id, r); cx.notify(); w.ext_job == job }) else { return };
+            }).detach();
+        }
+    }
+    /// The same for the ones that are installed, from what is on this Mac.
+    pub fn look_at_installed(&mut self, cx: &mut Context<Self>) {
+        let v: Vec<Rc<Extension>> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin && !self.facts.contains_key(&e.id())).cloned().collect();
+        cx.spawn(async move |this, cx| for e in v { let r = extensions::look_installed(&e); if this.update(cx, |w, cx| { w.facts.insert(e.id(), r); cx.notify(); }).is_err() { return; } cx.background_executor().timer(Duration::from_millis(1)).await; }).detach();
     }
     fn installed(id: &str, cx: &App) -> Option<Rc<Extension>> { cx.global::<Installed>().0.iter().find(|e| !e.builtin && e.id().eq_ignore_ascii_case(id)).cloned() }
     fn install(&mut self, f: Found, cx: &mut Context<Self>) {
@@ -363,16 +389,34 @@ impl Workspace {
     }
     fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) { if let Some(e) = Self::installed(id, cx) { if let Err(e) = extensions::uninstall(&e) { self.toast(e.to_string(), true, cx); } self.rescan_extensions(cx); } }
     fn show_extension(&mut self, f: Found, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.manifests.contains_key(&f.id) && !f.manifest_url.is_empty() {
-            let g = f.clone();
-            let work = cx.background_spawn(async move { extensions::manifest(&g) });
-            let id = f.id.clone();
-            cx.spawn(async move |this, cx| { let m = work.await.unwrap_or_default(); let _ = this.update(cx, |w, cx| { w.manifests.insert(id, m); cx.notify(); }); }).detach();
+        let id = f.id.to_lowercase();
+        if !self.facts.contains_key(&id) && !f.manifest_url.is_empty() {
+            let (g, id) = (f.clone(), id.clone());
+            let work = cx.background_spawn(async move { extensions::look(&g) });
+            cx.spawn(async move |this, cx| { let r = work.await; let _ = this.update(cx, |w, cx| { w.facts.insert(id, r); cx.notify(); }); }).detach();
+        }
+        if self.details.get(&id).is_none_or(|d| d.failed) {
+            // Only the pages that are open keep what they show.
+            let open: Vec<String> = self.groups.iter().flat_map(|g| &g.tabs).filter_map(|t| if let Tab::Extension(f) = t { Some(f.id.to_lowercase()) } else { None }).collect();
+            self.details.retain(|k, _| open.contains(k));
+            let here = Self::installed(&f.id, cx).map(|e| extensions::details_installed(&e));
+            let real = f.id.clone();
+            let work = cx.background_spawn(async move { extensions::details(&real) });
+            cx.spawn(async move |this, cx| {
+                let d = work.await.ok().or(here).unwrap_or_else(|| Details { failed: true, ..Default::default() });
+                let pics: Vec<String> = d.readme.iter().filter_map(|p| if let Piece::Picture(u) = p { Some(u.clone()) } else { None }).take(12).collect();
+                if this.update(cx, |w, cx| { w.details.insert(id.clone(), d); cx.notify(); }).is_err() { return; }
+                for u in pics {
+                    let v = u.clone();
+                    let Ok(p) = cx.background_spawn(async move { extensions::readme_picture(&v) }).await else { continue };
+                    let Ok(true) = this.update(cx, |w, cx| { cx.notify(); w.details.get_mut(&id).map(|d| d.pictures.insert(u, p)).is_some() || w.details.contains_key(&id) }) else { return };
+                }
+            }).detach();
         }
         self.show(Tab::Extension(f), window, cx);
     }
     fn ext_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: e.text("publisher"), about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new() }).collect();
+        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: e.text("publisher"), about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new(), icon: None }).collect();
         let asked = !self.ext_query.read(cx).text().trim().is_empty();
         let list = if asked { self.found.clone() } else { mine };
         let none = list.is_empty() && !asked;
@@ -382,36 +426,59 @@ impl Workspace {
             .when(none, |d| d.child(div().px(px(16.)).text_size(px(12.5)).text_color(u.dim).child("Themes, icons, snippets and languages from VS Code extensions work here. Nothing is installed yet.")))
             .child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().map(|(i, f)| {
                 let has = Self::installed(&f.id, cx).is_some();
-                let (g, h) = (f.clone(), f.clone());
-                div().id(i).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.name, 34., u))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
-                        .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(SharedString::from(count(f.downloads)))).when(!has, |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child("Installed"))))
+                let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
+                let (g, h, k) = (f.clone(), f.clone(), f.clone());
+                div().id(("ext", i)).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
+                        .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(icon("cloud-download", 11., u.dim)).child(SharedString::from(count(f.downloads)))))
+                        .child(div().flex().items_center().h(px(22.)).children(ok.map(|ok| verdict(ok, u))).child(div().flex_1()).when(!has && ok == Some(true) && !matches!(extensions::support(&f.id, &Value::Null), Support::Server(..)), |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child("Installed")))))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, id) = (k.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
                     .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)))
             })))
     }
-    fn tile(&self, name: &str, size: f32, u: &Ui) -> Div { let k = name.bytes().map(|b| b as usize).sum::<usize>() % 6 + 1; let c = u.ansi[k]; div().flex_none().size(px(size)).rounded(px(size * 0.24)).bg(c.opacity(0.2)).text_color(c).flex().items_center().justify_center().text_size(px(size * 0.46)).line_height(px(size)).font_weight(FontWeight::SEMIBOLD).child(name.chars().find(|c| c.is_alphanumeric()).unwrap_or('E').to_uppercase().to_string()) }
+    fn tile(&self, id: &str, name: &str, size: f32, u: &Ui) -> AnyElement {
+        if let Some(p) = self.facts.get(&id.to_lowercase()).and_then(|f| f.icon.clone()) { return img(p).flex_none().size(px(size)).object_fit(ObjectFit::Contain).into_any_element(); }
+        let k = name.bytes().map(|b| b as usize).sum::<usize>() % 6 + 1; let c = u.ansi[k]; div().flex_none().size(px(size)).rounded(px(size * 0.24)).bg(c.opacity(0.2)).text_color(c).flex().items_center().justify_center().text_size(px(size * 0.46)).line_height(px(size)).font_weight(FontWeight::SEMIBOLD).child(name.chars().find(|c| c.is_alphanumeric()).unwrap_or('E').to_uppercase().to_string()).into_any_element()
+    }
     pub fn extension_page(&self, f: &Found, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mine = Self::installed(&f.id, cx);
-        // What was installed has lost its code, so ask the manifest, which still says what it had.
-        let support = mine.as_ref().map(|e| e.support()).or_else(|| self.manifests.get(&f.id).map(|m| extensions::support(&f.id, m)));
-        let (ic, c, t) = match &support {
-            None => ("info", u.dim, "Reading what it contains…".to_string()),
-            Some(_) if mine.is_none() && self.manifests.get(&f.id).is_some_and(Value::is_null) => ("info", u.dim, "What it contains couldn't be read.".into()),
-            Some(Support::Data) => ("pass", u.added, "Works fully. It has no code to run.".into()),
-            Some(Support::Server(b, true)) => ("pass", u.added, format!("Already covered: Kalpa Code uses {b} on this Mac directly, so you don't need to install this.")),
-            Some(Support::Server(b, false)) => ("info", u.info, format!("Kalpa Code talks to {b} directly. Install {b} on this Mac and it will be used.")),
-            Some(Support::Partly) => ("warning", u.warn, "Works in part. Its themes, icons, snippets and languages work; its JavaScript doesn't run here.".into()),
-            Some(Support::Code) => ("error", u.error, "Doesn't work here. It is JavaScript, and Kalpa Code has no JavaScript in it.".into()),
-        };
+        let key = f.id.to_lowercase();
+        let ok = self.facts.get(&key).and_then(|x| x.ok);
+        let d = self.details.get(&key);
+        // These come as programs of their own, which Kalpa Code talks to without the extension.
+        let program = if let Support::Server(b, on) = extensions::support(&f.id, &Value::Null) { Some((b, on)) } else { None };
         let themes: Vec<String> = mine.as_ref().map(|e| e.contrib("themes").iter().map(|t| e.nls(t["label"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
         let icons: Vec<(String, String)> = mine.as_ref().map(|e| e.contrib("iconThemes").iter().map(|t| (t["id"].as_str().unwrap_or("").into(), e.nls(t["label"].as_str().unwrap_or("")))).collect()).unwrap_or_default();
         let (g, id) = (f.clone(), f.id.clone());
-        div().id("extpage").size_full().overflow_y_scroll().child(div().p(px(34.)).max_w(px(780.)).flex().flex_col().gap(px(20.))
-            .child(div().flex().gap(px(20.)).child(self.tile(&f.name, 84., u)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(5.)).child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(f.name.clone()))).child(div().text_color(u.dim).child(SharedString::from(format!("{}, version {}{}", f.publisher, f.version, if f.downloads > 0 { format!(", {} downloads", count(f.downloads)) } else { String::new() })))).child(SharedString::from(f.about.clone()))
-                .child(div().flex().mt(px(6.)).child(if mine.is_some() { text_button("un", "Uninstall", false, u).on_click(cx.listener(move |w, _, _, cx| w.uninstall(&id, cx))) } else { text_button("in", "Install", !matches!(support, Some(Support::Code | Support::Server(..))), u).on_click(cx.listener(move |w, _, _, cx| w.install(g.clone(), cx))) }))))
-            .child(div().flex().items_start().gap(px(10.)).p(px(13.)).rounded(px(10.)).bg(u.side_bg).border_1().border_color(u.border).child(icon(ic, 17., c)).child(div().flex_1().min_w_0().child(SharedString::from(t))))
+        let downloads = d.map_or(0, |d| d.downloads).max(f.downloads);
+        let head = |t: &'static str| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).pb(px(6.)).border_b_1().border_color(u.border).child(t);
+        let link = |id: &'static str, t: &'static str, url: String| div().id(id).text_color(u.link).cursor_pointer().hover(|s| s.underline()).child(t).on_click(move |_, _, cx| cx.open_url(&url));
+        let fact = |k: &'static str, v: String| (!v.is_empty()).then(|| div().flex().gap(px(10.)).child(div().w(px(82.)).flex_none().text_color(u.dim).child(k)).child(div().flex_1().min_w_0().child(SharedString::from(v))));
+        let registry = f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{a}/{b}")).unwrap_or_default();
+        let readme: Vec<AnyElement> = match d {
+            None => vec![div().text_color(u.dim).child("Loading details…").into_any_element()],
+            Some(d) if d.failed => vec![div().text_color(u.dim).child("The details can't be loaded. Check the connection and open this page again.").into_any_element()],
+            Some(d) if d.readme.is_empty() => vec![div().text_color(u.dim).child("This extension has no readme.").into_any_element()],
+            Some(d) => d.readme.iter().enumerate().filter_map(|(i, p)| match p {
+                Piece::Text(b) => Some(markdown::view(900 + i, b, cx).into_any_element()),
+                // Pictures are kept at twice the size for sharp screens, but small ones are shown as they are.
+                Piece::Picture(p) => d.pictures.get(p).map(|(p, w, _)| div().w_full().flex().child(img(p.clone()).max_w_full().w(px(w.min(620.))).object_fit(ObjectFit::Contain)).into_any_element()),
+            }).collect(),
+        };
+        div().image_cache(retain_all("extpics")).id("extpage").size_full().overflow_y_scroll().child(div().p(px(30.)).max_w(px(1040.)).flex().flex_col().gap(px(22.))
+            .child(div().flex().gap(px(22.)).child(self.tile(&f.id, &f.name, 96., u)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(div().flex().flex_wrap().items_center().gap(px(10.)).child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(f.name.clone()))).children(ok.map(|ok| verdict(ok, u))))
+                .child(div().flex().flex_wrap().items_center().gap(px(12.)).text_color(u.dim).child(SharedString::from(f.publisher.clone())).when(downloads > 0, |x| x.child(div().flex().items_center().gap(px(4.)).child(icon("cloud-download", 13., u.dim)).child(SharedString::from(count(downloads))))).children(d.and_then(|d| d.rating).map(|r| div().flex().items_center().gap(px(4.)).child(icon("star-full", 13., u.warn)).child(format!("{r:.1}")))).child(SharedString::from(format!("v{}", f.version))))
+                .child(SharedString::from(f.about.clone()))
+                .child(div().flex().items_center().gap(px(10.)).mt(px(4.)).children(if mine.is_some() { Some(text_button("un", "Uninstall", false, u).on_click(cx.listener(move |w, _, _, cx| w.uninstall(&id, cx)))) } else if ok == Some(true) && program.is_none() { Some(text_button("in", "Install", true, u).on_click(cx.listener(move |w, _, _, cx| w.install(g.clone(), cx)))) } else { None })
+                    .children(program.map(|(b, on)| div().text_size(px(12.)).text_color(u.dim).child(if on { format!("Built in, using {b} on this Mac") } else { format!("Built in. Install {b} on this Mac to use it") }))))))
             .when(!themes.is_empty(), |d| d.child(div().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::SEMIBOLD).child("Color themes")).child(div().flex().flex_wrap().gap(px(7.)).children(themes.into_iter().enumerate().map(|(i, t)| text_button(("th", i), t.clone(), false, u).on_click(cx.listener(move |w, _, _, cx| { Settings::set(cx, "workbench.colorTheme", json!(t)); w.reload_settings(cx); })))))))
-            .when(!icons.is_empty(), |d| d.child(div().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::SEMIBOLD).child("File icons")).child(div().flex().flex_wrap().gap(px(7.)).children(icons.into_iter().enumerate().map(|(i, (id, t))| text_button(("it", i), t, false, u).on_click(cx.listener(move |w, _, _, cx| { Settings::set(cx, "workbench.iconTheme", json!(id)); w.reload_settings(cx); }))))))))
+            .when(!icons.is_empty(), |d| d.child(div().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::SEMIBOLD).child("File icons")).child(div().flex().flex_wrap().gap(px(7.)).children(icons.into_iter().enumerate().map(|(i, (id, t))| text_button(("it", i), t, false, u).on_click(cx.listener(move |w, _, _, cx| { Settings::set(cx, "workbench.iconTheme", json!(id)); w.reload_settings(cx); })))))))
+            .child(div().flex().flex_wrap().items_start().gap(px(34.))
+                .child(div().flex_1().min_w(px(320.)).flex().flex_col().gap(px(12.)).child(head("Details")).children(readme))
+                .child(div().w(px(230.)).flex_none().flex().flex_col().gap(px(22.)).text_size(px(12.5))
+                    .children(d.filter(|d| !d.categories.is_empty()).map(|d| div().flex().flex_col().gap(px(9.)).child(head("Categories")).child(div().flex().flex_wrap().gap(px(6.)).children(d.categories.iter().map(|c| div().px(px(8.)).py(px(2.)).rounded(px(5.)).border_1().border_color(u.border).child(SharedString::from(c.clone())))))))
+                    .child(div().flex().flex_col().gap(px(7.)).child(head("Resources")).child(link("rg", "Open VSX page", registry)).children(d.and_then(|d| d.repo.clone()).map(|r| link("rp", "Repository", r))))
+                    .child(div().flex().flex_col().gap(px(7.)).child(head("More info")).children(fact("Identifier", f.id.clone())).children(fact("Version", f.version.clone())).children(fact("Updated", d.map(|d| d.updated.clone()).unwrap_or_default())).children(fact("Licence", d.map(|d| d.license.clone()).unwrap_or_default()))))))
     }
 
     // ---- settings ----

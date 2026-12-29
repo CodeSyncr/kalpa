@@ -44,8 +44,10 @@ pub fn parse(s: &str) -> Vec<Block> {
     out
 }
 
+type Links = Vec<(Range<usize>, String)>;
 /// Bold, italics, code and links, as plain text and its styles.
-fn inline(s: &str, u: &Ui) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+fn inline(s: &str, u: &Ui) -> (String, Vec<(Range<usize>, HighlightStyle)>, Links) {
+    let mut links = vec![];
     let mut out = String::new();
     let mut hl = vec![];
     let mut i = 0;
@@ -71,6 +73,9 @@ fn inline(s: &str, u: &Ui) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
             let a = out.len();
             out.push_str(&r[1..m]);
             hl.push((a..out.len(), style(0)));
+            let to = r[m + 2..m + e].split(' ').next().unwrap_or("");
+            // Only web pages: what a link names may come from anyone.
+            if to.starts_with("https://") || to.starts_with("http://") { links.push((a..out.len(), to.to_string())); }
             i += m + e + 1;
             continue;
         }
@@ -78,9 +83,15 @@ fn inline(s: &str, u: &Ui) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
         out.push(c);
         i += c.len_utf8();
     }
-    (out, hl)
+    (out, hl, links)
 }
-fn rich(s: &str, u: &Ui) -> StyledText { let (t, h) = inline(s, u); StyledText::new(t).with_highlights(h) }
+fn rich(id: usize, s: &str, u: &Ui) -> AnyElement {
+    let (t, h, links) = inline(s, u);
+    let t = StyledText::new(t).with_highlights(h);
+    if links.is_empty() { return t.into_any_element(); }
+    let (at, to): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    InteractiveText::new(("md", id), t).on_click(at, move |i, _, cx| cx.open_url(&to[i])).into_any_element()
+}
 
 pub fn code_lines(code: &str, lang: &str, cx: &App) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let u = ui(cx);
@@ -96,6 +107,8 @@ pub fn code_lines(code: &str, lang: &str, cx: &App) -> (String, Vec<(Range<usize
 pub fn view(id: usize, blocks: &[Block], cx: &App) -> Div {
     let u = ui(cx);
     let mut d = div().flex().flex_col().gap(px(8.)).w_full().min_w_0().text_size(px(13.)).line_height(px(20.));
+    let made = std::cell::Cell::new(id * 100_000);
+    let rich = |t: &str, u: &Ui| { made.set(made.get() + 1); rich(made.get(), t, u) };
     for (n, b) in blocks.iter().enumerate() {
         d = match b {
             Block::Text(t) => d.child(div().child(rich(t, &u))),

@@ -1218,6 +1218,22 @@ impl Editor {
         self.drag = Drag::Text(n, at);
         self.select(v, cx);
     }
+    fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::{menu, workspace as ws};
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        self.hush();
+        self.hover = None;
+        // The caret goes where the menu is about, unless that is inside the selection.
+        if let Some(at) = self.hit(e.position) && !self.sels.iter().any(|s| !s.is_empty() && (s.start()..=s.end()).contains(&at)) { self.select(vec![Sel::caret(at)], cx); }
+        let (f, some, edit) = (self.focus.clone(), self.selected_len() > 0, !self.read_only);
+        let full = self.mode == Mode::Full;
+        let m = menu::Items::default()
+            .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(true, "Change All Occurrences", AllMatches, &f, cx).action(self.server.is_some(), "Format Document", FormatDoc, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
+            .action(edit && (full || some), "Cut", Cut, &f, cx).action(full || some, "Copy", Copy, &f, cx).action(edit, "Paste", Paste, &f, cx).action(true, "Select All", SelectAll, &f, cx)
+            .when(full, |m| m.line().action(true, "Find", Find, &f, cx).when(edit, |m| m.action(true, "Ask Claude About This", ws::AskSelection, &f, cx)).line().action(true, "Command Palette…", ws::Commands, &f, cx));
+        menu::show(e.position, m, window, cx);
+    }
     fn unit(&self, n: u8, at: usize) -> Range<usize> {
         let b = self.buf.borrow();
         match n { 2 => Self::word_at(&b, at), 3 => { let l = b.pos(at).0; b.at(l, 0)..if l + 1 < b.lines() { b.at(l + 1, 0) } else { b.len() } } _ => at..at }
@@ -1597,7 +1613,7 @@ impl Editor {
                     let it = &p.all[p.shown[i]];
                     let on = i == p.at;
                     let (ic, col) = match it.kind { 2 | 3 | 4 => ("symbol-method", u.ansi[13]), 5 | 10 => ("symbol-field", u.info), 6 => ("symbol-variable", u.info), 7 | 22 | 23 => ("symbol-class", u.warn), 8 => ("symbol-interface", u.info), 9 => ("symbol-namespace", u.dim), 13 | 20 => ("symbol-enum", u.warn), 14 => ("symbol-keyword", u.dim), 15 => ("symbol-snippet", u.dim), 21 => ("symbol-constant", u.info), _ => ("symbol-key", u.dim) };
-                    div().id(i).h(px(22.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
+                    div().id(("item", i)).h(px(22.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
                         .child(icon(ic, 14., col))
                         .child(div().flex_none().max_w(px(260.)).truncate().font_family("Geist Mono").text_color(if on { u.active_fg } else { u.fg }).child(SharedString::from(it.label.trim().to_string())))
                         .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(11.)).text_color(u.dim).child(SharedString::from(it.detail.replace('\n', " "))))
@@ -1658,7 +1674,7 @@ impl Render for Editor {
         let me = cx.entity();
         let line_h = if full { 0. } else { 20. };
         let mut d = div().key_context(match self.mode { Mode::Full => "Editor full", Mode::Line => "Editor line", Mode::Auto => "Editor auto" }).track_focus(&self.focus).relative().w_full().cursor(CursorStyle::IBeam)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down)).on_mouse_move(cx.listener(Self::mouse_move)).on_scroll(cx.listener(Self::on_wheel));
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down)).on_mouse_down(MouseButton::Right, cx.listener(Self::right_down)).on_mouse_move(cx.listener(Self::mouse_move)).on_scroll(cx.listener(Self::on_wheel));
         d = match self.mode {
             Mode::Full => d.h_full().bg(u.bg),
             Mode::Line => d.h(px(line_h)),

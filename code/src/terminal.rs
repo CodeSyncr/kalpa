@@ -230,6 +230,15 @@ impl Render for Terminal {
                 t.selecting = true;
                 cx.notify();
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|t, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                w.focus(&t.focus, cx);
+                let some = t.term.lock().selection_to_string().is_some_and(|s| !s.is_empty());
+                let f = &t.focus;
+                let m = crate::menu::Items::default().action(some, "Copy", TermCopy, f, cx).action(true, "Paste", TermPaste, f, cx).line().action(true, "Clear", TermClear, f, cx).line()
+                    .action(true, "New Terminal", crate::workspace::NewTerminal, f, cx).add("End Terminal", |w, window, cx| w.end_terminal(window, cx));
+                crate::menu::show(e.position, m, w, cx);
+            }))
             .on_mouse_move(cx.listener(|t, e: &MouseMoveEvent, _, cx| if t.selecting { if e.pressed_button != Some(MouseButton::Left) { t.selecting = false; return; } let (p, s) = t.grid_point(e.position); if let Some(sel) = &mut t.term.lock().selection { sel.update(p, s); } cx.notify(); }))
             .on_mouse_up(MouseButton::Left, cx.listener(|t, _, _, _| t.selecting = false))
             .child(canvas(|_, _, _| (), move |b, _, w, cx| me.update(cx, |t, cx| t.paint(b, w, cx))).size_full())

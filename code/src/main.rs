@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod claude; mod comet; mod config; mod editor; mod extensions; mod git; mod icons; mod lsp; mod markdown; mod palette; mod side; mod terminal; mod theme; mod workspace;
+mod anim; mod buffer; mod claude; mod comet; mod config; mod editor; mod extensions; mod git; mod icons; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod side; mod terminal; mod theme; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -40,7 +40,7 @@ fn menus() -> Vec<Menu> {
         Menu::new("Kalpa Code").items([m("About Kalpa Code", About), MenuItem::separator(), m("Settings…", OpenSettings), m("Color Theme…", PickTheme), m("Import from VS Code…", ImportVsCode), MenuItem::separator(), MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), m("Hide Kalpa Code", Hide), m("Hide Others", HideOthers), m("Show All", ShowAll), MenuItem::separator(), m("Quit Kalpa Code", Quit)]),
         Menu::new("File").items([m("New File", NewFile), m("New Window", NewWindow), MenuItem::separator(), m("Open Folder…", OpenFolder), m("Open File…", OpenFile), m("Open Recent…", OpenRecent), MenuItem::separator(), m("Add Folder to Workspace…", AddFolder), m("Save Workspace As…", SaveWorkspace), MenuItem::separator(), m("Save", Save), m("Save As…", SaveAs), m("Save All", SaveAll), MenuItem::separator(), m("Close Editor", CloseTab), m("Close Folder", CloseFolder), m("Close Window", CloseWindow)]),
         Menu::new("Edit").items([MenuItem::os_action("Undo", editor::Undo, OsAction::Undo), MenuItem::os_action("Redo", editor::Redo, OsAction::Redo), MenuItem::separator(), MenuItem::os_action("Cut", editor::Cut, OsAction::Cut), MenuItem::os_action("Copy", editor::Copy, OsAction::Copy), MenuItem::os_action("Paste", editor::Paste, OsAction::Paste), MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll), MenuItem::separator(), m("Find", editor::Find), m("Replace", editor::Replace), m("Find in Files", ShowSearch), MenuItem::separator(), m("Toggle Line Comment", editor::ToggleComment), m("Format Document", editor::FormatDoc)]),
-        Menu::new("View").items([m("Command Palette…", Commands), MenuItem::separator(), m("Explorer", ShowExplorer), m("Search", ShowSearch), m("Source Control", ShowGit), m("Extensions", ShowExtensions), m("Problems", ShowProblems), MenuItem::separator(), m("Side Bar", ToggleSide), m("Panel", TogglePanel), m("Minimap", ToggleMap), m("Word Wrap", editor::WordWrap), m("Split Editor Right", SplitRight), MenuItem::separator(), m("Zoom In", ZoomIn), m("Zoom Out", ZoomOut), m("Reset Zoom", ZoomReset), m("Full Screen", FullScreen)]),
+        Menu::new("View").items([m("Command Palette…", Commands), MenuItem::separator(), m("Explorer", ShowExplorer), m("Search", ShowSearch), m("Source Control", ShowGit), m("Extensions", ShowExtensions), m("Problems", ShowProblems), m("Output", ShowOutput), m("Debug Console", ShowDebug), MenuItem::separator(), m("Side Bar", ToggleSide), m("Panel", TogglePanel), m("Minimap", ToggleMap), m("Word Wrap", editor::WordWrap), m("Split Editor Right", SplitRight), MenuItem::separator(), m("Zoom In", ZoomIn), m("Zoom Out", ZoomOut), m("Reset Zoom", ZoomReset), m("Full Screen", FullScreen)]),
         Menu::new("Go").items([m("Go to File…", QuickOpen), m("Go to Symbol…", GoToSymbol), m("Go to Line…", GoToLine), m("Go to Definition", editor::Definition), m("Next Problem", editor::NextProblem), MenuItem::separator(), m("Next Editor", NextTab), m("Previous Editor", PrevTab)]),
         Menu::new("Claude").items([m("Focus Claude", FocusClaude), m("Show or Hide", ToggleClaude), m("New Conversation", NewClaude), m("Ask About Selection", AskSelection)]),
         Menu::new("Terminal").items([m("Show or Hide", ToggleTerminal), m("New Terminal", NewTerminal)]),
@@ -142,6 +142,8 @@ mod shot {
     pub fn run(cx: &mut App) {
         let Ok(script) = std::env::var("KALPA_CODE_SHOT") else { return };
         let script: &'static str = script.leak();
+        // Questions show inside the window, where the script can answer them.
+        cx.set_prompt_builder(gpui::fallback_prompt_renderer);
         cx.spawn(async move |cx| for s in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (c, a) = s.split_once(' ').unwrap_or((s, ""));
             // macOS draws no frames for a window that isn't on the screen, so draw them here.

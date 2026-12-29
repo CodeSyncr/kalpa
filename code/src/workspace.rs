@@ -1,12 +1,12 @@
 //! One window: its folders, tabs, side bars, panel and status bar, laid out as VS Code is.
-use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, palette::Palette, terminal::{Exited, Terminal}, theme::{self, Ui, ui}};
+use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, menu::{Items, Menu}, output, palette::Palette, terminal::{Exited, Terminal}, theme::{self, Ui, ui}};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}, rc::Rc, time::Duration};
 
 actions!(kalpa, [NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
-    ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ToggleClaude, FocusClaude, NewClaude, AskSelection,
+    ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, AskSelection,
     QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, PickLanguage]);
 
 pub struct Tip(SharedString);
@@ -20,7 +20,7 @@ pub struct Group { pub tabs: Vec<Tab>, pub at: usize, scroll: ScrollHandle }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Side { Files, Search, Git, Extensions }
 #[derive(Clone, Copy, PartialEq)]
-enum Pane { Problems, Terminal }
+enum Pane { Problems, Output, Debug, Terminal }
 #[derive(Clone, Copy, PartialEq)]
 enum Grip { Side, Panel, Right }
 #[derive(Clone)]
@@ -45,10 +45,10 @@ pub struct Workspace {
     pub expanded: HashSet<PathBuf>, pub entries: Rc<Vec<Entry>>, pub picked: Option<PathBuf>, pub naming: Option<Naming>, pub tree_scroll: UniformListScrollHandle, tree_job: u64,
     pub tree_focus: FocusHandle, pub replace: Entity<Editor>, pub query: Entity<Editor>, pub include: Entity<Editor>, pub case: bool, pub word: bool, pub regex: bool, pub hits: Rc<Vec<Hit>>, pub shut: HashSet<PathBuf>, pub searching: bool, pub search_job: u64, pub search_error: Option<String>,
     pub git: Option<git::Status>, pub colors: HashMap<PathBuf, char>, pub commit: Entity<Editor>, pub git_busy: bool, bases: HashMap<PathBuf, Rc<str>>,
-    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub manifests: HashMap<String, Value>,
+    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
     terms: Vec<Entity<Terminal>>, term: usize,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
-    pub palette: Option<Palette>, pub menu: Option<(Point<Pixels>, Vec<Option<(SharedString, Act)>>)>,
+    pub palette: Option<Palette>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
     servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<PathBuf>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
@@ -83,9 +83,10 @@ impl Workspace {
                 let mut v = vec![p];
                 cx.background_executor().timer(Duration::from_millis(180)).await;
                 while let Ok(p) = wrx.try_recv() { v.push(p); }
-                if this.update(cx, |w, cx| { if v.iter().any(|p| !p.components().any(|c| c.as_os_str() == ".git")) { w.refresh_tree(cx); w.check_disk(cx); } else { w.bases.clear(); w.redo_hunks(cx); } w.refresh_git(cx); }).is_err() { return; }
+                if this.update(cx, |w, cx| { let own = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".git"); if !v.iter().all(own) { w.refresh_tree(cx); w.check_disk(cx); } if v.iter().any(own) { w.bases.clear(); w.redo_hunks(cx); } w.refresh_git(cx); }).is_err() { return; }
             }),
         ];
+        let log = { let mut b = Buffer::new(""); b.lang = "log".into(); cx.new(|cx| { let mut e = Editor::new(Mode::Full, Rc::new(RefCell::new(b)), window, cx); e.read_only = true; e }) };
         let (comet, big) = (cx.new(|cx| Comet::new(17., cx)), cx.new(|cx| Comet::new(168., cx)));
         let me = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| me.update(cx, |w, cx| w.may_close(window, cx)).unwrap_or(true));
@@ -93,8 +94,8 @@ impl Workspace {
             pane: Pane::Terminal, panel_open: false, panel_h: 250., panel_s: Spring::new(0., 24.), right_open: false, right_w: 380., right_s: Spring::new(0., 24.), grip: None,
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), searching: false, search_job: 0, search_error: None,
-            git: None, colors: Default::default(), commit, git_busy: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, manifests: Default::default(),
-            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, servers: Default::default(), dead: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            git: None, colors: Default::default(), commit, git_busy: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
+            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -193,6 +194,21 @@ impl Workspace {
         let work = cx.background_spawn(async move { roots.iter().find_map(|r| git::status(r)) });
         cx.spawn(async move |this, cx| { let s = work.await; let _ = this.update(cx, |w, cx| if w.git != s { w.colors = s.as_ref().map(|s| s.colors()).unwrap_or_default(); w.git = s; cx.notify(); }); }).detach();
     }
+    pub fn pull(&mut self, how: &[&str], window: &mut Window, cx: &mut Context<Self>) {
+        self.git_do([&["pull"], how].concat().into_iter().map(String::from).collect(), Some(Rc::new(|w, _, cx| w.toast("Pulled", false, cx))), window, cx);
+    }
+    /// Says what went wrong, in place of git's advice for the command line where there is something better.
+    fn git_failed(&mut self, e: String, window: &mut Window, cx: &mut Context<Self>) {
+        match git::trouble(&e) {
+            Some(git::Trouble::Apart) => {
+                let ask = window.prompt(PromptLevel::Info, "You and the remote both have new commits", Some("Merge joins them with a merge commit. Rebase puts your commits after the remote's."), &["Merge", "Rebase", "Cancel"], cx);
+                cx.spawn_in(window, async move |this, cx| { let how: &[&str] = match ask.await { Ok(0) => &["--no-rebase", "--no-edit"], Ok(1) => &["--rebase"], _ => return }; let _ = this.update_in(cx, |w, window, cx| w.pull(how, window, cx)); }).detach();
+            }
+            Some(git::Trouble::Behind) => self.toast("The remote has commits you don't have yet. Pull, then push again.", true, cx),
+            Some(git::Trouble::Conflict) => self.toast("Some files were changed on both sides. Fix the ones marked ! in Source control, stage them, then commit. If you were rebasing, run git rebase --continue in the terminal instead.", true, cx),
+            None => self.toast(e, true, cx),
+        }
+    }
     /// Runs a git command away from the window, and says so if it fails.
     pub fn git_do(&mut self, args: Vec<String>, done: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.git.as_ref().map(|g| g.repo.clone()) else { return };
@@ -200,7 +216,7 @@ impl Workspace {
         let work = cx.background_spawn(async move { git::run(&repo, &args.iter().map(String::as_str).collect::<Vec<_>>()) });
         cx.spawn_in(window, async move |this, cx| {
             let r = work.await;
-            let _ = this.update_in(cx, |w, window, cx| { w.git_busy = false; match r { Ok(_) => if let Some(d) = done { d(w, window, cx) }, Err(e) => w.toast(e.to_string(), true, cx) } w.bases.clear(); w.redo_hunks(cx); w.refresh_git(cx); w.check_disk(cx); cx.notify(); });
+            let _ = this.update_in(cx, |w, window, cx| { w.git_busy = false; match r { Ok(_) => if let Some(d) = done { d(w, window, cx) }, Err(e) => w.git_failed(e.to_string(), window, cx) } w.bases.clear(); w.redo_hunks(cx); w.refresh_git(cx); w.check_disk(cx); cx.notify(); });
         }).detach();
         cx.notify();
     }
@@ -516,7 +532,9 @@ impl Workspace {
     pub fn toast(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
         self.toast_id += 1;
         let id = self.toast_id;
-        self.toasts.push(Toast { id, text: text.into(), bad });
+        let text: String = text.into();
+        output::say("Kalpa Code", &text);
+        self.toasts.push(Toast { id, text, bad });
         if self.toasts.len() > 4 { self.toasts.remove(0); }
         cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(if bad { 9 } else { 5 })).await; let _ = this.update(cx, |w, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }); }).detach();
         cx.notify();
@@ -525,6 +543,7 @@ impl Workspace {
         if self.side_open && self.side == s && s != Side::Search { self.side_open = false; self.focus_tab(window, cx); }
         else { self.side = s; self.side_open = true; let f = match s { Side::Search => Some(&self.query), Side::Extensions => Some(&self.ext_query), Side::Git => Some(&self.commit), Side::Files => None }; if let Some(f) = f { let seed = if s == Side::Search { self.editor().map(|e| e.read(cx).selected()).filter(|t| !t.is_empty() && !t.contains('\n')) } else { None }; let f = f.clone(); f.update(cx, |f, cx| { if let Some(t) = seed { f.set_text(&t, cx); } }); window.focus(&f.read(cx).focus.clone(), cx); } }
         if s == Side::Git { self.refresh_git(cx); }
+        if s == Side::Extensions { self.look_at_installed(cx); cx.background_spawn(async { extensions::tidy() }).detach(); }
         cx.notify();
     }
     pub fn new_terminal(&mut self, run: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -573,7 +592,7 @@ impl Workspace {
         c.update(cx, |c, cx| { c.context = ctx; cx.notify(); });
     }
     pub fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.palette = None; self.focus_tab(window, cx); }
-    pub fn rescan_extensions(&mut self, cx: &mut Context<Self>) { let set = extensions::scan(); extensions::load_grammars(&set, &theme::lang(cx)); cx.set_global(set); self.reload_settings(cx); cx.notify(); }
+    pub fn rescan_extensions(&mut self, cx: &mut Context<Self>) { let set = extensions::scan(); extensions::load_grammars(&set, &theme::lang(cx)); cx.set_global(set); self.look_at_installed(cx); self.reload_settings(cx); cx.notify(); }
     fn pick_paths(&mut self, dirs: bool, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static) {
         let ask = cx.prompt_for_paths(PathPromptOptions { files: !dirs, directories: dirs, multiple: true, prompt: None });
         cx.spawn_in(window, async move |this, cx| if let Ok(Ok(Some(v))) = ask.await { let _ = this.update_in(cx, |w, window, cx| f(w, v, window, cx)); }).detach();
@@ -641,7 +660,7 @@ impl Workspace {
                 .child(b("tp", "layout-panel", "Panel (⌘J)", self.panel_open).on_click(cx.listener(|w, _, window, cx| w.toggle_panel(&TogglePanel, window, cx))))
                 .child(b("tc", "layout-sidebar-right", "Claude Code (⌥⌘B)", self.right_open).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); }))))
     }
-    fn toggle_panel(&mut self, _: &TogglePanel, window: &mut Window, cx: &mut Context<Self>) { if self.panel_open { self.panel_open = false; self.focus_tab(window, cx); } else if self.pane == Pane::Terminal { self.toggle_terminal(&ToggleTerminal, window, cx); } else { self.panel_open = true; } cx.notify(); }
+    fn toggle_panel(&mut self, _: &TogglePanel, window: &mut Window, cx: &mut Context<Self>) { if self.panel_open { self.panel_open = false; self.focus_tab(window, cx); } else if self.pane == Pane::Terminal { self.toggle_terminal(&ToggleTerminal, window, cx); } else { self.show_pane(self.pane, window, cx); } cx.notify(); }
     fn activity_bar(&self, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let items = [(Side::Files, "files", "Explorer (⇧⌘E)"), (Side::Search, "search", "Search (⇧⌘F)"), (Side::Git, "source-control", "Source control (⌃⇧G)"), (Side::Extensions, "extensions", "Extensions (⇧⌘X)")];
         let n = self.git.as_ref().map_or(0, |g| g.staged.len() + g.changes.len());
@@ -649,12 +668,66 @@ impl Workspace {
             .when(self.side_open, |d| d.child(div().absolute().left_0().top(px(self.rail.value * 48. + 12.)).w(px(2.5)).h(px(24.)).rounded(px(2.)).bg(u.accent)))
             .children(items.into_iter().enumerate().map(|(i, (s, ic, t))| {
                 let on = self.side_open && self.side == s;
-                div().id(i).group("act").relative().size(px(48.)).flex().items_center().justify_center().child(icon(ic, 23., if on { u.act_fg } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg)))
+                div().id(("act", i)).group("act").relative().size(px(48.)).flex().items_center().justify_center().child(icon(ic, 23., if on { u.act_fg } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg)))
                     .when(s == Side::Git && n > 0, |d| d.child(badge(n, u).absolute().right(px(6.)).bottom(px(8.)))).tooltip(tip(t)).on_click(cx.listener(move |w, _, window, cx| w.show_side(s, window, cx)))
             }))
             .child(div().flex_1())
             .child(div().id("claude").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("comment-discussion-sparkle", 22., if self.right_open { u.accent } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Claude Code (⌥⌘B)")).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on && let Some(c) = &w.claude { c.clone().update(cx, |c, cx| c.focus(window, cx)); } })))
             .child(div().id("gear").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("settings-gear", 22., u.act_dim).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Settings (⌘,)")).on_click(cx.listener(|w, _, window, cx| w.show(Tab::Settings, window, cx))))
+    }
+    fn tab_menu(&mut self, g: usize, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.group = g;
+        self.groups[g].at = i;
+        self.focus_tab(window, cx);
+        let n = self.groups[g].tabs.len();
+        let path = self.tab_path(&self.groups[g].tabs[i], cx);
+        let m = Items::default().add("Close", move |w, window, cx| w.close(g, i, window, cx)).add_if(n > 1, "Close Others", move |w, window, cx| w.close_many(g, |k| k != i, window, cx))
+            .add_if(i + 1 < n, "Close to the Right", move |w, window, cx| w.close_many(g, |k| k > i, window, cx)).add("Close All", move |w, window, cx| w.close_many(g, |_| true, window, cx)).line();
+        let m = match &path { Some(p) => self.path_items(m, p).add("Reveal in Explorer", move |w, window, cx| { if !(w.side_open && w.side == Side::Files) { w.show_side(Side::Files, window, cx); } w.picked = None; w.reveal(cx); }).line(), None => m };
+        let m = m.add("Split Right", |w, window, cx| w.split(&SplitRight, window, cx));
+        self.open_menu(at, m, window, cx);
+    }
+    /// Closes the tabs `which` picks. Files that aren't saved stay open.
+    fn close_many(&mut self, g: usize, which: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut kept = 0;
+        for i in (0..self.groups.get(g).map_or(0, |g| g.tabs.len())).rev().filter(|i| which(*i)) {
+            let t = self.groups[g].tabs[i].clone();
+            if self.dirty(&t, cx) { kept += 1; } else { self.drop_tab(g, i, window, cx); }
+        }
+        if kept > 0 { self.toast(if kept == 1 { "One file isn't saved, so it stays open".to_string() } else { format!("{kept} files aren't saved, so they stay open") }, false, cx); }
+    }
+    pub fn open_beside(&mut self, p: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.len() < 2 { self.split(&SplitRight, window, cx); } else { self.group = (self.group + 1) % self.groups.len(); }
+        self.open(p, None, false, window, cx);
+    }
+    pub fn end_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) { if !self.terms.is_empty() { let i = self.term; self.close_terminal(i, window, cx) } }
+    /// Fills the Output panel now, and again whenever something is said while it is open.
+    fn show_output(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.channel = i;
+        self.fill_output(cx);
+        self._output = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let Ok(true) = this.update(cx, |w, cx| { let on = w.panel_open && w.pane == Pane::Output; if on { w.fill_output(cx); } on }) else { return };
+        }));
+        cx.notify();
+    }
+    fn fill_output(&mut self, cx: &mut Context<Self>) {
+        let now = (self.channel, output::rev(self.channel));
+        if self.output_rev == now { return; }
+        self.output_rev = now;
+        let t = output::text(self.channel);
+        self.output.update(cx, |e, cx| { e.read_only = false; e.set_text(&t, cx); e.buf.borrow_mut().forget(); e.read_only = true; let last = e.buf.borrow().lines() - 1; e.go_to(last, 0, cx); });
+    }
+    fn show_pane(&mut self, p: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = p;
+        self.panel_open = true;
+        match p {
+            Pane::Terminal if self.terms.is_empty() => return self.new_terminal(None, window, cx),
+            Pane::Terminal => window.focus(&self.terms[self.term].read(cx).focus.clone(), cx),
+            Pane::Output => { self.output_rev = (usize::MAX, 0); self.show_output(self.channel, cx); }
+            _ => {}
+        }
+        cx.notify();
     }
     fn tab_bar(&self, g: usize, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let gr = &self.groups[g];
@@ -670,7 +743,7 @@ impl Workspace {
                 let color = if errs { u.error } else { match state { Some('U' | 'A') => u.added, Some('M' | 'R') => u.modified, _ if on => u.tab_fg, _ => u.tab_dim } };
                 let ic = match t { Tab::Welcome => icon("home", 14., u.dim).into_any_element(), Tab::Settings => icon("settings-gear", 14., u.dim).into_any_element(), Tab::Extension(_) => icon("extensions", 14., u.dim).into_any_element(), Tab::Diff(..) => icon("diff", 14., u.dim).into_any_element(), Tab::Image(_) => icon("file-media", 14., u.dim).into_any_element(), Tab::Editor(_) => file_icon(cx, &name, None) };
                 let drag = DragTab { group: g, at: i, name: name.clone().into() };
-                div().id(i).group("tab").relative().flex().flex_none().items_center().gap(px(6.)).h_full().pl(px(11.)).pr(px(6.)).border_r_1().border_color(u.border).text_size(px(12.5)).text_color(if live || on { color } else { color.opacity(0.75) }).when(preview, |d| d.italic())
+                div().id(("tab", i)).group("tab").relative().flex().flex_none().items_center().gap(px(6.)).h_full().pl(px(11.)).pr(px(6.)).border_r_1().border_color(u.border).text_size(px(12.5)).text_color(if live || on { color } else { color.opacity(0.75) }).when(preview, |d| d.italic())
                     .map(|d| if on { d.bg(u.tab_on).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(if live { u.accent } else { u.border })) } else { d.border_b_1().hover(|s| s.bg(u.hover)) })
                     .child(ic).child(SharedString::from(name))
                     .child(div().id("x").relative().size(px(20.)).rounded(px(5.)).flex().items_center().justify_center().hover(|s| s.bg(u.active))
@@ -679,6 +752,7 @@ impl Workspace {
                     .when_some(path, |d, p| d.tooltip(tip(self.relative(&p))))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |w, e: &MouseDownEvent, window, cx| { w.group = g; w.groups[g].at = i; if e.click_count == 2 && let Some(e) = w.editor() { e.update(cx, |e, _| e.preview = false); } w.focus_tab(window, cx); }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.close(g, i, window, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| w.tab_menu(g, i, e.position, window, cx)))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())).drag_over::<DragTab>(|s, _, _, cx| s.bg(ui(cx).accent.opacity(0.18))).on_drop(cx.listener(move |w, d: &DragTab, window, cx| w.move_tab(d, g, i, window, cx)))
             }))
             .child(div().id("rest").flex_1().h_full().min_w(px(40.)).border_b_1().border_color(u.border).drag_over::<DragTab>(|s, _, _, cx| s.bg(ui(cx).accent.opacity(0.10))).on_drop(cx.listener(move |w, d: &DragTab, window, cx| w.move_tab(d, g, usize::MAX, window, cx)))))
@@ -727,9 +801,11 @@ impl Workspace {
     }
     fn panel(&self, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let total: usize = self.diags.values().map(Vec::len).sum();
-        let t = |id: &'static str, n: &'static str, p: Pane| { let on = self.pane == p; div().id(id).relative().h_full().flex().items_center().gap(px(6.)).px(px(9.)).text_color(if on { u.text } else { u.dim }).hover(|s| s.text_color(u.text)).child(n).when(on, |d| d.child(div().absolute().left(px(9.)).right(px(9.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(u.accent))).on_click(cx.listener(move |w, _, window, cx| { w.pane = p; if p == Pane::Terminal { if w.terms.is_empty() { return w.new_terminal(None, window, cx); } window.focus(&w.terms[w.term].read(cx).focus.clone(), cx); } cx.notify(); })) };
+        let t = |id: &'static str, n: &'static str, p: Pane| { let on = self.pane == p; div().id(id).relative().h_full().flex().items_center().gap(px(6.)).px(px(9.)).text_color(if on { u.text } else { u.dim }).hover(|s| s.text_color(u.text)).child(n).when(on, |d| d.child(div().absolute().left(px(9.)).right(px(9.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(u.accent))).on_click(cx.listener(move |w, _, window, cx| w.show_pane(p, window, cx))) };
         let body = match self.pane {
             Pane::Terminal => match self.terms.get(self.term) { Some(t) => div().size_full().px(px(12.)).py(px(4.)).child(t.clone()).into_any_element(), None => div().into_any_element() },
+            Pane::Output => div().size_full().bg(u.bg).child(self.output.clone()).into_any_element(),
+            Pane::Debug => div().size_full().p(px(16.)).flex().flex_col().gap(px(4.)).text_size(px(12.5)).child("Nothing is being debugged.").child(div().text_color(u.dim).child("Kalpa Code doesn't have a debugger yet, so there is nothing to show here. Run your program in the Terminal to see what it prints.")).into_any_element(),
             Pane::Problems => {
                 let mut v: Vec<_> = self.diags.iter().collect();
                 v.sort_by_key(|(p, d)| (d.iter().map(|d| d.severity).min(), (*p).clone()));
@@ -737,14 +813,17 @@ impl Workspace {
                     .children(v.into_iter().take(60).enumerate().map(|(n, (p, d))| div().child(div().flex().items_center().gap(px(6.)).h(px(24.)).child(file_icon(cx, &name_of(p), None)).child(SharedString::from(name_of(p))).child(div().text_color(u.dim).text_size(px(11.5)).child(SharedString::from(self.relative(p.parent().unwrap_or(p)))))).children(d.iter().take(100).enumerate().map(|(i, x)| {
                         let (p, at) = (p.clone(), x.start);
                         let (ic, c) = match x.severity { 1 => ("error", u.error), 2 => ("warning", u.warn), _ => ("info", u.info) };
-                        div().id(n * 1000 + i).flex().items_center().gap(px(7.)).h(px(22.)).pl(px(24.)).pr(px(8.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(x.message.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [{}, {}]", x.source, at.0 + 1, at.1 + 1))))
+                        div().id(("problem", n * 1000 + i)).on_mouse_down(MouseButton::Right, { let (m, p) = (x.message.clone(), p.clone()); cx.listener(move |w, e: &MouseDownEvent, window, cx| { let q = p.clone(); let i = Items::default().add("Go to Problem", move |w, window, cx| { w.open(&q, Some(at), true, window, cx); }).copy("Copy Message", m.clone()); w.open_menu(e.position, i, window, cx); }) }).flex().items_center().gap(px(7.)).h(px(22.)).pl(px(24.)).pr(px(8.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(x.message.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [{}, {}]", x.source, at.0 + 1, at.1 + 1))))
                             .on_click(cx.listener(move |w, _, window, cx| { w.open(&p, Some(at), true, window, cx); }))
                     })))).into_any_element()
             }
         };
         div().size_full().flex().flex_col().bg(u.panel_bg).border_t_1().border_color(u.border)
             .child(div().flex().flex_none().items_center().h(px(34.)).px(px(6.)).text_size(px(12.5))
-                .child(t("pp", "Problems", Pane::Problems).when(total > 0, |d| d.child(badge(total, u)))).child(t("pt", "Terminal", Pane::Terminal)).child(div().flex_1())
+                .child(t("pp", "Problems", Pane::Problems).when(total > 0, |d| d.child(badge(total, u)))).child(t("po", "Output", Pane::Output)).child(t("pd", "Debug Console", Pane::Debug)).child(t("pt", "Terminal", Pane::Terminal)).child(div().flex_1())
+                .when(self.pane == Pane::Output, |d| d.child(div().id("chan").flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded(px(6.)).border_1().border_color(u.input_border).bg(u.input_bg).hover(|s| s.bg(u.hover)).child(output::CHANNELS[self.channel]).child(icon("chevron-down", 13., u.dim))
+                        .on_click(cx.listener(|w, e: &ClickEvent, window, cx| { let m = output::CHANNELS.iter().enumerate().fold(Items::default(), |m, (i, c)| m.add(*c, move |w, _, cx| w.show_output(i, cx))); w.open_menu(e.position(), m, window, cx); })))
+                    .child(button("co", "clear-all", "Clear the output", u).on_click(cx.listener(|w, _, _, cx| { output::clear(w.channel); w.fill_output(cx); }))))
                 .when(self.pane == Pane::Terminal, |d| d.children(self.terms.iter().enumerate().filter(|_| self.terms.len() > 1).map(|(i, t)| { let on = i == self.term; div().id(("tt", i)).group("tt").flex().items_center().gap(px(5.)).h(px(24.)).px(px(7.)).max_w(px(150.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).hover(|s| s.bg(u.hover)).child(icon("terminal", 13., u.dim)).child(div().truncate().child(SharedString::from(t.read(cx).title.clone())))
                         .child(div().id("k").opacity(0.).group_hover("tt", |s| s.opacity(1.)).child(icon("close", 12., u.dim)).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.close_terminal(i, window, cx) }))).on_click(cx.listener(move |w, _, window, cx| { w.term = i; window.focus(&w.terms[i].read(cx).focus.clone(), cx); cx.notify(); })) }))
                     .child(button("nt", "add", "New terminal (⌃⇧`)", u).on_click(cx.listener(|w, _, window, cx| w.new_terminal(None, window, cx)))).child(button("kt", "trash", "End this terminal", u).on_click(cx.listener(|w, _, window, cx| if !w.terms.is_empty() { let i = w.term; w.close_terminal(i, window, cx) }))))
@@ -824,7 +903,7 @@ impl Render for Workspace {
             SaveAs => |w, window, cx| if let Some(Tab::Editor(e)) = w.tab().cloned() { w.save(e, true, None, window, cx) };
             SaveAll => |w, window, cx| for e in w.editors() { if e.read(cx).buf.borrow().dirty() { w.save(e, false, None, window, cx) } };
             CloseTab => |w, window, cx| { let g = w.group; if w.groups[g].tabs.is_empty() { if w.may_close(window, cx) { window.remove_window() } return; } let i = w.groups[g].at; w.close(g, i, window, cx) };
-            CloseOthers => |w, window, cx| { let g = w.group; let at = w.groups[g].at; for i in (0..w.groups[g].tabs.len()).rev() { if i != at && !w.dirty(&w.groups[g].tabs[i].clone(), cx) { w.drop_tab(g, i, window, cx) } } };
+            CloseOthers => |w, window, cx| { let g = w.group; let at = w.groups[g].at; w.close_many(g, |i| i != at, window, cx) };
             ReopenTab => |w, window, cx| if let Some(p) = w.closed.pop() { w.open(&p, None, false, window, cx); };
             NextTab => |w, window, cx| { let g = &mut w.groups[w.group]; if !g.tabs.is_empty() { g.at = (g.at + 1) % g.tabs.len(); } w.focus_tab(window, cx) };
             PrevTab => |w, window, cx| { let g = &mut w.groups[w.group]; if !g.tabs.is_empty() { g.at = (g.at + g.tabs.len() - 1) % g.tabs.len(); } w.focus_tab(window, cx) };
@@ -835,6 +914,8 @@ impl Render for Workspace {
             ToggleSide => |w, _, cx| { w.side_open = !w.side_open; cx.notify() };
             NewTerminal => |w, window, cx| w.new_terminal(None, window, cx);
             ShowProblems => |w, _, cx| { w.panel_open = !(w.panel_open && w.pane == Pane::Problems); w.pane = Pane::Problems; cx.notify() };
+            ShowOutput => |w, window, cx| if w.panel_open && w.pane == Pane::Output { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Output, window, cx) };
+            ShowDebug => |w, window, cx| if w.panel_open && w.pane == Pane::Debug { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Debug, window, cx) };
             ToggleClaude => |w, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on { w.focus_claude(&FocusClaude, window, cx) } else { w.focus_tab(window, cx) } };
             NewClaude => |w, window, cx| { w.show_claude(true, window, cx); if let Some(c) = w.claude.clone() { c.update(cx, |c, cx| c.fresh(window, cx)) } };
             QuickOpen => |w, window, cx| Palette::open(w, "", window, cx);
@@ -869,9 +950,7 @@ impl Render for Workspace {
             .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().child(SharedString::from(t.text.clone()))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
                 .with_animation(("ta", id), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mb(px(-12. * (1. - t)))) })))
             .child(div().absolute().top(px(38.)).left_0().right_0().children(self.palette_view(&u, cx)))
-            .when_some(self.menu.as_ref(), |d, (at, items)| d.child(deferred(anchored().position(*at).snap_to_window().child(div().occlude().min_w(px(200.)).p(px(5.)).rounded(px(9.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().text_size(px(13.)).on_mouse_down_out(cx.listener(|w, _, _, cx| { w.menu = None; cx.notify(); }))
-                .children(items.iter().enumerate().map(|(i, it)| match it { None => div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(u.border).into_any_element(), Some((n, f)) => { let f = f.clone(); let (a, fg) = (u.active, u.active_fg); div().id(i).px(px(10.)).h(px(26.)).flex().items_center().rounded(px(5.)).hover(move |s| s.bg(a).text_color(fg)).child(n.clone()).on_click(cx.listener(move |w, _, window, cx| { w.menu = None; f(w, window, cx); cx.notify(); })).into_any_element() } }))))
-                .with_priority(2)))
+            .children(self.menu_view(&u, cx))
     }
 }
 impl Drop for Workspace { fn drop(&mut self) { self.tasks.clear(); } }
@@ -880,5 +959,5 @@ pub fn keys() -> Vec<KeyBinding> {
     macro_rules! k { ($($k:literal $a:ident),* $(,)?) => { vec![$(KeyBinding::new($k, $a, None)),*] } }
     k!["shift-cmd-n" NewWindow, "cmd-o" OpenFolder, "alt-cmd-o" OpenFile, "ctrl-r" OpenRecent, "cmd-n" NewFile, "cmd-s" Save, "shift-cmd-s" SaveAs, "alt-cmd-s" SaveAll, "cmd-w" CloseTab, "shift-cmd-w" CloseWindow, "alt-cmd-t" CloseOthers, "shift-cmd-t" ReopenTab,
         "ctrl-tab" NextTab, "ctrl-shift-tab" PrevTab, "shift-cmd-]" NextTab, "shift-cmd-[" PrevTab, "alt-cmd-right" NextTab, "alt-cmd-left" PrevTab, "cmd-\\" SplitRight, "shift-cmd-e" ShowExplorer, "shift-cmd-f" ShowSearch, "ctrl-shift-g" ShowGit, "shift-cmd-x" ShowExtensions, "cmd-b" ToggleSide, "cmd-j" TogglePanel,
-        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-k m" PickLanguage, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
+        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "shift-cmd-u" ShowOutput, "shift-cmd-y" ShowDebug, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-k m" PickLanguage, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
 }

@@ -1,8 +1,8 @@
 //! VS Code extensions, for the parts that are data: themes, icons, snippets and language rules.
-use crate::config::{data_dir, read_jsonc};
+use crate::{config::{data_dir, read_jsonc}, readme::Piece};
 use gpui::Global;
 use serde_json::Value;
-use std::{io::Read, path::{Path, PathBuf}, rc::Rc};
+use std::{collections::HashMap, io::Read, path::{Path, PathBuf}, rc::Rc};
 
 pub struct Extension { pub dir: PathBuf, pub manifest: Value, nls: Value, pub builtin: bool }
 pub struct Installed(pub Vec<Rc<Extension>>);
@@ -32,6 +32,7 @@ impl Extension {
     pub fn name(&self) -> String { self.nls(self.manifest["displayName"].as_str().or(self.manifest["name"].as_str()).unwrap_or("")) }
     pub fn text(&self, key: &str) -> String { self.nls(self.manifest[key].as_str().unwrap_or("")) }
     pub fn support(&self) -> Support { support(&self.id(), &self.manifest) }
+    pub fn file(&self, name: &str) -> Option<PathBuf> { std::fs::read_dir(&self.dir).ok()?.flatten().find(|f| f.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|f| f.path()) }
 }
 
 /// Language servers that run as their own programs, by the extension people know them by.
@@ -48,6 +49,82 @@ pub fn support(id: &str, manifest: &Value) -> Support {
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match (code, data) { (false, _) => Support::Data, (true, true) => Support::Partly, _ => Support::Code }
+}
+
+/// Whether it is worth installing here. Colours and snippets still work when their extension also has code,
+/// but for anything else the code is the point.
+pub fn supported(id: &str, m: &Value) -> bool {
+    let has = |kinds: &[&str]| kinds.iter().any(|k| m["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
+    match support(id, m) {
+        Support::Server(..) => true,
+        Support::Data => has(&["themes", "iconThemes", "grammars", "snippets", "languages"]),
+        Support::Partly => has(&["themes", "iconThemes", "snippets"]) && m["categories"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(|c| matches!(c.as_str(), Some("Themes" | "Snippets" | "Other")))),
+        Support::Code => false,
+    }
+}
+
+/// What a list needs to know about an extension.
+#[derive(Clone, Default)]
+pub struct Facts { pub ok: Option<bool>, pub icon: Option<PathBuf> }
+pub fn look(f: &Found) -> Facts {
+    Facts { icon: f.icon.as_ref().and_then(|u| picture(u, ICON).ok()).map(|p| p.0), ok: manifest(f).ok().map(|m| supported(&f.id, &m)) }
+}
+pub fn look_installed(e: &Extension) -> Facts {
+    let icon = e.manifest["icon"].as_str().map(|i| e.dir.join(i)).filter(|p| std::fs::canonicalize(p).is_ok_and(|p| std::fs::canonicalize(&e.dir).is_ok_and(|d| p.starts_with(d))));
+    Facts { icon: icon.and_then(|p| small(&format!("{}{}", p.display(), e.text("version")), ICON, || Ok(std::fs::read(&p)?)).ok()).map(|p| p.0), ok: Some(supported(&e.id(), &e.manifest)) }
+}
+
+/// What its page shows below the name.
+#[derive(Default)]
+pub struct Details { pub categories: Vec<String>, pub license: String, pub repo: Option<String>, pub updated: String, pub rating: Option<f64>, pub downloads: u64, pub readme: Vec<Piece>, pub pictures: HashMap<String, (PathBuf, f32, f32)>, pub failed: bool }
+fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect() }
+pub fn details(id: &str) -> anyhow::Result<Details> {
+    let (ns, name) = id.split_once('.').filter(|_| safe_id(id)).ok_or_else(|| anyhow::anyhow!("a bad name"))?;
+    let v: Value = serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/{ns}/{name}"), 4 << 20)?)?;
+    let repo = v["repository"].as_str().unwrap_or("");
+    let text = v["files"]["readme"].as_str().and_then(|u| fetch(u, 1 << 20).ok()).unwrap_or_default();
+    Ok(Details { categories: strings(&v["categories"]), license: v["license"].as_str().unwrap_or("").into(), repo: crate::readme::web(repo), updated: v["timestamp"].as_str().unwrap_or("").chars().take(10).collect(), rating: v["averageRating"].as_f64(), downloads: v["downloadCount"].as_u64().unwrap_or(0),
+        readme: crate::readme::pieces(&String::from_utf8_lossy(&text), repo), ..Default::default() })
+}
+/// The same, from what is on this Mac.
+pub fn details_installed(e: &Extension) -> Details {
+    let repo = e.manifest["repository"]["url"].as_str().or(e.manifest["repository"].as_str()).unwrap_or("").to_string();
+    let text = e.file("readme.md").and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    Details { categories: strings(&e.manifest["categories"]), license: e.text("license"), repo: crate::readme::web(&repo), readme: crate::readme::pieces(&String::from_utf8_lossy(&text), &repo), ..Default::default() }
+}
+
+const ICON: u32 = 168;
+const PICTURE: u32 = 1200;
+/// A picture from the web, made no larger than it is shown and kept on disk: whole ones can take megabytes each.
+pub fn picture(url: &str, max: u32) -> anyhow::Result<(PathBuf, f32, f32)> { small(url, max, || fetch(url, 8 << 20)) }
+pub fn readme_picture(url: &str) -> anyhow::Result<(PathBuf, f32, f32)> { picture(url, PICTURE) }
+fn small(key: &str, max: u32, get: impl FnOnce() -> anyhow::Result<Vec<u8>>) -> anyhow::Result<(PathBuf, f32, f32)> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (key, max).hash(&mut h);
+    let dir = cache();
+    let to = dir.join(format!("{:016x}.png", h.finish()));
+    if !to.exists() {
+        let mut r = image::ImageReader::new(std::io::Cursor::new(get()?)).with_guessed_format()?;
+        let mut l = image::Limits::default();
+        (l.max_image_width, l.max_image_height, l.max_alloc) = (Some(8192), Some(8192), Some(128 << 20));
+        r.limits(l);
+        let i = r.decode()?;
+        let i = if i.width().max(i.height()) > max { i.thumbnail(max, max) } else { i };
+        let mut out = std::io::Cursor::new(vec![]);
+        i.to_rgba8().write_to(&mut out, image::ImageFormat::Png)?;
+        std::fs::create_dir_all(&dir)?;
+        crate::config::write_atomic(&to, out.get_ref())?;
+    }
+    let (w, h) = image::image_dimensions(&to)?;
+    Ok((to, w as f32, h as f32))
+}
+fn cache() -> PathBuf { data_dir().join("cache/pictures") }
+/// Forgets pictures from more than a month ago.
+pub fn tidy() {
+    for f in std::fs::read_dir(cache()).into_iter().flatten().flatten() {
+        if f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 30 * 86400)) { let _ = std::fs::remove_file(f.path()); }
+    }
 }
 
 pub fn dir() -> PathBuf { data_dir().join("extensions") }
@@ -78,7 +155,7 @@ pub fn load_grammars(set: &Installed, hl: &irosashi::Highlighter) {
 }
 
 #[derive(Clone, Debug)]
-pub struct Found { pub id: String, pub name: String, pub publisher: String, pub about: String, pub downloads: u64, pub version: String, pub manifest_url: String, pub download: String }
+pub struct Found { pub id: String, pub name: String, pub publisher: String, pub about: String, pub downloads: u64, pub version: String, pub manifest_url: String, pub download: String, pub icon: Option<String> }
 
 const REGISTRY: &str = "https://open-vsx.org";
 const MAX_VSIX: u64 = 200 << 20;
@@ -102,7 +179,7 @@ fn found(x: &Value) -> Option<Found> {
     Some(Found { id: format!("{}.{}", x["namespace"].as_str()?, x["name"].as_str()?), name: x["displayName"].as_str().filter(|s| !s.is_empty()).unwrap_or(x["name"].as_str()?).into(),
         publisher: s("namespace"), about: s("description"), downloads: x["downloadCount"].as_u64().unwrap_or(0), version: s("version"),
         // Search results leave the manifest out, but it sits beside the download.
-        manifest_url: x["files"]["download"].as_str()?.rsplit_once('/')?.0.to_string() + "/package.json", download: x["files"]["download"].as_str()?.into() })
+        manifest_url: x["files"]["download"].as_str()?.rsplit_once('/')?.0.to_string() + "/package.json", download: x["files"]["download"].as_str()?.into(), icon: x["files"]["icon"].as_str().map(Into::into) })
 }
 pub fn manifest(f: &Found) -> anyhow::Result<Value> {
     Ok(serde_json::from_slice(&irosashi::jsonc_to_json(&fetch(&f.manifest_url, 4 << 20)?))?)
@@ -191,6 +268,17 @@ mod tests {
         assert!(dir().join("me.t/themes/a.json").exists() && !dir().join("me.t/x.js").exists() && !home.join("evil.json").exists());
         assert_eq!(scan().0[0].support(), Support::Partly);
         std::fs::remove_dir_all(home).unwrap();
+        // A picture is shrunk once, then read from disk.
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::new(400, 200).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let home = std::env::temp_dir().join(format!("kalpa-code-test-{}", std::process::id()));
+        assert_eq!(small("k", 100, || Ok(png.into_inner())).unwrap().1, 100.);
+        assert_eq!(small("k", 100, || anyhow::bail!("asked twice")).unwrap().2, 50.);
+        assert!(small("bad", 100, || Ok(vec![1, 2, 3])).is_err());
+        std::fs::remove_dir_all(home).unwrap();
+        let s = |id: &str, m: &str| supported(id, &serde_json::from_str(m).unwrap());
+        assert!(s("a.b", r#"{"contributes":{"themes":[{}]}}"#) && s("a.b", r#"{"main":"x","categories":["Themes"],"contributes":{"themes":[{}]}}"#) && s("golang.Go", r#"{"main":"x"}"#));
+        assert!(!s("a.b", r#"{"main":"x"}"#) && !s("a.b", r#"{"extensionPack":["c.d"]}"#) && !s("a.b", r#"{"main":"x","categories":["Linters"],"contributes":{"snippets":[{}]}}"#));
         assert!(!safe_id("../x") && !safe_id(".x"));
     }
 }

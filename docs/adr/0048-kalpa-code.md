@@ -18,8 +18,8 @@ colours are worked out only for lines that are shown.
 **Extensions are data.** Themes, file icons, snippets, grammars and language rules are read from VS Code
 extensions as they are. JavaScript is never run, and is dropped when an extension is unpacked. The registry
 is Open VSX, because Microsoft's marketplace is only for Microsoft's products; for the same reason `ms-*`
-extensions aren't copied when importing from VS Code. An extension's page says whether it works in full, in
-part or not at all.
+extensions aren't copied when importing from VS Code. Each extension is marked Supported or Not supported:
+supported means that what it is mainly for works here, through its data or a language server.
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.

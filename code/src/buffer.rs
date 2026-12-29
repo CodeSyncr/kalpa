@@ -173,6 +173,8 @@ impl Buffer {
     /// Records where the cursors ended up, when that isn't the end of the inserted text.
     pub fn set_after(&mut self, sels: &[Sel]) { if let Some(s) = self.undo.last_mut() { s.after = sels.to_vec(); } }
 
+    /// Drops the undo history, for text nobody edits.
+    pub fn forget(&mut self) { self.undo.clear(); self.redo.clear(); }
     pub fn undo(&mut self) -> Option<Vec<Sel>> {
         let mut s = self.undo.pop()?;
         for c in s.changes.iter().rev() { self.apply(c.at, c.ins.chars().count(), &c.del); }

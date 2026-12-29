@@ -6,9 +6,24 @@ use std::{collections::HashMap, ops::Range, path::{Path, PathBuf}};
 pub struct Status { pub repo: PathBuf, pub branch: String, pub ahead: u32, pub behind: u32, pub upstream: bool, pub staged: Vec<(PathBuf, char)>, pub changes: Vec<(PathBuf, char)> }
 
 pub fn run(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let o = config::command("git").current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0").args(args).stdin(std::process::Stdio::null()).output()?;
-    if !o.status.success() { let e = String::from_utf8_lossy(&o.stderr); let e = if e.trim().is_empty() { String::from_utf8_lossy(&o.stdout) } else { e }; anyhow::bail!("{}", e.trim().chars().take(600).collect::<String>()); }
+    let o = config::command("git").current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("LANGUAGE", "en").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0").args(args).stdin(std::process::Stdio::null()).output()?;
+    // Questions the app asks all the time would drown out the rest.
+    if matches!(args.first(), Some(&("add" | "commit" | "push" | "pull" | "reset" | "restore" | "switch" | "checkout" | "init" | "fetch"))) {
+        crate::output::say("Git", &format!("> git {}", args.join(" ")));
+        for b in [&o.stdout, &o.stderr] { let t = String::from_utf8_lossy(b); if !t.trim().is_empty() { crate::output::say("Git", &t); } }
+        if !o.status.success() { crate::output::say("Git", &format!("git ended with {}", o.status)); }
+    }
+    if !o.status.success() { let (e, out) = (String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout)); let e = if e.trim().is_empty() || out.contains("CONFLICT") { out } else { e }; anyhow::bail!("{}", e.trim().chars().take(1500).collect::<String>()); }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+#[derive(Debug, PartialEq)]
+pub enum Trouble { Apart, Behind, Conflict }
+/// The failures that have a next step here.
+pub fn trouble(e: &str) -> Option<Trouble> {
+    if e.contains("CONFLICT") || e.contains("could not apply") { Some(Trouble::Conflict) }
+    else if e.contains("Not possible to fast-forward") { Some(Trouble::Apart) }
+    else if e.contains("[rejected]") && (e.contains("fetch first") || e.contains("non-fast-forward")) { Some(Trouble::Behind) }
+    else { None }
 }
 pub fn status(dir: &Path) -> Option<Status> {
     let repo = PathBuf::from(run(dir, &["rev-parse", "--show-toplevel"]).ok()?.trim_end());
@@ -61,6 +76,13 @@ mod tests {
         assert_eq!(s.changes, vec![("/r/src/a b.rs".into(), 'M'), ("/r/x y.txt".into(), 'U')]);
         assert_eq!(s.staged, vec![("/r/new.rs".into(), 'A'), ("/r/to.rs".into(), 'R')]);
         assert_eq!(s.colors()[Path::new("/r/src")], '·');
+    }
+    #[test]
+    fn troubles() {
+        assert_eq!(trouble("hint: x\nfatal: Not possible to fast-forward, aborting."), Some(Trouble::Apart));
+        assert_eq!(trouble(" ! [rejected]        main -> main (fetch first)"), Some(Trouble::Behind));
+        assert_eq!(trouble("CONFLICT (content): Merge conflict in a"), Some(Trouble::Conflict));
+        assert_eq!(trouble("fatal: no remote"), None);
     }
     #[test]
     fn finds_hunks() { assert_eq!(hunks("a\nb\nc\n", "a\nB\nc\nd\n"), vec![(1..2, '~'), (3..4, '+')]); }

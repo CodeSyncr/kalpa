@@ -22,6 +22,7 @@ start needs right-click ▸ Open.
 - **Claude Code:** a panel that drives the `claude` program you have, with diffs and approval for each change.
 - **Language servers:** rust-analyzer, gopls, clangd and others, when they are installed on the Mac.
 - **Git:** status, stage, commit, branches, pull, push, and changed lines beside the text.
+- **Panel** with Problems, Output (Git, language servers and the app itself), Debug Console and Terminal. There is no debugger yet.
 - **Terminal, search across files, command palette, settings** with VS Code's names and shortcuts.
 
 ## Extensions
@@ -34,7 +35,7 @@ Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your V
 | Language support that is a program of its own | Kalpa Code runs that program directly |
 | JavaScript (ESLint, GitLens, Prettier, debuggers…) | Doesn't run |
 
-Each extension's page says which of these applies before you install it.
+Each extension has a badge, Supported or Not supported, in the list and on its page.
 
 ## Files
 
