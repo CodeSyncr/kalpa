@@ -386,7 +386,7 @@ impl Claude {
                     if t.contains("/login") || t.contains("API key") { cx.emit(Out::SignIn); }
                 } else if !self.spoke && !said.trim().is_empty() { self.push(Msg::Text(markdown::parse(&said), said)); }
                 self.set_busy(false, cx);
-                if let Some(n) = self.name_later.take() { self.rename_this(n, cx); }
+                if let Some(n) = self.name_later.take() { self.rename_this(n, cx); } else { self.catch_title(cx); }
             }
             "_gone" => {
                 self.proc = None;
@@ -573,7 +573,25 @@ impl Claude {
                 Some(Past { id, title: title.lines().next().unwrap_or("").chars().take(90).collect(), when, group: m.group, away: m.away })
             }).collect::<Vec<_>>()
         });
-        cx.spawn(async move |this, cx| { let v = job.await; let _ = this.update(cx, |c, cx| { c.history = Some(v); cx.notify(); }); }).detach();
+        cx.spawn(async move |this, cx| { let v = job.await; let _ = this.update(cx, |c, cx| {
+            // The list and the head of the panel say the same.
+            if c.name_later.is_none() && let Some(t) = v.iter().find(|p| c.session.as_deref() == Some(&p.id)).map(|p| p.title.clone()) { c.title = t; }
+            c.history = Some(v);
+            cx.notify();
+        }); }).detach();
+    }
+    /// Claude Code names a conversation itself, around the end of an answer. Its file is looked at soon after, and once more in case it was slow.
+    fn catch_title(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.session.clone() else { return };
+        let file = self.file_of(&id);
+        cx.spawn(async move |this, cx| for wait in [1, 6] {
+            cx.background_executor().timer(Duration::from_secs(wait)).await;
+            let Ok(before) = this.read_with(cx, |c, _| c.title.clone()) else { return };
+            let f = file.clone();
+            let Some(t) = cx.background_spawn(async move { named(&f) }).await else { continue };
+            // Not if it was renamed, or another conversation was opened, in the meantime.
+            let _ = this.update(cx, |c, cx| if c.session.as_deref() == Some(&id) && c.name_later.is_none() && c.title == before && c.title != t { c.title = t; cx.notify(); });
+        }).detach();
     }
     pub fn resume(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) { self.fresh(window, cx); self.reopen(id, title, cx); }
     /// Reads a conversation back from disk. The program isn't needed until something is said.
