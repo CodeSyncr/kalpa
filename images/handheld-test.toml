@@ -1,0 +1,11 @@
+# images/handheld.toml for trying on a real handheld: signs in by itself and opens Game Mode.
+# Whoever holds the device can use it. Never a release: releases get a first-start setup.
+name    = "kalpa-handheld-device-test"
+arch    = "x86_64"
+kernel  = { recipe = "linux", config = ["kernel/common.config", "kernel/pc.config", "kernel/graphics.config", "kernel/graphics-pc.config", "kernel/handheld.config"] }
+boot    = { method = "uefi-sdboot" }
+rootfs  = { format = "erofs", verity = true, size_mb = 6144 }
+var     = { fs = "btrfs", grow = true }
+packages = ["@core", "@desktop", "@gaming", "kalpa-run", "kalpa-test-gamemode"]
+containers = ["proton/container/kalpa-proton.toml"]
+profile  = "handheld"

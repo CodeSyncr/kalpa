@@ -1,0 +1,17 @@
+name        = "kalpa-test-gamemode"
+version     = "1"
+release     = 2
+license     = ["MIT"]
+description = "Test images only: a real handheld that starts in Game Mode, signed in, with no password"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "local:files"
+
+[deps]
+build   = []
+runtime = ["kalpa-gamemode", "kalpa-test-autologin", "kalpa-test-firstboot"]
+
+[build]
+system = "custom"
+script = "build.sh"

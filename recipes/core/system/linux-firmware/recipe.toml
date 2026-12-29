@@ -1,8 +1,8 @@
 name        = "linux-firmware"
 version     = "20261019"
-release     = 1
+release     = 2
 license     = ["LicenseRef-linux-firmware"]
-description = "Firmware for common network chips (Raspberry Pi Wi-Fi, Realtek, Intel); more in Phase 3"
+description = "Firmware for network chips (Raspberry Pi, Realtek, Intel) and, on PCs, for graphics and the gaming handhelds"
 arch        = ["x86_64", "aarch64"]
 
 [source]
