@@ -24,6 +24,9 @@ pub struct Config {
     pub launcher: String,
     /// Start in Game Mode (`--game-mode` does too).
     pub game_mode: bool,
+    /// Let a full-screen game with vsync off show frames in the middle of a
+    /// refresh, where the GPU can.
+    pub tearing: bool,
     /// What Game Mode opens when nothing else is running.
     pub game_library: String,
     /// The Quick Access overlay: power, frame limit, brightness.
@@ -64,6 +67,7 @@ impl Default for Config {
             terminal: "foot".into(),
             launcher: "kalpa-launcher".into(),
             game_mode: false,
+            tearing: true,
             game_library: "kalpa-library".into(),
             quick_access: "kalpa-quick".into(),
             keyboard: Keyboard::default(),

@@ -122,8 +122,10 @@ without X11 surfaces or GLX, so a game under `winex11.drv` can open windows but 
 draw in them. Wayland needs no rebuild and carries HDR. The cost: Wine's Wayland driver is newer, and most
 games are tested on X11. If too many misbehave, Mesa and the loader gain X11 (ADR-0015 left it for later).
 
-**What the compositor lacks** and games want: `linux-drm-syncobj-v1` (explicit sync, needed for NVIDIA),
-`fifo-v1`, and `tearing-control-v1`.
+**Frame timing.** The compositor has the three protocols games want (ADR-0051): `fifo-v1` (every frame
+shown in turn, kept to Game Mode's frame limit), `linux-drm-syncobj-v1` (explicit sync, needed for NVIDIA)
+and `tearing-control-v1`, which is offered only where the GPU's driver can tear. Tested in QEMU with a
+test client, not yet with a game or a real GPU; real tearing hasn't been seen at all.
 
 **Which game is it?** `kalpa-run` tells the compositor `starting kalpa:<id>`, as the library does, so
 per-game power, buttons and gyro work. A program an installer put into a prefix has its own name after

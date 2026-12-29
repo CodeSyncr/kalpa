@@ -55,3 +55,4 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0048](0048-kalpa-code.md) | Kalpa Code, a native code editor | Accepted |
 | [0049](0049-windows-programs-in-kalpa.md) | Windows programs open like any other | Accepted |
 | [0050](0050-wine-mono-and-gecko.md) | .NET and web pages in Windows programs | Accepted |
+| [0051](0051-frame-pacing-explicit-sync-and-tearing.md) | Frame pacing, explicit sync and tearing | Accepted |

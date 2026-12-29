@@ -234,6 +234,7 @@ fn wants_frame(w: &Window) -> bool {
     let mut wants = false;
     w.with_surfaces(|_, states| {
         wants |= !states.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty();
+        wants |= crate::pacing::has_barrier(states);
     });
     wants
 }
@@ -616,7 +617,7 @@ impl Kalpa {
         });
     }
 
-    /// Whether `w` must wait for its frame callback, to keep to the limit.
+    /// Whether `w` must wait for its frame callback or barrier, to keep to the limit.
     /// If so, a redraw is set for when it is due.
     pub fn hold_frame(&mut self, w: &Window, output: &Output) -> bool {
         // The limit is the game's, not the library's or the desktop's.

@@ -19,7 +19,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 x11rb = "0.13"
 
+# With our own changes: see vendor/smithay/KALPA.md
 [dependencies.smithay]
+path = "vendor/smithay"
 version = "0.7.0"
 default-features = false
 features = [

@@ -34,6 +34,7 @@ use smithay::{
         renderer::{
             element::{default_primary_scanout_output_compare, RenderElementStates},
             gles::GlesRenderer,
+            utils::Buffer,
             ImportDma, ImportMemWl,
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
@@ -49,7 +50,10 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             EventLoop, RegistrationToken,
         },
-        drm::control::{connector, crtc, Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags},
+        drm::{
+            control::{connector, crtc, Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags},
+            Device as _, DriverCapability,
+        },
         input::Libinput,
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
@@ -82,6 +86,10 @@ pub struct Surface {
     pub queued_at: Option<Instant>,
     /// Something changed while a frame was pending: render on the vblank.
     pub again: bool,
+    /// Buffers the queued frame was drawn from, whose apps wait for us.
+    pub held: Vec<Buffer>,
+    /// The queued frame didn't wait for the vblank.
+    pub tore: bool,
     pub hdr: Switch,
     /// The colour format to go back to after HDR
     pub usual_format: Fourcc,
@@ -240,6 +248,13 @@ impl Kalpa {
         tracing::info!("renderer ready (EGL on GBM, {node})");
 
         self.shm_state.update_formats(renderer.shm_formats());
+        self.start_explicit_sync(&fd);
+        // Offered only where it works, but a test may say otherwise.
+        let can_tear = drm.is_atomic() && drm.get_driver_capability(DriverCapability::AtomicASyncPageFlip).is_ok_and(|v| v == 1);
+        tracing::info!("tearing: {}", if can_tear { "yes" } else { "the driver can't" });
+        if self.config.tearing && (can_tear || std::env::var_os("KALPA_TEST_TEARING").is_some()) {
+            crate::tearing::init(&self.dh);
+        }
         let dmabuf_formats = renderer.dmabuf_formats();
         let _dmabuf_global = self.dmabuf_state.create_global::<Kalpa>(&self.dh, dmabuf_formats);
 
@@ -302,6 +317,7 @@ impl Kalpa {
             self.dh.remove_global::<Kalpa>(s.global);
             self.lock_surfaces.retain(|(o, _)| o != &s.output);
             self.timing.forget(&s.output.name());
+            self.pacing.forget(&s.output.name());
             let name = s.output.name();
             gpu.shaders.colour.forget(&name);
             self.colour.screens.remove(&name);
@@ -416,6 +432,8 @@ impl Kalpa {
                 pending: false,
                 queued_at: None,
                 again: false,
+                held: Vec::new(),
+                tore: false,
             });
         }
         // Lay the outputs out left to right again (one may have gone from the middle).
@@ -523,6 +541,7 @@ impl Kalpa {
         let mut output = None;
         let mut shown = false;
         let mut damaged = false;
+        let mut paced = false;
         if let Some(gpu) = backend.gpu.as_mut() {
             if let Some(surface) = gpu.surfaces.iter_mut().find(|s| s.crtc == crtc) {
                 if surface.pending {
@@ -561,10 +580,15 @@ impl Kalpa {
                             if !res.is_empty {
                                 damaged = true;
                                 let feedback = self.take_presentation_feedback(&surface.output, &states);
+                                let tear = self.may_tear(&surface.output);
+                                surface.drm_output.with_compositor(|c| c.surface().allow_tearing(tear));
                                 match surface.drm_output.queue_frame(Some(feedback)) {
                                     Ok(()) => {
                                         surface.pending = true;
                                         surface.queued_at = Some(Instant::now());
+                                        surface.held = self.explicit_buffers(&surface.output);
+                                        surface.tore = surface.drm_output.with_compositor(|c| c.surface().tore());
+                                        paced = !surface.tore;
                                         self.timing.queued(&surface.output.name(), started.elapsed(), animating);
                                     }
                                     Err(e) => tracing::warn!("queue frame: {e}"),
@@ -586,7 +610,7 @@ impl Kalpa {
             if shown && !matches!(self.lock, crate::lock::Lock::Unlocked) {
                 self.lock_shown_on(&o.name());
             }
-            self.send_frames(&o);
+            self.send_frames(&o, paced);
             if damaged {
                 self.screencopy_frame_shown(&o);
             }
@@ -790,6 +814,7 @@ impl Kalpa {
     fn frame_done(&mut self, crtc: crtc::Handle, meta: &mut Option<DrmEventMetadata>) {
         let mut again = false;
         let mut presented = None;
+        let mut tore = false;
         if let Some(gpu) = self.backend.as_mut().and_then(|b| b.gpu.as_mut()) {
             if let Some(s) = gpu.surfaces.iter_mut().find(|s| s.crtc == crtc) {
                 let feedback = match s.drm_output.frame_submitted() {
@@ -802,6 +827,8 @@ impl Kalpa {
                 s.pending = false;
                 s.queued_at = None;
                 again = std::mem::take(&mut s.again);
+                tore = std::mem::take(&mut s.tore);
+                s.held.clear();
                 let refresh = s.output.current_mode().map(|m| Duration::from_secs_f64(1000.0 / m.refresh as f64)).unwrap_or_default();
                 presented = Some((s.output.clone(), feedback, refresh));
             }
@@ -813,7 +840,7 @@ impl Kalpa {
                 _ => None,
             });
             let seq = meta.as_ref().map(|m| m.sequence as u64).unwrap_or(0);
-            let (at, flags) = match hw {
+            let (at, mut flags) = match hw {
                 Some(t) => (
                     t,
                     wp_presentation_feedback::Kind::Vsync
@@ -822,6 +849,9 @@ impl Kalpa {
                 ),
                 None => (Duration::from(self.clock.now()), wp_presentation_feedback::Kind::Vsync),
             };
+            if tore {
+                flags.remove(wp_presentation_feedback::Kind::Vsync);
+            }
             if let Some(mut fb) = feedback {
                 let r = if refresh.is_zero() { Refresh::Unknown } else { Refresh::Fixed(refresh) };
                 fb.presented::<_, smithay::utils::Monotonic>(at, r, seq, flags);
@@ -836,7 +866,9 @@ impl Kalpa {
         }
     }
 
-    pub(crate) fn send_frames(&mut self, output: &Output) {
+    /// Tell the apps on `output` to draw their next frame. `paced`: one is on
+    /// its way and will wait for the screen.
+    pub(crate) fn send_frames(&mut self, output: &Output, paced: bool) {
         let time = self.clock.now();
         let throttle = Some(Duration::from_secs(1));
         let limited = crate::state::fullscreen_on(&self.space, output).filter(|w| self.hold_frame(w, output));
@@ -854,6 +886,7 @@ impl Kalpa {
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor_status {
             smithay::desktop::utils::send_frames_surface_tree(s, output, time, throttle, |_, _| Some(output.clone()));
         }
+        self.clear_barriers(output, paced, limited.as_ref());
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf) -> bool {

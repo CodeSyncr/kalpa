@@ -182,6 +182,7 @@ pub struct Kalpa {
     pub shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub xdg_foreign_state: XdgForeignState,
     pub timing: FrameTiming,
+    pub pacing: crate::pacing::Pacing,
     pub game: crate::game::Game,
     pub colour: crate::colour::Colour,
     /// Windows on the spaces not shown, with where they were.
@@ -261,6 +262,7 @@ impl Kalpa {
         let lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
+        let pacing = crate::pacing::Pacing::new(&dh);
         let globals = Globals {
             text_input: TextInputManagerState::new::<Self>(&dh),
             input_method: InputMethodManagerState::new::<Self, _>(&dh, |_| true),
@@ -340,6 +342,7 @@ impl Kalpa {
             shortcuts_inhibit_state,
             xdg_foreign_state,
             timing: FrameTiming::new(),
+            pacing,
             game: Default::default(),
             colour: Default::default(),
             hidden: Vec::new(),

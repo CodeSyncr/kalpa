@@ -35,7 +35,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_children, get_parent, is_sync_subsurface, with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            add_pre_commit_hook, get_children, get_parent, is_sync_subsurface, with_states, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
             SubsurfaceCachedState, SurfaceAttributes,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
@@ -72,6 +72,10 @@ impl CompositorHandler for Kalpa {
             return &d.compositor_state;
         }
         &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, crate::pacing::wait_for_acquire);
     }
 
     fn commit(&mut self, surface: &WlSurface) {

@@ -186,7 +186,8 @@ impl Kalpa {
                 self.timing.presented(&output.name(), at, refresh);
                 self.screencopy_frame_shown(&output);
             }
-            self.send_frames(&output);
+            // The host shows frames when it likes: nothing here waits for a screen.
+            self.send_frames(&output, false);
         }
         if animating {
             self.queue_redraw_later();

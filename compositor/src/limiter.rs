@@ -1,7 +1,7 @@
 //! The frame limit for games. An app that waits for its turn (Vulkan FIFO,
 //! vsynced OpenGL, anything through Xwayland's Present) draws its next frame
-//! when we send its frame callback, so holding callbacks back slows the game
-//! itself: the GPU rests, instead of drawing frames nobody sees.
+//! when we send its frame callback or clear its barrier (pacing.rs), so
+//! holding those back slows the game itself: the GPU rests, instead of drawing frames nobody sees.
 
 use std::{collections::HashMap, time::Duration};
 
