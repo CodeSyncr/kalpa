@@ -38,9 +38,13 @@ impl Drop for Proc { fn drop(&mut self) { let _ = self.child.kill(); let _ = sel
 
 #[derive(Clone, Default)]
 pub struct Context_ { pub file: Option<PathBuf>, pub lines: Option<(usize, usize)>, pub text: String }
-pub enum Out { Open(PathBuf, usize), Busy, Install, SignIn, Tab(Option<(String, String)>), Diff { path: PathBuf, old: String, new: String, note: &'static str, undo: bool }, Undo(Vec<(PathBuf, Option<String>)>), Say(String) }
+pub enum Out { Open(PathBuf, usize), Busy, Install, SignIn, Tab(Option<(String, String)>), Diff { path: PathBuf, old: String, new: String, note: &'static str, undo: bool }, Undo(Vec<(PathBuf, Option<String>)>), Say(String), /// A conversation, open or not, gets another name.
+    Name(String, String) }
 impl EventEmitter<Out> for Claude {}
-pub struct Past { pub id: String, pub title: String, pub when: SystemTime }
+pub struct Past { pub id: String, pub title: String, pub when: SystemTime, pub group: Option<String>, pub away: bool }
+/// What the name being typed is for: a conversation, a new group for one, or a group that has a name.
+#[derive(Clone, PartialEq)]
+pub enum Naming { Talk(String), Group(String), Regroup(String) }
 
 /// A file Claude changed in this conversation and what it held before. `later` are patches still to be taken back out to know that.
 pub struct Touched { pub path: PathBuf, pub was: Was, later: Vec<Value>, pub count: (usize, usize) }
@@ -49,18 +53,20 @@ pub enum Was { New, Text(String), Unknown }
 
 /// The list that is open over the panel.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Pop { Sessions, Modes, Models, Slash, Files }
+pub enum Pop { Sessions, Name, Modes, Models, Slash, Files }
 #[derive(Clone)]
-pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Attach, Mention, Fresh, Show(Pop) }
+pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Away, Rename, Attach, Mention, Fresh, Show(Pop) }
 #[derive(Clone)]
-pub struct Entry { pub head: Option<&'static str>, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
+pub struct Entry { pub head: Option<String>, /// The head is a group's name.
+    pub grouped: bool, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
 
 pub struct Claude {
     pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, runs: u64, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
     pub mode: usize, mode_was: usize, pub model: String, pub want: String, pub effort: String, stale: bool, pub used: (u64, u64), spoke: bool,
     pub input: Entity<Editor>, pub find: Entity<Editor>, pub instead: Entity<Editor>, pub ask_focus: FocusHandle, pub choice: usize, pub grab: bool,
     pub list: ListState, pub comet: Entity<Comet>, pub tiny: Entity<Comet>, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
-    pub pop: Option<Pop>, pub at: usize, pub pop_scroll: ScrollHandle, pub history: Option<Vec<Past>>, files: Option<Rc<Vec<String>>>,
+    pub pop: Option<Pop>, pub at: usize, pub pop_scroll: ScrollHandle, pub history: Option<Vec<Past>>, files: Option<Rc<Vec<String>>>, /// Whether the ones put away are listed.
+    pub away: bool, pub naming: Option<Naming>, pub name: Entity<Editor>, name_later: Option<String>,
     pub changed: Vec<Touched>, pub reviewing: bool, sent: Vec<String>, recall: usize, pub title: String, pub installed: Option<bool>, /// In a tab of its own rather than the panel.
     pub tab: bool, _idle: Option<Task<()>>, _tick: Option<Task<()>>, _subs: Vec<Subscription>,
 }
@@ -128,6 +134,7 @@ impl Claude {
         let instead = cx.new(|cx| Editor::field(Mode::Line, "Tell Claude what to do instead", window, cx));
         let comet = cx.new(|cx| Comet::new(92., cx));
         let tiny = cx.new(|cx| Comet::new(20., cx));
+        let name = cx.new(|cx| Editor::field(Mode::Line, "", window, cx));
         let subs = vec![cx.subscribe(&input, |c: &mut Self, _, e, cx| match e {
             EdEvent::Submit => c.send(cx),
             EdEvent::Changed => { c.comet.update(cx, |k, cx| k.feel(Mood::Typing, cx)); c.typed_in(cx); }
@@ -142,7 +149,7 @@ impl Claude {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         Claude { cwd, extra, proc: None, runs: 0, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: String::new(), want: String::new(), effort: String::new(), stale: false, used: (0, 0), spoke: false,
-            input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, comet, tiny, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
+            away: false, naming: None, name, name_later: None, input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, comet, tiny, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
             changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, _idle: None, _tick: None, _subs: subs }
     }
     fn old(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -221,6 +228,9 @@ impl Claude {
     /// Sends a message, as if it had been typed.
     pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
         self.pop = None;
+        if let Some(t) = text.strip_prefix("/rename ").and_then(crate::talks::tidy) { return self.rename_this(t, cx); }
+        // What is taken up again isn't put away any more.
+        if let Some(id) = &self.session && crate::talks::marks().get(id).is_some_and(|m| m.away) { let _ = crate::talks::mark([id.as_str()], |m| m.away = false); }
         if self.proc.is_none() && let Err(e) = self.start(cx) { self.push(Msg::Note(e.to_string(), true)); self.input.update(cx, |i, cx| i.set_text(&text, cx)); cx.notify(); return; }
         self._idle = None;
         let images = std::mem::take(&mut self.images);
@@ -233,8 +243,7 @@ impl Claude {
         for i in &images { content.push(json!({"type":"image","source":{"type":"base64","media_type":i.format.mime_type(),"data":base64::engine::general_purpose::STANDARD.encode(&i.bytes)}})); }
         if !text.is_empty() { content.push(json!({"type":"text","text":text})); }
         self.tell(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}));
-        if let Some(t) = text.strip_prefix("/rename ") { self.title = t.trim().into(); }
-        else if self.title.is_empty() { self.title = if text.is_empty() { "Picture".into() } else { text.lines().next().unwrap_or("").chars().take(60).collect() }; }
+        if self.title.is_empty() { self.title = if text.is_empty() { "Picture".into() } else { text.lines().next().unwrap_or("").chars().take(60).collect() }; }
         self.sent.push(text.clone());
         self.recall = 0;
         self.spoke = false;
@@ -377,6 +386,7 @@ impl Claude {
                     if t.contains("/login") || t.contains("API key") { cx.emit(Out::SignIn); }
                 } else if !self.spoke && !said.trim().is_empty() { self.push(Msg::Text(markdown::parse(&said), said)); }
                 self.set_busy(false, cx);
+                if let Some(n) = self.name_later.take() { self.rename_this(n, cx); }
             }
             "_gone" => {
                 self.proc = None;
@@ -554,10 +564,13 @@ impl Claude {
         let job = cx.background_spawn(async move {
             let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "jsonl")).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
             files.sort_by(|a, b| b.0.cmp(&a.0));
-            files.into_iter().take(100).filter_map(|(when, p)| {
+            let marks = crate::talks::marks();
+            files.into_iter().enumerate().filter(|(i, f)| *i < 100 || f.1.file_stem().is_some_and(|s| marks.contains_key(&*s.to_string_lossy()))).filter_map(|(_, (when, p))| {
                 let first = BufReader::new(std::fs::File::open(&p).ok()?).lines().map_while(Result::ok).take(60).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["type"] == "user").find_map(|v| typed(&v))?;
                 let title = named(&p).unwrap_or(first);
-                Some(Past { id: p.file_stem()?.to_string_lossy().into(), title: title.lines().next().unwrap_or("").chars().take(90).collect(), when })
+                let id: String = p.file_stem()?.to_string_lossy().into();
+                let m = marks.get(&id).cloned().unwrap_or_default();
+                Some(Past { id, title: title.lines().next().unwrap_or("").chars().take(90).collect(), when, group: m.group, away: m.away })
             }).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| { let v = job.await; let _ = this.update(cx, |c, cx| { c.history = Some(v); cx.notify(); }); }).detach();
@@ -593,6 +606,58 @@ impl Claude {
         }).detach();
     }
 
+    // ---- names, groups and the archive ----
+
+    /// The groups the listed conversations are in, by name.
+    pub fn groups(&self) -> Vec<String> { let mut v: Vec<String> = self.history.iter().flatten().filter_map(|p| p.group.clone()).collect(); v.sort_by_key(|g| g.to_lowercase()); v.dedup(); v }
+    pub fn past(&self, id: &str) -> Option<&Past> { self.history.iter().flatten().find(|p| p.id == id) }
+    /// Changes what is kept about conversations, and shows the list as it is now.
+    pub fn mark(&mut self, ids: Vec<String>, f: impl Fn(&mut crate::talks::Mark), cx: &mut Context<Self>) {
+        if let Err(e) = crate::talks::mark(ids.iter().map(|s| s.as_str()), &f) { cx.emit(Out::Say(e.to_string())); }
+        for p in self.history.iter_mut().flatten().filter(|p| ids.contains(&p.id)) { let mut m = crate::talks::Mark { group: p.group.take(), away: p.away }; f(&mut m); (p.group, p.away) = (m.group, m.away); }
+        self.at = self.at.min(self.entries(cx).len().saturating_sub(1));
+        cx.notify();
+    }
+    /// Opens the box a name is typed in.
+    pub fn ask_name(&mut self, n: Naming, now: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |e, cx| { e.set_text(now, cx); e.sels = vec![crate::buffer::Sel::new(0, now.chars().count())]; cx.notify(); });
+        self.naming = Some(n);
+        self.pop = None;
+        self.open_pop(Pop::Name, window, cx);
+    }
+    pub fn named(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.name.read(cx).text();
+        let (Some(t), Some(n)) = (crate::talks::tidy(&t), self.naming.clone()) else { return };
+        match n {
+            Naming::Talk(id) => { for p in self.history.iter_mut().flatten().filter(|p| p.id == id) { p.title = t.clone(); } cx.emit(Out::Name(id, t)); }
+            Naming::Group(id) => self.mark(vec![id], |m| m.group = Some(t.clone()), cx),
+            Naming::Regroup(old) => { let ids = self.history.iter().flatten().filter(|p| p.group.as_ref() == Some(&old)).map(|p| p.id.clone()).collect(); self.mark(ids, |m| m.group = Some(t.clone()), cx); }
+        }
+        self.name_done(window, cx);
+    }
+    /// Back from naming to the list, or to the message.
+    pub fn name_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.naming = None;
+        self.pop = None;
+        if self.history.is_some() { self.to_list(window, cx) } else { self.focus(window, cx); cx.notify(); }
+    }
+    /// The list again, where it was.
+    pub fn to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.pop = Some(Pop::Sessions); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); cx.notify(); }
+    fn rename_this(&mut self, t: String, cx: &mut Context<Self>) {
+        self.title = t.clone();
+        match &self.session { Some(id) if !self.busy => cx.emit(Out::Name(id.clone(), t)), _ => self.name_later = Some(t) }
+        cx.notify();
+    }
+    /// Takes a new name for the conversation that is open here. Says whether it has to wait: while the program
+    /// runs it writes the name it knows, so it is let go first, and never in the middle of its work.
+    pub fn take_name(&mut self, t: &str, cx: &mut Context<Self>) -> bool {
+        self.title = t.into();
+        if self.busy { self.name_later = Some(t.into()); } else { self.let_go(); }
+        cx.notify();
+        self.busy
+    }
+    pub fn file_of(&self, id: &str) -> PathBuf { projects(&self.cwd).join(format!("{id}.jsonl")) }
+
     // ---- lists over the panel ----
 
     pub fn open_pop(&mut self, p: Pop, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,6 +668,7 @@ impl Claude {
             Pop::Sessions => { self.find.update(cx, |e, cx| e.set_text("", cx)); self.load_history(cx); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
             Pop::Modes | Pop::Models | Pop::Slash => { self.know(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); if p == Pop::Modes { self.at = self.mode; } }
             Pop::Files => self.load_files(cx),
+            Pop::Name => { let f = self.name.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         cx.notify();
     }
@@ -623,16 +689,16 @@ impl Claude {
         cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { c.files = Some(Rc::new(v)); cx.notify(); }); }).detach();
     }
     pub fn entries(&self, cx: &App) -> Vec<Entry> {
-        let e = |icon, label: &str, detail: &str, on, act| Entry { head: None, icon, label: label.into(), detail: detail.into(), on, act };
+        let e = |icon, label: &str, detail: &str, on, act| Entry { head: None, grouped: false, icon, label: label.into(), detail: detail.into(), on, act };
         let mut v: Vec<Entry> = match self.pop {
-            None => vec![],
+            None | Some(Pop::Name) => vec![],
             Some(Pop::Modes) => MODES.iter().enumerate().filter(|(i, _)| *i < 3 || self.can_auto()).map(|(i, m)| e(m.2, m.1, m.3, i == self.mode, Do::Mode(i))).collect(),
             Some(Pop::Models) => {
                 let mut v: Vec<Entry> = offers().0.iter().map(|m| { let val = m["value"].as_str().unwrap_or(""); e("sparkle", m["displayName"].as_str().unwrap_or(val), m["description"].as_str().unwrap_or(""), if self.want.is_empty() { val == "default" } else { val == self.want }, Do::Model(val.into())) }).collect();
-                if let Some(x) = v.first_mut() { x.head = Some("Model"); }
+                if let Some(x) = v.first_mut() { x.head = Some("Model".into()); }
                 let n = v.len();
                 for l in self.row_of().iter().flat_map(|m| m["supportedEffortLevels"].as_array().cloned().unwrap_or_default()) { let l = l.as_str().unwrap_or("").to_string(); let name = match &*l { "xhigh" => "Extra high".into(), l => { let mut c = l.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) } }; v.push(e("dashboard", &name, "", self.effort == l, Do::Effort(l))); }
-                if let Some(x) = v.get_mut(n) { x.head = Some("Effort"); }
+                if let Some(x) = v.get_mut(n) { x.head = Some("Effort".into()); }
                 v
             }
             Some(Pop::Slash) => {
@@ -640,18 +706,18 @@ impl Claude {
                 let q = t.strip_prefix('/').unwrap_or("").to_lowercase();
                 let mut v = vec![];
                 // Options are found by typing too, by the names Claude Code gives them.
-                let mut all = vec![e("attach", "Attach file…", "", false, Do::Attach), e("mention", "Mention a file from this project…", "", false, Do::Mention), e("add", "New conversation", "", false, Do::Fresh), e("sparkle", "Switch model or effort…", &self.model_name(), false, Do::Show(Pop::Models)), e("shield", "Change what Claude may do…", MODES[self.mode].1, false, Do::Show(Pop::Modes)), e("history", "Past conversations…", "", false, Do::Show(Pop::Sessions))];
-                if q.is_empty() { all[0].head = Some("Context"); all[3].head = Some("Options"); v = all; }
+                let mut all = vec![e("attach", "Attach file…", "", false, Do::Attach), e("mention", "Mention a file from this project…", "", false, Do::Mention), e("add", "New conversation", "", false, Do::Fresh), e("sparkle", "Switch model or effort…", &self.model_name(), false, Do::Show(Pop::Models)), e("shield", "Change what Claude may do…", MODES[self.mode].1, false, Do::Show(Pop::Modes)), e("history", "Past conversations…", "", false, Do::Show(Pop::Sessions)), e("edit", "Rename this conversation…", "", false, Do::Rename)];
+                if q.is_empty() { all[0].head = Some("Context".into()); all[3].head = Some("Options".into()); v = all; }
                 else {
-                    let names = ["attach file image", "mention file", "new conversation clear", "switch model effort", "permissions mode plan", "past conversations resume history"];
+                    let names = ["attach file image", "mention file", "new conversation clear", "switch model effort", "permissions mode plan", "past conversations resume history", "rename title"];
                     v = all.into_iter().zip(names).filter(|(_, n)| n.split(' ').any(|w| w.starts_with(&q))).map(|(e, _)| e).collect();
-                    if let Some(x) = v.first_mut() { x.head = Some("Options"); }
+                    if let Some(x) = v.first_mut() { x.head = Some("Options".into()); }
                 }
                 let mut c: Vec<(i32, Entry)> = offers().1.iter().filter_map(|c| { let n = c["name"].as_str()?; if n.starts_with("__") { return None; } let s = if q.is_empty() { 0 } else { crate::editor::fuzzy(&q, &n.to_lowercase())? }; Some((s, e("terminal", &format!("/{n}"), c["description"].as_str().unwrap_or(""), false, Do::Command(n.into())))) }).collect();
                 c.sort_by_key(|c| -c.0);
                 let n = v.len();
                 v.extend(c.into_iter().map(|c| c.1));
-                if let Some(x) = v.get_mut(n) { x.head = Some("Commands"); }
+                if let Some(x) = v.get_mut(n) { x.head = Some("Commands".into()); }
                 v
             }
             Some(Pop::Files) => {
@@ -663,19 +729,33 @@ impl Claude {
             }
             Some(Pop::Sessions) => {
                 let q = self.find.read(cx).text().to_lowercase();
+                let hit = |p: &&Past| q.is_empty() || p.title.to_lowercase().contains(q.trim()) || p.group.as_ref().is_some_and(|g| g.to_lowercase().contains(q.trim()));
+                let row = |p: &Past, head: Option<String>, grouped| Entry { head, grouped, icon: "comment-discussion", label: p.title.clone(), detail: ago(p.when), on: self.session.as_deref() == Some(&p.id), act: Do::Session(p.id.clone(), p.title.clone()) };
+                let all: Vec<&Past> = self.history.iter().flatten().filter(hit).collect();
+                // Groups first, by name, then the rest by age, and what was put away at the end.
+                let mut v = vec![];
+                for g in self.groups() { for (k, p) in all.iter().filter(|p| !p.away && p.group.as_ref() == Some(&g)).enumerate() { v.push(row(p, (k == 0).then(|| g.clone()), true)); } }
                 let mut last = "";
-                self.history.iter().flatten().filter(|p| q.is_empty() || p.title.to_lowercase().contains(q.trim())).map(|p| {
+                for p in all.iter().filter(|p| !p.away && p.group.is_none()) {
                     let days = p.when.elapsed().map_or(0, |d| d.as_secs() / 86400);
                     let h = match days { 0 => "Last 24 hours", 1..7 => "Last 7 days", 7..30 => "Last 30 days", _ => "Older" };
-                    Entry { head: (h != std::mem::replace(&mut last, h)).then_some(h), icon: "comment-discussion", label: p.title.clone(), detail: ago(p.when), on: self.session.as_deref() == Some(&p.id), act: Do::Session(p.id.clone(), p.title.clone()) }
-                }).collect()
+                    v.push(row(p, (h != std::mem::replace(&mut last, h)).then(|| h.into()), false));
+                }
+                let away: Vec<_> = all.iter().filter(|p| p.away).collect();
+                if !away.is_empty() {
+                    let open = self.away || !q.is_empty();
+                    if q.is_empty() { v.push(e("archive", if open { "Hide archived" } else { "Show archived" }, &away.len().to_string(), false, Do::Away)); }
+                    if open { v.extend(away.iter().enumerate().map(|(k, p)| row(p, (k == 0).then(|| "Archived".into()), false))); }
+                }
+                v
             }
         };
-        v.truncate(140);
+        v.truncate(if self.pop == Some(Pop::Sessions) { 400 } else { 140 });
         v
     }
     pub fn pop_step(&mut self, by: isize, cx: &mut Context<Self>) { let n = self.entries(cx).len(); if n > 0 { self.at = (self.at as isize + by).rem_euclid(n as isize) as usize; self.pop_scroll.scroll_to_item(self.at); } cx.notify(); }
     pub fn pop_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pop == Some(Pop::Name) { return self.named(window, cx); }
         match self.entries(cx).get(self.at).cloned() { Some(e) => self.act(e.act, window, cx), None => { let t = self.input.read(cx).text(); if self.pop == Some(Pop::Slash) && t.len() > 1 { self.send(cx) } } }
     }
     pub fn act(&mut self, d: Do, window: &mut Window, cx: &mut Context<Self>) {
@@ -689,6 +769,8 @@ impl Claude {
             Do::Command(c) => self.put_text(format!("/{c} "), usize::MAX, cx),
             Do::File(f) => { let (t, at) = self.text_at(cx); let i = mention(&t, at).map_or(at, |m| m.0); let c: Vec<char> = t.chars().collect(); let word = format!("@{f} "); let to = i + word.chars().count(); self.put_text(c[..i].iter().collect::<String>() + &word + &c[at..].iter().collect::<String>(), to, cx); }
             Do::Session(id, title) => return self.resume(id, title, window, cx),
+            Do::Away => { self.away = !self.away; self.pop = Some(Pop::Sessions); return cx.notify(); }
+            Do::Rename => { if let Some(id) = self.session.clone() { let t = self.title.clone(); return self.ask_name(Naming::Talk(id), &t, window, cx); } cx.emit(Out::Say("Say something first, then the conversation can have a name".into())); }
             Do::Attach => self.pick_files(cx),
             Do::Mention => { let (t, at) = self.text_at(cx); let c: Vec<char> = t.chars().collect(); let gap = at > 0 && !c[at - 1].is_whitespace(); let word = if gap { " @" } else { "@" }; self.put_text(c[..at].iter().collect::<String>() + word + &c[at..].iter().collect::<String>(), at + word.len(), cx); self.typed_in(cx); }
             Do::Fresh => return self.fresh(window, cx),

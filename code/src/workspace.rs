@@ -661,6 +661,15 @@ impl Workspace {
             Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
             Out::Undo(v) => w.undo_claude(c.clone(), v.clone(), window, cx),
             Out::Say(t) => w.toast(t.clone(), false, cx),
+            Out::Name(id, name) => {
+                let (id, name, file, me) = (id.clone(), name.clone(), c.read(cx).file_of(id), cx.weak_entity());
+                // It may be open in another window.
+                cx.defer(move |cx| {
+                    let mut wait = false;
+                    for h in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = h.update(cx, |w, _, cx| for c in w.claudes() { if c.read(cx).session.as_deref() == Some(&id) { wait |= c.update(cx, |c, cx| c.take_name(&name, cx)); } }); }
+                    if !wait && let Err(e) = crate::talks::name(&file, &id, &name) { let _ = me.update(cx, |w, cx| w.toast(format!("The name couldn't be saved: {e}"), true, cx)); }
+                });
+            }
         }).detach();
         // Its name and state are on its tab.
         cx.observe(&c, |_, c, cx| if c.read(cx).tab { cx.notify() }).detach();

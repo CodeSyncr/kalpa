@@ -43,6 +43,8 @@ artwork is used: it is all rights reserved, and it needs a JavaScript engine and
 an edit sends the program a smaller edit, and a hook then tells Claude what was left out, or it would believe
 all of it was made. A conversation's changes can be reviewed and undone from what each file held before its first
 edit; what a shell command changed isn't known to it. Each open conversation is a `claude` process of its own.
+A conversation's new name is written as Claude Code writes it, at the end of the conversation's own file, so its
+terminal shows it too. Groups and the archive are ours alone, in `conversations.json`; archiving deletes nothing.
 
 **Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
 for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder

@@ -177,25 +177,66 @@ impl Claude {
             })))).into_any_element())
     }
 
+    /// What can be done with one conversation of the list.
+    fn talk_menu(&mut self, id: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.past(&id) else { return };
+        let (title, group, away, me) = (p.title.clone(), p.group.clone(), p.away, cx.weak_entity());
+        let run = |f: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| { let me = me.clone(); move |_: &mut crate::workspace::Workspace, window: &mut Window, cx: &mut Context<crate::workspace::Workspace>| { let _ = me.update(cx, |c, cx| f(c, window, cx)); } };
+        let to = |g: Option<String>| { let id = id.clone(); run(Box::new(move |c, window, cx| { c.mark(vec![id.clone()], |m| m.group = g.clone(), cx); c.to_list(window, cx); })) };
+        let mut m = crate::menu::Items::default()
+            .add("Open in a Tab", { let (i, t) = (id.clone(), title.clone()); run(Box::new(move |_, _, cx| cx.emit(Out::Tab(Some((i.clone(), t.clone())))))) }).line()
+            .add("Rename…", { let i = id.clone(); run(Box::new(move |c, window, cx| c.ask_name(Naming::Talk(i.clone()), &title, window, cx))) })
+            .add(if away { "Take Out of the Archive" } else { "Archive" }, { let i = id.clone(); run(Box::new(move |c, window, cx| { c.mark(vec![i.clone()], |m| m.away = !away, cx); c.to_list(window, cx); })) }).line();
+        for g in self.groups().into_iter().filter(|g| Some(g) != group.as_ref()).take(12) { m = m.add(format!("Move to “{g}”"), to(Some(g))); }
+        m = m.add("Move to New Group…", { let i = id.clone(); run(Box::new(move |c, window, cx| c.ask_name(Naming::Group(i.clone()), "", window, cx))) });
+        if let Some(g) = group { m = m.add(format!("Remove from “{g}”"), to(None)); }
+        crate::menu::show(at, m, window, cx);
+    }
+    fn group_menu(&mut self, g: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let (a, b, other) = (g.clone(), g, me.clone());
+        crate::menu::show(at, crate::menu::Items::default()
+            .add("Rename Group…", move |_, window, cx| { let _ = me.update(cx, |c, cx| c.ask_name(Naming::Regroup(a.clone()), &a, window, cx)); })
+            .add("Ungroup", move |_, window, cx| { let _ = other.update(cx, |c, cx| { let ids = c.history.iter().flatten().filter(|p| p.group.as_ref() == Some(&b)).map(|p| p.id.clone()).collect(); c.mark(ids, |m| m.group = None, cx); c.to_list(window, cx); }); }), window, cx);
+    }
+    fn name_view(&self, u: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let (t, ok) = match &self.naming { Some(Naming::Group(_)) => ("New group", "Create"), Some(Naming::Regroup(_)) => ("Rename group", "Rename"), _ => ("Rename conversation", "Rename") };
+        let ready = crate::talks::tidy(&self.name.read(cx).text()).is_some();
+        div().absolute().left(px(10.)).right(px(10.)).top(px(38.)).occlude().p(px(10.)).flex().flex_col().gap(px(8.)).rounded(px(8.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().text_size(px(12.5))
+            .on_mouse_down_out(cx.listener(|c, _, _, cx| { (c.pop, c.naming) = (None, None); cx.notify(); }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t))
+            .child(div().px(px(9.)).py(px(5.)).rounded(px(5.)).bg(u.input_bg).border_1().border_color(u.input_border).child(self.name.clone()))
+            .child(div().flex().gap(px(7.)).child(text_button("nm-ok", ok, true, u).when(!ready, |d| d.opacity(0.45)).on_click(cx.listener(|c, _, window, cx| c.named(window, cx)))).child(text_button("nm-no", "Cancel", false, u).on_click(cx.listener(|c, _, window, cx| c.name_done(window, cx)))))
+            .into_any_element()
+    }
+
     fn pop_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.pop?;
+        if p == Pop::Name { return Some(self.name_view(u, cx)); }
         let v = self.entries(cx);
         let none = v.is_empty().then(|| match p { Pop::Sessions if self.history.is_none() => "Loading…", Pop::Sessions => "No conversations here", Pop::Files => "No file matches", _ if offers().0.is_empty() => "Asking Claude Code…", _ => "Nothing matches" });
         let card = div().absolute().left(px(10.)).right(px(10.)).occlude().rounded(px(8.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().overflow_hidden().text_size(px(12.5)).on_mouse_down_out(cx.listener(|c, _, _, cx| { c.pop = None; cx.notify(); }))
-            .map(|d| if p == Pop::Sessions { d.top(px(38.)) } else { d.bottom(relative(1.)).mb(px(-4.)) })
+            .map(|d| if matches!(p, Pop::Sessions | Pop::Name) { d.top(px(38.)) } else { d.bottom(relative(1.)).mb(px(-4.)) })
             .when(p == Pop::Sessions, |d| d.child(div().px(px(10.)).py(px(7.)).border_b_1().border_color(u.widget_border).child(self.find.clone())))
             .child(div().id("pop").max_h(px(330.)).overflow_y_scroll().track_scroll(&self.pop_scroll).p(px(4.)).children(none.map(|t| div().p(px(8.)).text_color(u.dim).child(t))).children(v.into_iter().enumerate().map(|(i, e)| {
                 let sel = i == self.at;
                 let wide = matches!(p, Pop::Modes | Pop::Models);
                 let act = e.act.clone();
+                let (head, of) = (e.head.clone(), e.grouped.then(|| e.head.clone()).flatten());
                 let own = if let Do::Session(id, t) = &e.act { Some((id.clone(), t.clone())) } else { None };
-                div().children(e.head.map(|h| div().px(px(8.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(u.dim).child(h)))
+                div().children(head.map(|h| div().flex().items_center().gap(px(5.)).px(px(8.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(u.dim).when(of.is_some(), |d| d.child(icon("folder", 12., u.dim))).child(SharedString::from(h))
+                        .when_some(of, |d, g| d.on_mouse_down(MouseButton::Right, cx.listener(move |c, e: &MouseDownEvent, window, cx| { cx.stop_propagation(); c.group_menu(g.clone(), e.position, window, cx); })))))
                     .child(div().id(("pop", i)).group("pe").flex().items_center().gap(px(8.)).px(px(8.)).min_h(px(26.)).py(px(3.)).rounded(px(5.)).cursor_pointer().map(|d| if sel { d.bg(u.active).text_color(u.active_fg) } else { d.hover(|s| s.bg(u.hover)) })
                         .child(if p == Pop::Files && e.icon == "file" { crate::icons::file_icon(cx, &e.label, None).into_any_element() } else { icon(e.icon, 14., u.dim).into_any_element() })
                         .map(|d| if wide { d.child(div().flex_1().min_w_0().child(SharedString::from(e.label)).when(!e.detail.is_empty(), |d| d.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(u.dim).child(SharedString::from(e.detail))))) }
                             else if p == Pop::Sessions { d.child(div().flex_1().min_w_0().truncate().child(SharedString::from(e.label))).child(div().flex_none().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(e.detail))) }
                             else { d.child(div().flex_none().max_w(relative(0.6)).truncate().child(SharedString::from(e.label))).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(e.detail))) })
-                        .when_some(own, |d, (id, t)| d.child(div().id("beside").p(px(2.)).rounded(px(4.)).opacity(0.).group_hover("pe", |s| s.opacity(1.)).hover(|s| s.bg(u.hover)).child(icon("open-in-window", 13., u.dim)).tooltip(tip("Open in a tab")).on_click(cx.listener(move |c, _, _, cx| { cx.stop_propagation(); c.pop = None; cx.emit(Out::Tab(Some((id.clone(), t.clone())))); cx.notify(); }))))
+                        .when_some(own.clone(), |d, (id, t)| { let away = self.past(&id).is_some_and(|p| p.away); let (a, b, n) = (id.clone(), id.clone(), t.clone());
+                            let small = |k: &'static str, ic: &'static str, tx: &'static str| div().id(k).p(px(2.)).rounded(px(4.)).opacity(0.).group_hover("pe", |s| s.opacity(1.)).hover(|s| s.bg(u.hover)).child(icon(ic, 13., u.dim)).tooltip(tip(tx));
+                            d.on_mouse_down(MouseButton::Right, cx.listener({ let id = id.clone(); move |c, e: &MouseDownEvent, window, cx| { cx.stop_propagation(); c.talk_menu(id.clone(), e.position, window, cx); } }))
+                                .child(small("rename", "edit", "Rename").on_click(cx.listener(move |c, _, window, cx| { cx.stop_propagation(); c.ask_name(Naming::Talk(a.clone()), &n, window, cx); })))
+                                .child(small("away", if away { "discard" } else { "archive" }, if away { "Take out of the archive" } else { "Archive" }).on_click(cx.listener(move |c, _, _, cx| { cx.stop_propagation(); c.mark(vec![b.clone()], |m| m.away = !away, cx); })))
+                                .child(div().id("beside").p(px(2.)).rounded(px(4.)).opacity(0.).group_hover("pe", |s| s.opacity(1.)).hover(|s| s.bg(u.hover)).child(icon("open-in-window", 13., u.dim)).tooltip(tip("Open in a tab")).on_click(cx.listener(move |c, _, _, cx| { cx.stop_propagation(); c.pop = None; cx.emit(Out::Tab(Some((id.clone(), t.clone())))); cx.notify(); }))) })
                         .when(e.on, |d| d.child(icon("check", 14., clay())))
                         .on_click(cx.listener(move |c, _, window, cx| c.act(act.clone(), window, cx))))
             })));
@@ -243,16 +284,16 @@ impl Render for Claude {
         let small = |id: &'static str| div().id(id).flex().flex_none().items_center().gap(px(5.)).px(px(6.)).h(px(24.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover));
         let pops = self.pop.is_some();
         let on_pop = self.pop_view(&u, cx);
-        let (top, over) = if self.pop == Some(Pop::Sessions) { (on_pop, None) } else { (None, on_pop) };
+        let (top, over) = if matches!(self.pop, Some(Pop::Sessions | Pop::Name)) { (on_pop, None) } else { (None, on_pop) };
         div().relative().size_full().flex().flex_col().bg(if self.tab { u.bg } else { u.side_bg }).text_color(u.side_fg).text_size(px(13.)).font_family("Geist")
             .when(pops, |d| d.capture_action(cx.listener(|c, _: &editor::Up, _, cx| { cx.stop_propagation(); c.pop_step(-1, cx) })).capture_action(cx.listener(|c, _: &editor::Down, _, cx| { cx.stop_propagation(); c.pop_step(1, cx) }))
                 .capture_action(cx.listener(|c, _: &editor::Newline, window, cx| { cx.stop_propagation(); c.pop_pick(window, cx) })).capture_action(cx.listener(|c, _: &editor::Tab, window, cx| { cx.stop_propagation(); c.pop_pick(window, cx) }))
-                .capture_action(cx.listener(|c, _: &editor::Escape, window, cx| { cx.stop_propagation(); c.pop = None; c.focus(window, cx) })))
+                .capture_action(cx.listener(|c, _: &editor::Escape, window, cx| { cx.stop_propagation(); if c.pop == Some(Pop::Name) { return c.name_done(window, cx); } c.pop = None; c.focus(window, cx) })))
             .capture_action(cx.listener(|c, _: &editor::Outdent, _, cx| { cx.stop_propagation(); c.cycle_mode(cx) }))
             .capture_action(cx.listener(|c, _: &editor::Paste, window, cx| if c.input.read(cx).focus.is_focused(window) && c.paste(cx) { cx.stop_propagation() }))
             .on_drop(cx.listener(|c, p: &ExternalPaths, _, cx| c.attach(p.paths().to_vec(), cx)))
             .child(div().flex().flex_none().items_center().gap(px(2.)).h(px(36.)).pl(px(8.)).pr(px(6.)).when(!self.tab, |d| d.border_b_1().border_color(u.border))
-                .child(div().id("title").flex().min_w_0().items_center().gap(px(4.)).px(px(7.)).h(px(25.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().truncate().child(SharedString::from(if self.title.is_empty() { "Claude Code".into() } else { self.title.clone() }))).child(icon("chevron-down", 13., u.dim)).tooltip(tip("Past conversations")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Sessions, window, cx))))
+                .child(div().id("title").flex().min_w_0().items_center().gap(px(4.)).px(px(7.)).h(px(25.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover)).font_weight(FontWeight::MEDIUM).child(div().min_w_0().truncate().child(SharedString::from(if self.title.is_empty() { "Claude Code".into() } else { self.title.clone() }))).child(icon("chevron-down", 13., u.dim)).when(!pops, |d| d.tooltip(tip("Past conversations"))).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Sessions, window, cx))))
                 .child(div().flex_1())
                 .child(head("beside", "split-horizontal", "New conversation in a tab beside (⇧⌘Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(Out::Tab(None))))).child(head("new", "add", "New conversation").on_click(cx.listener(|c, _, w, cx| c.fresh(w, cx)))))
             .child(middle)
