@@ -45,6 +45,8 @@ all of it was made. A conversation's changes can be reviewed and undone from wha
 edit; what a shell command changed isn't known to it. Each open conversation is a `claude` process of its own.
 A conversation's new name is written as Claude Code writes it, at the end of the conversation's own file, so its
 terminal shows it too. Groups and the archive are ours alone, in `conversations.json`; archiving deletes nothing.
+A terminal that has the conversation open writes back the name it started with, so the name chosen here is kept
+there too, with the names it replaced: those lose to it, and any other name counts as a newer rename.
 
 **Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
 for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder

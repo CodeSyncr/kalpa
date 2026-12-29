@@ -5,7 +5,7 @@ use base64::Engine;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::{BufRead, BufReader, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
 
 /// How long the program may sit idle before it is let go. The conversation carries on from disk.
 const LINGER: Duration = Duration::from_secs(300);
@@ -108,17 +108,8 @@ fn typed(m: &Value) -> Option<String> {
     (!t.is_empty() && !t.starts_with('<') && !t.starts_with("Caveat:") && m["isMeta"] != true && m["isSidechain"] != true).then(|| t.into())
 }
 
-/// The name a conversation was given, by its person or else by Claude. Near the end of the file, where it is written again and again.
-fn named(p: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(p).ok()?;
-    let n = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(n.saturating_sub(96 << 10))).ok()?;
-    let mut b = vec![];
-    f.read_to_end(&mut b).ok()?;
-    let t = String::from_utf8_lossy(&b);
-    let last = |key: &str| t.lines().rev().filter(|l| l.contains(key)).find_map(|l| serde_json::from_str::<Value>(l).ok()?[key].as_str().map(String::from)).filter(|s| !s.trim().is_empty());
-    last("customTitle").or_else(|| last("aiTitle"))
-}
+/// What a conversation is called, by its person or else by Claude.
+fn named(p: &Path) -> Option<String> { let m = crate::talks::marks(); crate::talks::title(p, m.get(&*p.file_stem()?.to_string_lossy())) }
 /// The word before the cursor when it starts with @, and where it starts.
 fn mention(t: &str, at: usize) -> Option<(usize, String)> {
     let head: Vec<char> = t.chars().take(at).collect();
@@ -171,6 +162,8 @@ impl Claude {
 
     fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let bin = config::which("claude").ok_or_else(|| anyhow::anyhow!("Claude Code isn't installed"))?;
+        // The program goes on with the name it finds.
+        if let Some(id) = &self.session { crate::talks::mend(&self.file_of(id), id, crate::talks::marks().get(id)); }
         let mut c = config::command(bin);
         c.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", MODES[self.mode].0]);
         if let Some(s) = &self.session { c.args(["--resume", s]); }
@@ -567,8 +560,9 @@ impl Claude {
             let marks = crate::talks::marks();
             files.into_iter().enumerate().filter(|(i, f)| *i < 100 || f.1.file_stem().is_some_and(|s| marks.contains_key(&*s.to_string_lossy()))).filter_map(|(_, (when, p))| {
                 let first = BufReader::new(std::fs::File::open(&p).ok()?).lines().map_while(Result::ok).take(60).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["type"] == "user").find_map(|v| typed(&v))?;
-                let title = named(&p).unwrap_or(first);
                 let id: String = p.file_stem()?.to_string_lossy().into();
+                let title = crate::talks::title(&p, marks.get(&id)).unwrap_or(first);
+                crate::talks::mend(&p, &id, marks.get(&id));
                 let m = marks.get(&id).cloned().unwrap_or_default();
                 Some(Past { id, title: title.lines().next().unwrap_or("").chars().take(90).collect(), when, group: m.group, away: m.away })
             }).collect::<Vec<_>>()
@@ -632,7 +626,7 @@ impl Claude {
     /// Changes what is kept about conversations, and shows the list as it is now.
     pub fn mark(&mut self, ids: Vec<String>, f: impl Fn(&mut crate::talks::Mark), cx: &mut Context<Self>) {
         if let Err(e) = crate::talks::mark(ids.iter().map(|s| s.as_str()), &f) { cx.emit(Out::Say(e.to_string())); }
-        for p in self.history.iter_mut().flatten().filter(|p| ids.contains(&p.id)) { let mut m = crate::talks::Mark { group: p.group.take(), away: p.away }; f(&mut m); (p.group, p.away) = (m.group, m.away); }
+        for p in self.history.iter_mut().flatten().filter(|p| ids.contains(&p.id)) { let mut m = crate::talks::Mark { group: p.group.take(), away: p.away, ..Default::default() }; f(&mut m); (p.group, p.away) = (m.group, m.away); }
         self.at = self.at.min(self.entries(cx).len().saturating_sub(1));
         cx.notify();
     }

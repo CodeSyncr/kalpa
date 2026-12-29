@@ -161,15 +161,19 @@ mod shot {
         let script: &'static str = script.leak();
         // Questions show inside the window, where the script can answer them.
         cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+        let mut at = 0;
         cx.spawn(async move |cx| for s in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (c, a) = s.split_once(' ').unwrap_or((s, ""));
             // macOS draws no frames for a window that isn't on the screen, so draw them here.
-            let frame = |cx: &mut AsyncApp| cx.update(|cx| if let Some(w) = cx.windows().first().copied() { let _ = w.update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear(cx); }); });
+            let frame = |cx: &mut AsyncApp| cx.update(|cx| for w in cx.windows() { let _ = w.update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear(cx); }); });
             if c == "wait" { for _ in 0..a.parse::<u64>().unwrap_or(500) / 25 { cx.background_executor().timer(Duration::from_millis(25)).await; frame(cx); } continue; }
+            // Other windows: "open" makes one for a folder, "window" picks the one the next steps are for.
+            if c == "window" { at = a.parse().unwrap_or(0); continue; }
+            if c == "open" { cx.update(|cx| super::open_window(vec![a.into()], cx)); continue; }
             frame(cx);
             let _ = cx.update(|cx| {
                 if c == "quit" { return cx.quit(); }
-                let Some(w) = cx.windows().first().copied() else { return eprintln!("no window for {s}") };
+                let Some(w) = cx.windows().get(at).copied() else { return eprintln!("no window for {s}") };
                 let _ = w.update(cx, |_, w, cx| match c {
                     "keys" => for k in a.split(' ') { match Keystroke::parse(k) { Ok(k) => { w.dispatch_keystroke(k, cx); } Err(e) => eprintln!("{e}") } },
                     "type" => for ch in a.chars() { let key = if ch == ' ' { "space".into() } else { ch.to_string() }; w.dispatch_keystroke(Keystroke { modifiers: Modifiers::default(), key, key_char: Some(ch.to_string()) }, cx); },
