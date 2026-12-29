@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 gpui = { version = "0.3", default-features = false, features = ["font-kit"] }
 gpui_platform = { version = "0.3", default-features = false, features = ["font-kit"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff"] }
 irosashi = "0.5"
 alacritty_terminal = "0.26"
 ropey = { version = "1", default-features = false, features = ["simd"] }

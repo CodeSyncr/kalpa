@@ -81,6 +81,21 @@ pub struct Claude {
     dirty: Cell<usize>, refiled: bool, due: bool, jump: bool, _idle: Option<Task<()>>, _tick: Option<Task<()>>, _subs: Vec<Subscription>,
 }
 
+/// The same picture as PNG, the right way up and in its own colours.
+fn tiff_to_png(b: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use image::{DynamicImage, ImageDecoder, ImageEncoder, codecs::{png::PngEncoder, tiff::TiffDecoder}};
+    let mut d = TiffDecoder::new(std::io::Cursor::new(b))?;
+    let (colours, turn) = (d.icc_profile().ok().flatten(), d.orientation()?);
+    let mut i = DynamicImage::from_decoder(d)?;
+    i.apply_orientation(turn);
+    let i = if i.color().has_alpha() { DynamicImage::from(i.into_rgba8()) } else { DynamicImage::from(i.into_rgb8()) };
+    let mut out = vec![];
+    let mut e = PngEncoder::new(&mut out);
+    // A profile for print or grey doesn't fit the RGB it is now.
+    if let Some(c) = colours.filter(|c| c.get(16..20) == Some(b"RGB ")) { let _ = e.set_icc_profile(c); }
+    i.write_with_encoder(e)?;
+    Ok(out)
+}
 /// What a call is named and about: "Bash", and the command's purpose.
 pub fn gist(name: &str, i: &Value, cwd: &Path) -> (String, String) {
     let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
@@ -862,13 +877,15 @@ impl Claude {
     /// Pictures go along with the message; other files are mentioned, and Claude reads them itself.
     pub fn attach(&mut self, v: Vec<PathBuf>, cx: &mut Context<Self>) {
         for p in v {
-            let f = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() { "png" => Some(ImageFormat::Png), "jpg" | "jpeg" => Some(ImageFormat::Jpeg), "gif" => Some(ImageFormat::Gif), "webp" => Some(ImageFormat::Webp), _ => None };
+            let f = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() { "png" => Some(ImageFormat::Png), "jpg" | "jpeg" => Some(ImageFormat::Jpeg), "gif" => Some(ImageFormat::Gif), "webp" => Some(ImageFormat::Webp), "tif" | "tiff" => Some(ImageFormat::Tiff), _ => None };
             match f { Some(f) => match std::fs::read(&p) { Ok(b) => self.add_image(Image::from_bytes(f, b), cx), Err(e) => cx.emit(Out::Say(e.to_string())) }, None => { let m = p.strip_prefix(&self.cwd).unwrap_or(&p).display().to_string(); self.mention_file(m, cx) } }
         }
         cx.notify();
     }
-    fn add_image(&mut self, i: Image, cx: &mut Context<Self>) {
-        if !matches!(i.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) { return cx.emit(Out::Say("Claude can look at PNG, JPEG, GIF and WebP pictures".into())); }
+    fn add_image(&mut self, mut i: Image, cx: &mut Context<Self>) {
+        // Many Mac apps copy pictures as TIFF, which Claude doesn't take.
+        if i.format == ImageFormat::Tiff { match tiff_to_png(&i.bytes) { Ok(b) => i = Image::from_bytes(ImageFormat::Png, b), Err(_) => return cx.emit(Out::Say("That TIFF picture couldn't be read. Save it as PNG and try again".into())) } }
+        if !matches!(i.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) { return cx.emit(Out::Say("Claude can look at PNG, JPEG, GIF, WebP and TIFF pictures".into())); }
         if i.bytes.len() > 5 << 20 { return cx.emit(Out::Say("That picture is over 5 MB, more than Claude takes".into())); }
         self.images.push(Arc::new(i));
         cx.notify();
@@ -914,6 +931,16 @@ mod tests {
     use std::prelude::v1::test;
     #[test]
     fn model_names_read_well() { assert_eq!((&*plain_model("claude-haiku-5-5"), &*plain_model("claude-sonnet-5-20260101"), &*plain_model("")), ("Haiku 5.5", "Sonnet 5", "")); }
+    #[test]
+    fn tiff_becomes_png() {
+        let mut i = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 200, 30, 255]));
+        i.put_pixel(2, 1, image::Rgba([0, 0, 0, 0]));
+        let mut t = std::io::Cursor::new(vec![]);
+        i.write_to(&mut t, image::ImageFormat::Tiff).unwrap();
+        let png = tiff_to_png(t.get_ref()).unwrap();
+        assert_eq!(image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().into_rgba8(), i);
+        assert!(tiff_to_png(b"II*\0 not a picture").is_err());
+    }
     #[test]
     fn finds_what_was_typed() {
         assert_eq!(typed(&json!({"message":{"content":[{"type":"text","text":"<ide_context>x</ide_context>"},{"type":"text","text":" fix it "}]}})).unwrap(), "fix it");
