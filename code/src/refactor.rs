@@ -77,7 +77,7 @@ impl Workspace {
         if !name.chars().any(|c| c.is_alphanumeric() || c == '_') { return self.toast("Put the cursor on a name to rename it", false, cx); }
         // The box opens at once: what is typed while the server thinks must not end up in the code.
         let old = name.clone();
-        Palette::ask(self, &format!("New name for {name}"), &name, Rc::new(move |new: String| {
+        Palette::ask(self, &format!("New name for {name}"), &name, ("Rename to", "everywhere it is used", false), Rc::new(move |new: String| {
             let (s, p, seen, old) = (s.clone(), p.clone(), seen.clone(), old.clone());
             let act: Act = Rc::new(move |w, window, cx| if new != old { w.rename_to(&s, p.clone(), new.clone(), seen.clone(), window, cx) });
             act

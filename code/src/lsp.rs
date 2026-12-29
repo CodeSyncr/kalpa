@@ -102,7 +102,7 @@ pub fn from_uri(u: &str) -> Option<PathBuf> {
     String::from_utf8(v).ok().map(PathBuf::from)
 }
 
-fn read(r: &mut impl BufRead) -> Option<Value> {
+pub fn read(r: &mut impl BufRead) -> Option<Value> {
     let mut len = 0usize;
     loop {
         let mut l = String::new();

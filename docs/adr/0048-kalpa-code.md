@@ -28,6 +28,13 @@ Node. The app offers to download them, each at a version and SHA-256 fixed in `c
 one means changing it there. A `tsc` on the PATH is never used, since it may be an older one that needs Node.
 No native server for CSS was found, so its suggestions come from data in the app.
 
+**Debugging speaks the debug adapter protocol** to adapters that need no Node: Apple's `lldb-dap` from Xcode's
+tools for Rust, C, C++ and Swift, Delve for Go and debugpy for Python. The last two are downloaded on request,
+pinned like the language tools. `launch.json` is read as VS Code writes it, but `preLaunchTask` isn't run,
+because there are no tasks. JavaScript can't be debugged: every debugger for it needs Node.
+
+**Git is the installed `git` program.** Nothing here writes to a repository in any other way.
+
 **Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
 after five idle minutes; the conversation resumes by its id.
@@ -46,8 +53,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   when the last Rust file closes.
 - Files over 20 MB or 300,000 lines are not coloured, the same limits VS Code uses, and lines over 10,000
   characters are plain and always wrap. Drawing must never copy a whole line: a single 11 MB line once took 700 MB.
-- ESLint, GitLens, Prettier, debuggers and other JavaScript extensions don't work, and won't while this
-  decision stands. Debugging would need its own client for the debug adapter protocol.
+- ESLint, GitLens, Prettier and other JavaScript extensions, debuggers among them, don't work, and won't while
+  this decision stands.
+- macOS asks for a password the first time a program is debugged with lldb or Delve, unless Developer mode is on
+  (`sudo DevToolsSecurity -enable`). The app says so if starting takes long, and never turns it on itself.
 - Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see
   `code/assets/THIRD-PARTY.md`.
 - GPUI also runs on Linux, so the same crate can come to Kalpa itself. That hasn't been tried.

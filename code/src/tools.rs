@@ -25,6 +25,15 @@ pub const TOOLS: &[Tool] = &[
         arm: ("https://github.com/kristoff-it/superhtml/releases/download/v0.7.1/aarch64-macos.zip", "0e8a0ecf349ffcb079c336f566817a1a86c8d513331a997c70206b2f583c2086"),
         intel: ("https://github.com/kristoff-it/superhtml/releases/download/v0.7.1/x86_64-macos.zip", "de43ce87da44283cb269165c21562dbc1abb1785c9a60577cbd2033cee65c9ae"),
         bin: ("superhtml", "superhtml") },
+    Tool { name: "dlv", about: "Go: debugging", mb: 11, version: "1.28.0",
+        arm: ("https://github.com/go-delve/delve/releases/download/v1.28.0/dlv_1.28.0_darwin_arm64.tar.gz", "3c9ce93f1d0d265251a20da0e6ecb9f5a36c62e0866d2957ed835f1e08565c6f"),
+        intel: ("https://github.com/go-delve/delve/releases/download/v1.28.0/dlv_1.28.0_darwin_amd64.tar.gz", "a3add32045c66384ae174107d6e07127bb2f1a314ed91f1543c183f1339235ec"),
+        bin: ("dlv", "dlv") },
+    // Runs on the Mac's own Python; this is the kind without compiled parts, which works with every version.
+    Tool { name: "debugpy", about: "Python: debugging", mb: 3, version: "1.8.23",
+        arm: ("https://files.pythonhosted.org/packages/04/90/727107de3bd0293183e511ef2dd89b2997b115593dfb8b0f58307f2ef11c/debugpy-1.8.23-py2.py3-none-any.whl", "3de923cdca73124a59f380cef34fbfd7c04d1b9640128247551959f85a9c9813"),
+        intel: ("https://files.pythonhosted.org/packages/04/90/727107de3bd0293183e511ef2dd89b2997b115593dfb8b0f58307f2ef11c/debugpy-1.8.23-py2.py3-none-any.whl", "3de923cdca73124a59f380cef34fbfd7c04d1b9640128247551959f85a9c9813"),
+        bin: ("debugpy/adapter/__main__.py", "debugpy/adapter/__main__.py") },
 ];
 
 const ARM: bool = cfg!(target_arch = "aarch64");
@@ -35,8 +44,10 @@ impl Tool {
 
 /// The program for a language server: one the Mac already has, or else the app's own.
 pub fn find(name: &str) -> Option<PathBuf> {
+    // A Delve built for Intel can't debug on Apple silicon, so there the app's own comes first.
+    if name == "dlv" && ARM && let Some(p) = TOOLS.iter().find(|t| t.name == name).map(Tool::own).filter(|p| p.is_file()) { return Some(p); }
     // `tsc` on the PATH may be an old TypeScript that runs on Node, so only the app's own will do.
-    let there = if name == "typescript" { None } else { config::which(name) };
+    let there = if matches!(name, "typescript" | "debugpy") { None } else { config::which(name) };
     there.or_else(|| TOOLS.iter().find(|t| t.name == name).map(Tool::own).filter(|p| p.is_file()))
 }
 /// The tools a language could use that aren't here.
@@ -57,7 +68,7 @@ pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
     for f in dir.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() { if f.file_name().to_string_lossy().starts_with(&part) { let _ = std::fs::remove_dir_all(f.path()); } }
     std::fs::create_dir_all(&tmp)?;
     let done = (|| {
-        unpack(&bytes, url.ends_with(".zip"), &tmp)?;
+        unpack(&bytes, url.ends_with(".zip") || url.ends_with(".whl"), &tmp)?;
         let bin = tmp.join(if ARM { t.bin.0 } else { t.bin.1 });
         anyhow::ensure!(bin.is_file(), "the download has no {}", t.name);
         #[cfg(unix)]

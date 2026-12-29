@@ -16,8 +16,8 @@ pub fn trash(p: &Path) -> anyhow::Result<()> {
     let to = (0..).map(|i| bin.join(if i == 0 { name.clone() } else { format!("{name} {i}") })).find(|p| !p.exists()).unwrap();
     Ok(std::fs::rename(p, to)?)
 }
-fn state_color(c: char, u: &Ui) -> Hsla { match c { 'U' | 'A' => u.added, 'D' | '!' => u.deleted, _ => u.modified } }
-fn text_button(id: impl Into<ElementId>, t: impl Into<SharedString>, main: bool, u: &Ui) -> Stateful<Div> {
+pub fn state_color(c: char, u: &Ui) -> Hsla { match c { 'U' | 'A' => u.added, 'D' | '!' => u.deleted, _ => u.modified } }
+pub fn text_button(id: impl Into<ElementId>, t: impl Into<SharedString>, main: bool, u: &Ui) -> Stateful<Div> {
     let (bg, fg, h) = if main { (u.button, u.button_fg, u.button_hover) } else { (u.input_bg, u.text, u.hover) };
     div().id(id).flex().flex_none().items_center().justify_center().h(px(28.)).px(px(13.)).rounded(px(7.)).bg(bg).text_color(fg).text_size(px(12.5)).when(!main, |d| d.border_1().border_color(u.input_border)).hover(move |s| s.bg(h)).child(t.into())
 }
@@ -27,7 +27,7 @@ fn verdict(ok: bool, u: &Ui) -> Div {
     let (ic, c, t) = if ok { ("check", u.added, "Supported") } else { ("circle-slash", u.dim, "Not supported") };
     div().flex().flex_none().items_center().gap(px(4.)).h(px(18.)).px(px(6.)).rounded(px(5.)).bg(c.opacity(0.14)).text_color(c).text_size(px(11.)).font_weight(FontWeight::MEDIUM).child(icon(ic, 11., c)).child(t)
 }
-fn wide(e: impl IntoElement) -> Div { div().w_full().flex().flex_col().child(e) }
+pub fn wide(e: impl IntoElement) -> Div { div().w_full().flex().flex_col().child(e) }
 fn boxed(e: &Entity<Editor>, u: &Ui) -> Div { div().px(px(8.)).py(px(4.)).rounded(px(7.)).bg(u.input_bg).border_1().border_color(u.input_border).text_size(px(12.5)).child(e.clone()) }
 
 pub fn find_in(roots: &[PathBuf], globs: &str, re: &regex::Regex, open: &HashMap<PathBuf, String>, stop: impl Fn() -> bool) -> Result<Vec<Hit>, String> {
@@ -57,9 +57,9 @@ pub fn find_in(roots: &[PathBuf], globs: &str, re: &regex::Regex, open: &HashMap
 
 impl Workspace {
     pub fn sidebar(&self, u: &Rc<Ui>, _: &Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element() }
+        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Debug => self.debug_side(u, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element() }
     }
-    fn head(&self, t: impl Into<SharedString>, u: &Ui) -> Div { div().flex().flex_none().items_center().gap(px(1.)).h(px(36.)).pl(px(16.)).pr(px(8.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(u.dim).child(div().flex_1().truncate().child(t.into())) }
+    pub fn head(&self, t: impl Into<SharedString>, u: &Ui) -> Div { div().flex().flex_none().items_center().gap(px(1.)).h(px(36.)).pl(px(16.)).pr(px(8.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(u.dim).child(div().flex_1().truncate().child(t.into())) }
 
     // ---- explorer ----
 
@@ -145,7 +145,7 @@ impl Workspace {
             else { m.add("Add Folder to Workspace…", |_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)).when(root && self.roots.len() > 1, |m| m.add("Remove Folder from Workspace", move |w, window, cx| w.remove_root(&p, window, cx))) };
         self.open_menu(at, m, window, cx);
     }
-    pub fn path_items(&self, m: Items, p: &Path) -> Items { let q = p.to_path_buf(); m.add("Reveal in Finder", move |_, _, cx| cx.reveal_path(&q)).copy("Copy Path", p.display().to_string()).copy("Copy Relative Path", self.relative(p)) }
+    pub fn path_items(&self, m: Items, p: &Path) -> Items { let (q, r) = (p.to_path_buf(), p.to_path_buf()); m.when(p.is_file() && self.git.as_ref().is_some_and(|g| p.starts_with(&g.repo)), |m| m.add("File History", move |w, window, cx| w.show_past(crate::history::View::History, Some(r.clone()), window, cx))).add("Reveal in Finder", move |_, _, cx| cx.reveal_path(&q)).copy("Copy Path", p.display().to_string()).copy("Copy Relative Path", self.relative(p)) }
     fn start_naming(&mut self, at: PathBuf, new_dir: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let old = if new_dir.is_none() { name_of(&at) } else { String::new() };
         let field = cx.new(|cx| { let mut e = Editor::field(Mode::Line, "", window, cx); e.set_text(&old, cx); let end = old.rfind('.').filter(|i| *i > 0).map_or(old.chars().count(), |i| old[..i].chars().count()); e.go_to_range(0..end, cx); e });
@@ -277,11 +277,12 @@ impl Workspace {
     // ---- source control ----
 
     pub fn do_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let push = std::mem::take(&mut self.after_commit);
         let Some(g) = &self.git else { return };
         let msg = self.commit.read(cx).text();
         if msg.trim().is_empty() { return self.toast("Write a message for the commit first", false, cx); }
         if g.staged.is_empty() && g.changes.is_empty() { return self.toast("There is nothing to commit", false, cx); }
-        let go: Act = Rc::new(move |w, window, cx| { let done: Act = Rc::new(|w, _, cx| { w.commit.clone().update(cx, |e, cx| e.set_text("", cx)); w.toast("Committed", false, cx); }); w.git_do(vec!["commit".into(), "-m".into(), msg.clone()], Some(done), window, cx) });
+        let go: Act = Rc::new(move |w, window, cx| { let done: Act = Rc::new(move |w, window, cx| { w.commit.clone().update(cx, |e, cx| e.set_text("", cx)); if push { w.push(window, cx) } else { w.toast("Committed", false, cx) } }); w.git_do(vec!["commit".into(), "-m".into(), msg.clone()], Some(done), window, cx) });
         if !g.staged.is_empty() { return go(self, window, cx); }
         let n = g.changes.len();
         let ask = window.prompt(PromptLevel::Info, "Nothing is staged. Commit every change?", Some(&if n == 1 { "1 file will be committed.".to_string() } else { format!("{n} files will be committed.") }), &["Commit All", "Cancel"], cx);
@@ -296,10 +297,10 @@ impl Workspace {
             let _ = this.update(cx, |w, cx| { if let Err(e) = r { w.toast(e.to_string(), true, cx); } w.check_disk(cx); w.refresh_git(cx); w.redo_hunks(cx); });
         }).detach();
     }
-    fn git_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn git_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> AnyElement {
         let Some(g) = &self.git else {
             let any = !self.roots.is_empty();
-            return div().size_full().flex().flex_col().child(self.head("Source control", u)).child(div().px(px(16.)).flex().flex_col().gap(px(12.)).child(div().text_color(u.dim).child(if any { "This folder isn't in a git repository." } else { "Open a folder to see its changes." })).when(any, |d| d.child(text_button("gi", "Initialize Repository", true, u).on_click(cx.listener(|w, _, _, cx| { if let Err(e) = crate::git::run(&w.roots[0], &["init"]) { w.toast(e.to_string(), true, cx); } w.refresh_git(cx); })))));
+            return div().size_full().flex().flex_col().child(self.head("Source control", u)).child(div().px(px(16.)).flex().flex_col().gap(px(12.)).child(div().text_color(u.dim).child(if any { "This folder isn't in a git repository." } else { "Open a folder to see its changes." })).when(any, |d| d.child(text_button("gi", "Initialize Repository", true, u).on_click(cx.listener(|w, _, _, cx| { if let Err(e) = crate::git::run(&w.roots[0], &["init"]) { w.toast(e.to_string(), true, cx); } w.refresh_git(cx); })))).child(text_button("gc", "Clone Repository…", !any, u).on_click(cx.listener(|w, _, window, cx| w.ask_clone(window, cx))))).into_any_element();
         };
         let mut rows: Vec<(u8, PathBuf, char, usize)> = vec![];
         if !g.staged.is_empty() { rows.push((0, PathBuf::new(), ' ', g.staged.len())); rows.extend(g.staged.iter().map(|(p, c)| (1, p.clone(), *c, 0))); }
@@ -317,29 +318,33 @@ impl Workspace {
                 _ => {
                     let staged = k == 1;
                     let name = name_of(&p);
-                    let (f2, p2) = (f.clone(), p.clone());
+                    let (f2, p2, p4) = (f.clone(), p.clone(), p.clone());
                     let (f3, p3) = (f.clone(), p.clone());
                     let base = base.on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| {
                         let (a, b, d, f) = (p3.clone(), p3.clone(), p3.clone(), f3.clone());
-                        let m = Items::default().add("Open Changes", move |w, window, cx| w.open_diff(&a, staged, window, cx)).add_if(c != 'D', "Open File", move |w, window, cx| { w.open(&b, None, false, window, cx); }).line()
-                            .add(if staged { "Unstage" } else { "Stage" }, move |w, window, cx| { let a: &[&str] = if staged { &["reset", "-q", "--"] } else { &["add", "-A", "--"] }; w.git_do(a.iter().map(|s| s.to_string()).chain([f.clone()]).collect(), None, window, cx) })
+                        let m = Items::default().when(c == '!', |m| { let (x, y) = (p3.clone(), p3.clone()); m.add("Accept All Current", move |w, window, cx| w.take_side(&x, true, window, cx)).add("Accept All Incoming", move |w, window, cx| w.take_side(&y, false, window, cx)).line() }).add_if(c != '!', "Open Changes", move |w, window, cx| w.open_diff(&a, staged, window, cx)).add_if(c != 'D', "Open File", move |w, window, cx| { w.open(&b, None, false, window, cx); }).line()
+                            .add(if staged { "Unstage" } else { "Stage" }, { let p = p3.clone(); move |w, window, cx| if staged { w.git_do(vec!["reset".into(), "-q".into(), "--".into(), f.clone()], None, window, cx) } else { w.stage(&p, c, window, cx) } })
                             .when(!staged, |m| m.add("Discard Changes…", move |w, window, cx| w.discard(vec![(d.clone(), c)], window, cx))).line();
                         let m = w.path_items(m, &p3);
                         w.open_menu(e.position, m, window, cx);
                     }));
                     base.hover(|s| s.bg(u.hover)).child(file_icon(cx, &name, None)).child(div().flex_none().max_w(px(190.)).truncate().when(c == 'D', |d| d.line_through()).child(SharedString::from(name))).child(div().flex_1().min_w_0())
                         .when(!staged, |d| d.child(hid(button("d", "discard", "Discard", &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.discard(vec![(p2.clone(), c)], window, cx) })))))
-                        .child(hid(button("s", if staged { "remove" } else { "add" }, if staged { "Unstage" } else { "Stage" }, &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); let a: &[&str] = if staged { &["reset", "-q", "--"] } else { &["add", "-A", "--"] }; w.git_do(a.iter().map(|s| s.to_string()).chain([f2.clone()]).collect(), None, window, cx) }))))
+                        .child(hid(button("s", if staged { "remove" } else { "add" }, if staged { "Unstage" } else { "Stage" }, &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); if staged { w.git_do(vec!["reset".into(), "-q".into(), "--".into(), f2.clone()], None, window, cx) } else { w.stage(&p4, c, window, cx) } }))))
                         .child(div().flex_none().w(px(14.)).text_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(state_color(c, &u)).child(c.to_string())).on_click(cx.listener(move |w, _, window, cx| w.open_diff(&p, staged, window, cx)))
                 }
             })
         }).map(wide).collect::<Vec<_>>() })).size_full();
-        let (branch, up) = (g.branch.clone(), g.upstream);
+        let (up, view, doing) = (g.upstream, self.past.view, g.doing);
         div().size_full().flex().flex_col()
             .child(self.head("Source control", u).child(button("pl", "repo-pull", "Pull", u).on_click(cx.listener(|w, _, window, cx| w.pull(&["--ff-only"], window, cx))))
-                .child(button("ps", if up { "repo-push" } else { "cloud-upload" }, if up { "Push" } else { "Publish branch" }, u).on_click(cx.listener(move |w, _, window, cx| { let a: Vec<String> = if up { vec!["push".into()] } else { ["push", "-u", "origin", &branch].map(String::from).to_vec() }; w.git_do(a, Some(Rc::new(|w, _, cx| w.toast("Pushed", false, cx))), window, cx) }))).child(button("rf", "refresh", "Refresh", u).on_click(cx.listener(|w, _, _, cx| w.refresh_git(cx)))))
-            .child(div().flex().flex_col().gap(px(7.)).px(px(12.)).pb(px(10.)).child(boxed(&self.commit, u)).child(text_button("cm", if self.git_busy { "Working…" } else { "Commit" }, true, u).when(clean, |d| d.opacity(0.5)).on_click(cx.listener(|w, _, window, cx| if !w.git_busy { w.do_commit(window, cx) }))))
-            .child(div().flex_1().min_h_0().child(list))
+                .child(button("ps", if up { "repo-push" } else { "cloud-upload" }, if up { "Push" } else { "Publish branch" }, u).on_click(cx.listener(|w, _, window, cx| w.push(window, cx)))).child(button("rf", "refresh", "Refresh", u).on_click(cx.listener(|w, _, _, cx| { w.refresh_git(cx); w.load_past(false, cx) })))
+                .child(button("gm", "ellipsis", "More", u).on_click(cx.listener(|w, e: &ClickEvent, window, cx| w.git_menu(e.position(), window, cx)))))
+            .child(self.past_tabs(u, cx)).when_some(doing, |d, x| d.child(self.doing_view(x, u, cx)))
+            .map(|d| if view != crate::history::View::Changes { d.child(div().flex_1().min_h_0().child(self.past_list(u, cx))) } else { d
+                .child(div().flex().flex_col().gap(px(7.)).px(px(12.)).pb(px(10.)).child(boxed(&self.commit, u)).child(div().flex().gap(px(1.)).child(text_button("cm", if self.git_busy { "Working…" } else { "Commit" }, true, u).flex_1().rounded_r(px(0.)).when(clean, |d| d.opacity(0.5)).on_click(cx.listener(|w, _, window, cx| if !w.git_busy { w.do_commit(window, cx) })))
+                    .child(div().id("cmore").flex().items_center().justify_center().w(px(26.)).h(px(28.)).rounded_r(px(7.)).bg(u.button).hover({ let h = u.button_hover; move |s| s.bg(h) }).child(icon("chevron-down", 13., u.button_fg)).tooltip(tip("More ways to commit")).on_click(cx.listener(|w, e: &ClickEvent, window, cx| w.git_menu(e.position(), window, cx))))))
+                .child(div().flex_1().min_h_0().child(list)) }).into_any_element()
     }
 
     // ---- extensions ----

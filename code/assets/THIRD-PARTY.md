@@ -9,6 +9,9 @@
   `fonts/seti.ttf` has the same change.
 - `fonts/Geist*.ttf`: [Geist](https://github.com/vercel/geist-font), copyright Vercel, SIL Open Font License 1.1.
 
+Downloaded only when you agree to it, and not part of the app: [Delve](https://github.com/go-delve/delve) and
+[debugpy](https://github.com/microsoft/debugpy), both MIT licence.
+
 ## MIT License (Visual Studio Code)
 
 Copyright (c) 2015 - present Microsoft Corporation

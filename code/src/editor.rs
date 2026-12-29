@@ -13,7 +13,8 @@ actions!(editor, [Left, Right, Up, Down, SelLeft, SelRight, SelUp, SelDown, Word
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Full, Line, Auto }
 #[derive(Clone, Debug)]
-pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused, Rename, References, QuickFix }
+pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused, Rename, References, QuickFix, /// The margin was clicked beside a line.
+    Break(usize), BreakMenu(usize, Point<Pixels>) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row { pub line: usize, pub start: usize, pub end: usize }
@@ -25,6 +26,14 @@ struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformList
 /// The call around the cursor: its text, the argument being typed, and where the cursor was.
 struct Sign { label: String, on: Range<usize>, about: String, at: usize }
 struct FindBar { query: Entity<Editor>, with: Entity<Editor>, replace: bool, case: bool, word: bool, regex: bool, hits: Vec<Range<usize>>, version: u64, bad: bool, _subs: Vec<Subscription> }
+
+/// How one side of a comparison is drawn: what each line is (`+`, `-`, `/` for a gap, or a space), its number in the file, and the words that differ.
+#[derive(Default, Debug, PartialEq)]
+pub struct Sheet { pub kinds: Vec<char>, pub numbers: Vec<Option<usize>>, pub marks: Vec<(usize, Range<usize>)> }
+/// Who last changed each line, as an index into the commits, for one version of the text.
+pub struct Blame { pub version: u64, pub lines: Vec<u32>, pub notes: Vec<(String, SharedString)> }
+/// Asks the debugger for a value; nothing comes back if it has none.
+pub type Peek = Rc<dyn Fn(String) -> futures::channel::oneshot::Receiver<Option<String>>>;
 
 struct Painted { bounds: Bounds<Pixels>, text_x: f32, first: usize, lines: Vec<(Row, ShapedLine, Vec<usize>)>, char_w: f32, line_h: f32, map: Option<(Bounds<Pixels>, f32)> }
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +63,13 @@ pub struct Editor {
     pub rules: Rc<LangRules>,
     pub diags: Vec<lsp::Diag>,
     pub hunks: Vec<(Range<usize>, char)>,
+    pub sheet: Option<Rc<Sheet>>,
+    pub blame: Option<Rc<Blame>>,
+    /// The line the program is stopped at, and whether it is the innermost one.
+    pub here: Option<(usize, bool)>,
+    pub peek: Option<Peek>,
+    conflicts: (u64, Rc<Vec<Conflict>>),
+    margin: Option<usize>,
     pub server: Option<Rc<lsp::Server>>,
     /// A second server, for formatting and style.
     pub helper: Option<Rc<lsp::Server>>,
@@ -132,7 +148,7 @@ impl Editor {
         let version = buf.borrow().version;
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
-            tab, spaces, rules, diags: vec![], hunks: vec![], server: None, helper: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
+            tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
             popup: None, popup_seq: 0, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1104,8 +1120,11 @@ impl Editor {
     }
     fn show_hover(&mut self, at: usize, cx: &mut Context<Self>) {
         let mut said: Vec<String> = { let b = self.buf.borrow(); self.diags.iter().filter(|d| (b.from_lsp(d.start.0, d.start.1)..b.from_lsp(d.end.0, d.end.1).max(b.from_lsp(d.start.0, d.start.1) + 1)).contains(&at)).map(|d| d.message.clone()).collect() };
+        // While the program is stopped, what a name holds matters more than what it is.
+        let value = self.peek.clone().and_then(|p| { let n = self.expression(at); (!n.is_empty()).then(|| (n.clone(), p(n))) });
         let call = self.position(at).map(|(s, p)| s.request("textDocument/hover", p));
         cx.spawn(async move |this, cx| {
+            if let Some((n, r)) = value && let Ok(Some(v)) = r.await { let t: String = v.chars().take(1500).collect(); let _ = this.update(cx, |e, cx| { e.hover = Some((at, format!("{n} = {t}"))); cx.notify(); }); return; }
             if let Some(r) = call {
                 let v = r.await.unwrap_or_default();
                 let c = &v["contents"];
@@ -1116,6 +1135,16 @@ impl Editor {
             }
             if !said.is_empty() { let _ = this.update(cx, |e, cx| { e.hover = Some((at, said.join("\n\n"))); cx.notify(); }); }
         }).detach();
+    }
+    /// The name at a point with what it belongs to, such as `self.items`. Calls are left alone, as asking would run them.
+    pub fn expression(&self, at: usize) -> String {
+        let b = self.buf.borrow();
+        let r = Self::word_at(&b, at);
+        let w = b.slice(r.clone());
+        if w.is_empty() || !w.chars().all(|c| class(c) == 0) || w.starts_with(|c: char| c.is_ascii_digit()) || b.char(r.end) == Some('(') { return String::new(); }
+        let mut a = r.start;
+        while a > 1 && b.char(a - 1) == Some('.') && b.char(a - 2).is_some_and(|c| class(c) == 0) { a = Self::word_at(&b, a - 2).start; }
+        b.slice(a..r.end)
     }
     /// Asks the server to tidy the file. Finishes with nothing when it can't.
     pub fn format(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -1309,6 +1338,7 @@ impl Editor {
         let Some(at) = self.hit(e.position) else { return };
         if self.mode == Mode::Full && x < p.text_x - 4. {
             let (l, _) = self.buf.borrow().pos(at);
+            if x < f32::from(p.bounds.left()) + 18. && self.sheet.is_none() { cx.stop_propagation(); return cx.emit(Event::Break(l)); }
             let can = x > p.text_x - 24. && (self.folds.contains(&l) || { let b = self.buf.borrow(); self.foldable(&b, l) });
             if can { return self.toggle_fold(l, cx); }
             let r = { let b = self.buf.borrow(); b.at(l, 0)..if l + 1 < b.lines() { b.at(l + 1, 0) } else { b.len() } };
@@ -1329,6 +1359,7 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.hush();
         self.hover = None;
+        if let Some(l) = self.margin_line(e.position) { return cx.emit(Event::BreakMenu(l, e.position)); }
         // The caret goes where the menu is about, unless that is inside the selection.
         if let Some(at) = self.hit(e.position) && !self.sels.iter().any(|s| !s.is_empty() && (s.start()..=s.end()).contains(&at)) { self.select(vec![Sel::caret(at)], cx); }
         let (f, some, edit) = (self.focus.clone(), self.selected_len() > 0, !self.read_only);
@@ -1336,8 +1367,39 @@ impl Editor {
         let m = menu::Items::default()
             .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(self.server.is_some(), "Find All References", References, &f, cx).action(self.server.is_some(), "Rename Symbol…", Rename, &f, cx).action(self.server.is_some(), "Quick Fix…", QuickFix, &f, cx).line().action(true, "Change All Occurrences", AllMatches, &f, cx).action(self.server.is_some() || self.helper.is_some(), "Format Document", FormatDoc, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
             .action(edit && (full || some), "Cut", Cut, &f, cx).action(full || some, "Copy", Copy, &f, cx).action(edit, "Paste", Paste, &f, cx).action(true, "Select All", SelectAll, &f, cx)
-            .when(full, |m| m.line().action(true, "Find", Find, &f, cx).when(edit, |m| m.action(true, "Ask Claude About This", ws::AskSelection, &f, cx)).line().action(true, "Command Palette…", ws::Commands, &f, cx));
+            .when(full, |m| m.line().action(true, "Find", Find, &f, cx).when(edit, |m| m.action(true, "Toggle Breakpoint", ws::ToggleBreak, &f, cx).action(true, "File History", ws::FileHistory, &f, cx).action(true, "Ask Claude About This", ws::AskSelection, &f, cx)).line().action(true, "Command Palette…", ws::Commands, &f, cx));
         menu::show(e.position, m, window, cx);
+    }
+    /// The line whose margin is at a point.
+    fn margin_line(&self, at: Point<Pixels>) -> Option<usize> {
+        let p = self.painted.as_ref().filter(|p| self.mode == Mode::Full && self.sheet.is_none() && f32::from(at.x) < p.text_x - 26. && p.bounds.contains(&at))?;
+        let i = ((f32::from(at.y - p.bounds.top()) + self.scroll.y) / p.line_h) as usize;
+        (i < self.row_count()).then(|| self.row(i).line)
+    }
+    /// Keeps the two sides of a comparison together.
+    pub fn scroll_with(&mut self, to: Point<f32>, cx: &mut Context<Self>) { if self.scroll != to { self.scroll = to; self.glide.jump(to.y); self.follow = None; cx.notify(); } }
+    /// Settles a conflict with one side, or with both.
+    fn settle(&mut self, start: usize, mine: bool, theirs: bool, cx: &mut Context<Self>) {
+        let edit = {
+            let b = self.buf.borrow();
+            let Some(c) = b.conflicts().into_iter().find(|c| c.start == start) else { return };
+            let mut t = String::new();
+            if mine { t += &b.slice(b.whole_lines(c.start + 1..c.base.unwrap_or(c.mid))); }
+            if theirs { t += &b.slice(b.whole_lines(c.mid + 1..c.end)); }
+            (b.whole_lines(c.start..c.end + 1), t)
+        };
+        let at = edit.0.start;
+        self.change(vec![edit], Kind::Other, cx);
+        self.select(vec![Sel::caret(at)], cx);
+    }
+    pub fn first_conflict(&self) -> Option<usize> { self.buf.borrow().conflicts().first().map(|c| c.start) }
+    /// Adds to text nobody edits, such as a console, and drops the oldest lines past `keep`.
+    pub fn append(&mut self, s: &str, keep: usize, cx: &mut Context<Self>) {
+        let end = self.scroll.y >= self.max_scroll() - self.painted.as_ref().map_or(20., |p| f32::from(p.bounds.size.height));
+        { let mut b = self.buf.borrow_mut(); let n = b.len(); b.edit(&[(n..n, s.into())], &[], Kind::Other); let over = b.lines().saturating_sub(keep); if over > 0 { let r = b.whole_lines(0..over); b.edit(&[(r, String::new())], &[], Kind::Other); } b.forget(); }
+        self.tidy();
+        if end { let l = self.buf.borrow().lines() - 1; self.go_to(l, 0, cx); }
+        cx.notify();
     }
     fn unit(&self, n: u8, at: usize) -> Range<usize> {
         let b = self.buf.borrow();
@@ -1366,6 +1428,8 @@ impl Editor {
     }
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.mode != Mode::Full || self.drag != Drag::No { return; }
+        let m = self.margin_line(e.position).filter(|_| self.painted.as_ref().is_some_and(|p| e.position.x < p.bounds.left() + px(18.)));
+        if m != self.margin { self.margin = m; cx.notify(); }
         let at = self.hit(e.position).filter(|at| self.screen(*at).is_some_and(|(x, _)| (f32::from(e.position.x) - x).abs() < 20.) && self.painted.as_ref().is_some_and(|p| f32::from(e.position.x) > p.text_x));
         if at == self.hover_at { return; }
         self.hover_at = at;
@@ -1416,8 +1480,10 @@ impl Editor {
         let focused = self.focus.is_focused(window);
         let (bx, by, bw, bh) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.width), f32::from(bounds.size.height));
         let digits = self.buf.borrow().lines().to_string().len().max(3) as f32;
-        let gutter = if full { (digits * char_w + 44.).round() } else { 0. };
-        let map_on = full && show_map && bw > 520.;
+        // A console has no numbers, and a comparison counts each side's own lines.
+        let bare = self.sheet.as_ref().is_some_and(|s| s.numbers.is_empty());
+        let gutter = if bare { 16. } else if full { (digits * char_w + 44.).round() } else { 0. };
+        let map_on = full && show_map && bw > 520. && self.sheet.is_none();
         let map_w = if map_on { MAP_W } else { 0. };
         let text_w = bw - gutter - map_w - if full { 14. } else { 0. };
         self.layout_rows(text_w, char_w, &fnt, fsize, window);
@@ -1506,10 +1572,24 @@ impl Editor {
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // The line the cursor is on.
-            if full && focused && self.sels.len() == 1 && self.sels[0].is_empty() && (first..last).contains(&hrow) {
+            if full && focused && !bare && self.sels.len() == 1 && self.sels[0].is_empty() && (first..last).contains(&hrow) {
                 window.paint_quad(fill(Bounds::new(point(px(text_x - 6.), px(line_y(hrow))), size(px(bw - gutter - map_w + 6.), px(line_h))), u.line_hl));
             }
-            if full { self.paint_gutter(&b, first, last, &line_y, text_x, line_h, hl, &fnt, fsize, &u, window, cx); }
+            if full {
+                if self.conflicts.0 != b.version { self.conflicts = (b.version, Rc::new(if self.read_only { vec![] } else { b.conflicts() })); }
+                // Whole lines in a colour: both sides of a conflict, changes in a comparison, and where the program stopped.
+                let shade = |i: usize, c: Hsla, window: &mut Window| window.paint_quad(fill(Bounds::new(point(px(text_x - 6.), px(line_y(i))), size(px(bw - gutter - map_w + 6.), px(line_h))), c));
+                for i in first..last {
+                    let l = self.row(i).line;
+                    if let Some(c) = self.conflicts.1.iter().find(|c| (c.start..=c.end).contains(&l)) {
+                        let (tone, head) = if l < c.base.unwrap_or(c.mid) { (u.added, l == c.start) } else if l > c.mid { (u.info, l == c.end) } else { (u.dim, false) };
+                        shade(i, tone.opacity(if head { 0.30 } else { 0.13 }), window);
+                    }
+                    match self.sheet.as_ref().and_then(|s| s.kinds.get(l)) { Some('+') => shade(i, u.added.opacity(0.14), window), Some('-') => shade(i, u.deleted.opacity(0.16), window), Some('/') => shade(i, u.dim.opacity(0.08), window), _ => {} }
+                    if let Some((h, top)) = self.here && h == l { shade(i, if top { u.warn } else { u.added }.opacity(0.20), window); }
+                }
+                self.paint_gutter(&b, first, last, &line_y, bx, text_x, line_h, hl, &fnt, fsize, &u, window, cx);
+            }
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 // Indentation guides.
                 if full && !lines.is_empty() {
@@ -1531,6 +1611,7 @@ impl Editor {
                         if x1 > x0 { window.paint_quad(fill(Bounds::new(point(px(sx + x0), px(line_y(i))), size(px(x1 - x0), px(line_h))), color).corner_radii(px(round))); }
                     }
                 };
+                if let Some(s) = &self.sheet { let (a, z) = (self.row(first).line, self.row(last.saturating_sub(1)).line); let from = s.marks.partition_point(|m| m.0 < a); for (l, r) in s.marks[from..].iter().take_while(|m| m.0 <= z) { let c = if s.kinds.get(*l) == Some(&'-') { u.deleted } else { u.added }; band(b.at(*l, r.start)..b.at(*l, r.end), c.opacity(0.30), 2., window); } }
                 if let Some(f) = &self.find {
                     let (a, z) = (b.at(self.row(first).line, 0), b.at(self.row(last.saturating_sub(1)).line, usize::MAX));
                     let from = f.hits.partition_point(|h| h.end < a);
@@ -1555,6 +1636,13 @@ impl Editor {
                 if empty && !self.placeholder.is_empty() {
                     let s = window.text_system().shape_line(self.placeholder.clone(), fsize, &[run(self.placeholder.len(), &fnt, u.placeholder)], None);
                     let _ = s.paint(point(px(text_x), px(by)), px(line_h), TextAlign::Left, None, window, cx);
+                }
+                // Who last changed the line the cursor is on.
+                if full && let Some(bl) = self.blame.as_ref().filter(|x| x.version == b.version) && (first..last).contains(&hrow) && lines[hrow - first].0.end >= b.line_len(hl)
+                    && let Some((_, t)) = bl.lines.get(hl).and_then(|i| bl.notes.get(*i as usize)) {
+                    let mut f = fnt.clone(); f.style = FontStyle::Italic;
+                    let s = window.text_system().shape_line(t.clone(), fsize, &[run(t.len(), &f, u.dim.opacity(0.75))], None);
+                    let _ = s.paint(point(px(sx + f32::from(lines[hrow - first].1.width()) + char_w * 4.), px(line_y(hrow))), px(line_h), TextAlign::Left, None, window, cx);
                 }
                 // The end of a folded line says so.
                 for f in &self.folds { let i = self.row_of(*f, 0); if (first..last).contains(&i) { let x = sx + f32::from(lines[i - first].1.width()) + 6.; let s = window.text_system().shape_line("⋯".into(), fsize, &[run("⋯".len(), &fnt, u.dim)], None); window.paint_quad(fill(Bounds::new(point(px(x), px(line_y(i) + 4.)), size(px(20.), px(line_h - 8.))), u.active).corner_radii(px(4.))); let _ = s.paint(point(px(x + 4.), px(line_y(i))), px(line_h), TextAlign::Left, None, window, cx); } }
@@ -1639,14 +1727,21 @@ impl Editor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_gutter(&self, b: &Buffer, first: usize, last: usize, y: &dyn Fn(usize) -> f32, text_x: f32, line_h: f32, here: usize, fnt: &Font, fsize: Pixels, u: &theme::Ui, window: &mut Window, cx: &mut App) {
+    fn paint_gutter(&self, b: &Buffer, first: usize, last: usize, y: &dyn Fn(usize) -> f32, bx: f32, text_x: f32, line_h: f32, here: usize, fnt: &Font, fsize: Pixels, u: &theme::Ui, window: &mut Window, cx: &mut App) {
         let over = window.mouse_position().x < px(text_x) && self.painted.as_ref().is_some_and(|p| p.bounds.contains(&window.mouse_position()));
         let mut codicon = font("codicon");
         codicon.fallbacks = None;
         for i in first..last {
             let r = self.row(i);
             if r.start > 0 { continue; }
-            let s: SharedString = (r.line + 1).to_string().into();
+            let mark = |name: &str, x: f32, c: Hsla, window: &mut Window, cx: &mut App| { let g = crate::icons::glyph(name); let l = window.text_system().shape_line(g.clone(), px(14.), &[run(g.len(), &codicon, c)], None); let _ = l.paint(point(px(x), px(y(i))), px(line_h), TextAlign::Left, None, window, cx); };
+            if let Some(k) = b.breaks.iter().find(|k| k.line == r.line) {
+                let what = if !k.log.is_empty() { "debug-breakpoint-log" } else if !k.cond.is_empty() { "debug-breakpoint-conditional" } else { "debug-breakpoint" };
+                mark(&if !k.on { format!("{what}-disabled") } else if !k.known { format!("{what}-unverified") } else { what.into() }, bx + 2., if k.on && k.known { u.error } else { u.dim }, window, cx);
+            } else if self.margin == Some(r.line) { mark("debug-hint", bx + 2., u.error.opacity(0.45), window, cx); }
+            if let Some((h, top)) = self.here && h == r.line { mark(if top { "debug-stackframe" } else { "debug-stackframe-focused" }, bx + 2., if top { u.warn } else { u.added }, window, cx); }
+            let n = match &self.sheet { Some(s) => match s.numbers.get(r.line) { Some(Some(n)) => *n, _ => continue }, None => r.line + 1 };
+            let s: SharedString = n.to_string().into();
             let l = window.text_system().shape_line(s.clone(), fsize, &[run(s.len(), fnt, if r.line == here { u.line_no_on } else { u.line_no })], None);
             let _ = l.paint(point(px(text_x - 26.) - l.width(), px(y(i))), px(line_h), TextAlign::Left, None, window, cx);
             let folded = self.folds.contains(&r.line);
@@ -1728,6 +1823,23 @@ impl Editor {
     }
     /// Shown in place of the suggestions while the server works them out.
     fn waiting_view(&self, u: &theme::Ui) -> Option<AnyElement> {
+        self.waiting_box(u)
+    }
+    /// Buttons at the top of each conflict in sight.
+    fn conflict_view(&self, u: &theme::Ui, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(p) = self.painted.as_ref().filter(|_| self.mode == Mode::Full && !self.conflicts.1.is_empty()) else { return vec![] };
+        let (h, right) = (f32::from(p.bounds.size.height), if p.map.is_some() { MAP_W + 24. } else { 22. });
+        self.conflicts.1.iter().filter_map(|c| {
+            let y = self.row_of(c.start, 0) as f32 * p.line_h - self.scroll.y;
+            if y < -2. || y > h { return None; }
+            let at = c.start;
+            let b = |id: &'static str, t: &'static str, m: bool, o: bool, cx: &mut Context<Self>| { let hv = u.hover; div().id((id, at)).px(px(8.)).h(px(p.line_h.min(22.))).flex().items_center().rounded(px(5.)).cursor_pointer().text_color(u.link).hover(move |s| s.bg(hv)).child(t)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.settle(at, m, o, cx) })) };
+            Some(div().absolute().top(px(y)).right(px(right)).flex().gap(px(2.)).rounded(px(5.)).bg(u.widget).text_size(px(11.5)).font_family("Geist").occlude()
+                .child(b("cf-mine", "Accept Current", true, false, cx)).child(b("cf-theirs", "Accept Incoming", false, true, cx)).child(b("cf-both", "Accept Both", true, true, cx)).into_any_element())
+        }).collect()
+    }
+    fn waiting_box(&self, u: &theme::Ui) -> Option<AnyElement> {
         let name = self.waiting.filter(|_| self.popup.is_none())?;
         let pr = self.painted.as_ref()?;
         let (x, y) = self.screen(self.prefix().0.start)?;
@@ -1875,11 +1987,14 @@ impl Render for Editor {
         }
         d.child(canvas(|_, _, _| (), move |b, _, w, cx| me.update(cx, |e, cx| {
                 let old = e.row_count();
+                let was = e.scroll;
                 e.paint(b, w, cx);
+                // The other side of a comparison follows.
+                if e.sheet.is_some() && e.scroll != was { let me = cx.entity(); w.defer(cx, move |_, cx| me.update(cx, |_, cx| cx.notify())); }
                 // The height was a guess until now.
                 if e.mode == Mode::Auto && e.row_count() != old { let me = cx.entity(); w.on_next_frame(move |_, cx| me.update(cx, |_, cx| cx.notify())); }
             })).size_full())
-            .children(self.hover_view(&u)).children(self.sign_view(&u)).children(self.popup_view(&u, cx)).children(self.waiting_view(&u)).children(self.find_view(&u, cx))
+            .children(self.conflict_view(&u, cx)).children(self.hover_view(&u)).children(self.sign_view(&u)).children(self.popup_view(&u, cx)).children(self.waiting_view(&u)).children(self.find_view(&u, cx))
     }
 }
 

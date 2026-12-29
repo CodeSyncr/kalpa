@@ -23,8 +23,14 @@ start needs right-click ▸ Open.
 - **Languages:** suggestions with imports, errors, go to definition, references, rename, quick fixes and parameter hints,
   from rust-analyzer, gopls, clangd and others when they are on the Mac. For TypeScript, JavaScript, Python and HTML the app
   offers to download the tool. CSS, SCSS and Less have suggestions built in, but no error checking.
-- **Git:** status, stage, commit, branches, pull, push, and changed lines beside the text.
-- **Panel** with Problems, Output (Git, language servers and the app itself), Debug Console and Terminal. There is no debugger yet.
+- **Git:** status, stage, commit, amend, undo, branches, pull, push, stash and clone. History of a branch, every branch or one
+  file, with cherry-pick and revert. Changes side by side or in one column, Accept Current / Incoming / Both on conflicts, and
+  who wrote a line (`Git: Show Line Authors`).
+- **Panel** with Problems, Output (Git, language servers and the app itself), Debug Console and Terminal.
+- **Debugger** for Rust, C, C++, Swift, Go and Python. F5 starts the open file, project or a `.vscode/launch.json` entry; F9 or
+  a click beside the line number sets a breakpoint, and a right-click there adds a condition or a log message. F10 steps over,
+  F11 into and ⇧F11 out (macOS uses F11 for Show Desktop until that is turned off in its settings). Rust, C, C++ and Swift need
+  Xcode's command line tools; for Go and Python the app offers to download a debugger.
 - **Terminal, search across files, command palette, settings** with VS Code's names and shortcuts.
 
 ## Extensions
@@ -35,7 +41,7 @@ Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your V
 | --- | --- |
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
-| JavaScript (ESLint, GitLens, Prettier, debuggers…) | Doesn't run |
+| JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run |
 
 Each extension has a badge, Supported or Not supported, in the list and on its page.
 

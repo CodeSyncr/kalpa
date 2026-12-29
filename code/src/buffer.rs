@@ -22,6 +22,14 @@ struct Change { at: usize, del: String, ins: String }
 pub enum Kind { Type, Delete, Other }
 struct Step { changes: Vec<Change>, before: Vec<Sel>, after: Vec<Sel>, kind: Kind, time: Instant, from: u64, to: u64 }
 
+/// A breakpoint. `known` is false while the debugger can't stop there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Break { pub line: usize, pub on: bool, pub cond: String, pub log: String, pub known: bool }
+impl Break { pub fn new(line: usize) -> Self { Break { line, on: true, cond: String::new(), log: String::new(), known: true } } }
+/// A merge conflict, by line: where each marker is, and the older version's marker if git wrote one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict { pub start: usize, pub base: Option<usize>, pub mid: usize, pub end: usize }
+
 pub struct Buffer {
     pub rope: Rope,
     pub path: Option<PathBuf>,
@@ -39,6 +47,8 @@ pub struct Buffer {
     pub lang: String,
     /// Some line is, or was, longer than `LONG`.
     pub long: bool,
+    /// Kept in order. They move with the text.
+    pub breaks: Vec<Break>,
 }
 
 /// A line longer than this is drawn plain and always wraps: laying one out whole can take hundreds of megabytes.
@@ -51,7 +61,7 @@ impl Buffer {
         let crlf = text.contains("\r\n");
         let rope = if crlf { Rope::from_str(&text.replace("\r\n", "\n")) } else { Rope::from_str(text) };
         let long = text.split('\n').any(|l| l.len() > LONG);
-        Buffer { long, rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
+        Buffer { long, breaks: vec![], rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
     }
     pub fn dirty(&self) -> bool { self.state != self.saved }
     pub fn mark_saved(&mut self) {
@@ -128,8 +138,38 @@ impl Buffer {
         self.rope.remove(at..at + del);
         self.rope.insert(at, ins);
         self.long = self.long || self.line_len(line) > LONG || ins.len() > LONG && ins.split('\n').any(|l| l.len() > LONG);
-        if let Some(s) = &mut self.syntax { s.edited(line, gone, ins.matches('\n').count()); }
+        let came = ins.matches('\n').count();
+        if let Some(s) = &mut self.syntax { s.edited(line, gone, came); }
+        if !self.breaks.is_empty() && (gone > 0 || came > 0) {
+            // Enter at the very start of a line pushes the line, and what is on it, down.
+            let whole = self.rope.line_to_char(line) == at;
+            for b in &mut self.breaks {
+                if b.line > line + gone || whole && b.line >= line + gone { b.line = b.line + came - gone; } else if b.line > line { b.line = line; }
+            }
+            self.breaks.dedup_by_key(|b| b.line);
+        }
     }
+    /// Conflict markers, in the way git writes them.
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        let (mut out, mut open) = (vec![], None::<(usize, Option<usize>, Option<usize>)>);
+        if self.huge() { return out; }
+        for (i, l) in self.rope.lines().enumerate() {
+            let c = l.get_char(0);
+            if !matches!(c, Some('<' | '|' | '=' | '>')) || l.len_chars() < 7 { continue; }
+            let c = c.unwrap();
+            if !l.chars().take(7).all(|x| x == c) || l.get_char(7).is_some_and(|x| !x.is_whitespace()) { continue; }
+            match (c, &mut open) {
+                ('<', _) => open = Some((i, None, None)),
+                ('|', Some((_, b @ None, None))) => *b = Some(i),
+                ('=', Some((_, _, m @ None))) => *m = Some(i),
+                ('>', Some((start, base, Some(mid)))) => { out.push(Conflict { start: *start, base: *base, mid: *mid, end: i }); open = None; }
+                _ => {}
+            }
+        }
+        out
+    }
+    /// The lines `a..z`, each with its line end.
+    pub fn whole_lines(&self, r: Range<usize>) -> Range<usize> { let at = |l: usize| if l < self.lines() { self.rope.line_to_char(l) } else { self.len() }; at(r.start)..at(r.end) }
 
     /// Replaces ranges that are sorted and do not overlap. Gives back the end of each inserted text.
     pub fn edit(&mut self, edits: &[(Range<usize>, String)], before: &[Sel], kind: Kind) -> Vec<usize> {
@@ -325,6 +365,32 @@ mod tests {
         assert_eq!(Buffer::new(src).bytes(), src.as_bytes());
     }
 
+    #[test]
+    fn breaks_move_with_the_text() {
+        let mut b = Buffer::new("a\nb\nc\nd\n");
+        b.breaks = vec![Break::new(1), Break::new(3)];
+        let at = |b: &Buffer| b.breaks.iter().map(|x| x.line).collect::<Vec<_>>();
+        b.edit(&[e(0..0, "x\ny\n")], &[], Kind::Other);
+        assert_eq!(at(&b), [3, 5]);
+        b.undo();
+        assert_eq!(at(&b), [1, 3]);
+        // Enter at the end of a line leaves its breakpoint; at the start, takes it along.
+        b.edit(&[e(3..3, "\n")], &[], Kind::Other);
+        assert_eq!(at(&b), [1, 4]);
+        b.undo();
+        b.edit(&[e(2..2, "\n")], &[], Kind::Other);
+        assert_eq!(at(&b), [2, 4]);
+        b.undo();
+        // Deleting the lines around it leaves one.
+        b.edit(&[e(1..7, "")], &[], Kind::Other);
+        assert_eq!(at(&b), [0]);
+    }
+    #[test]
+    fn finds_conflicts() {
+        let b = Buffer::new("x\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n=======\n<<<<<<< a\n1\n||||||| base\n0\n=======\n2\n>>>>>>> b\n<<<<<<<x\n");
+        assert_eq!(b.conflicts(), vec![Conflict { start: 1, base: None, mid: 3, end: 5 }, Conflict { start: 7, base: Some(9), mid: 11, end: 13 }]);
+        assert_eq!(b.slice(b.whole_lines(2..3)), "mine\n");
+    }
     #[test]
     fn utf16_positions() {
         let b = Buffer::new("x\n😀é z");
