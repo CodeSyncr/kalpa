@@ -54,6 +54,13 @@ pub struct Buffer {
 /// A line longer than this is drawn plain and always wraps: laying one out whole can take hundreds of megabytes.
 pub const LONG: usize = 10_000;
 
+pub fn to_bytes(rope: &Rope, crlf: bool, bom: bool) -> Vec<u8> {
+    let mut s = rope.to_string();
+    if crlf { s = s.replace('\n', "\r\n"); }
+    if bom { s.insert(0, '\u{feff}'); }
+    s.into_bytes()
+}
+
 impl Buffer {
     pub fn new(text: &str) -> Self {
         let bom = text.starts_with('\u{feff}');
@@ -71,11 +78,10 @@ impl Buffer {
     }
     pub fn mark_unsaved(&mut self) { self.saved = u64::MAX; }
     pub fn bytes(&self) -> Vec<u8> {
-        let mut s = self.rope.to_string();
-        if self.crlf { s = s.replace('\n', "\r\n"); }
-        if self.bom { s.insert(0, '\u{feff}'); }
-        s.into_bytes()
+        to_bytes(&self.rope, self.crlf, self.bom)
     }
+    /// Whether lines end in CRLF, and whether a byte order mark comes first.
+    pub fn marks(&self) -> (bool, bool) { (self.crlf, self.bom) }
     pub fn eol(&self) -> &'static str { if self.crlf { "CRLF" } else { "LF" } }
 
     pub fn len(&self) -> usize { self.rope.len_chars() }

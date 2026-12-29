@@ -19,7 +19,8 @@ pub struct Session { id: u64, client: Arc<Client>, name: String, pub state: Stat
 struct Watch { text: String, now: Option<Result<Var, String>> }
 
 pub struct Debug {
-    pub session: Option<Session>, starting: Option<String>, building: Building, job: u64,
+    pub session: Option<Session>, starting: Option<String>, building: Building, job: u64, /// A task to run once the program has ended.
+    post: Option<(PathBuf, String, AnyWindowHandle)>,
     pub breaks: BTreeMap<PathBuf, Vec<Break>>, watches: Vec<Watch>, open: HashSet<String>, shut: HashSet<&'static str>,
     choice: Option<String>, last: Option<Value>,
     pub console: Entity<Editor>, pub line: Entity<Editor>, said: bool, waiting: String, flush: Option<Task<()>>, past: Vec<String>, at: usize, _subs: Vec<Subscription>,
@@ -45,7 +46,7 @@ impl Debug {
             EdEvent::Up | EdEvent::Down => { let d = &mut w.debug; if d.past.is_empty() { return; } d.at = if matches!(e, EdEvent::Up) { d.at.saturating_sub(1) } else { (d.at + 1).min(d.past.len()) }; let t = d.past.get(d.at).cloned().unwrap_or_default(); f.update(cx, |f, cx| { f.set_text(&t, cx); let n = t.chars().count(); f.go_to_range(n..n, cx); }); }
             _ => {}
         });
-        Debug { session: None, starting: None, building: Default::default(), job: 0, breaks: Default::default(), watches: vec![], open: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub] }
+        Debug { session: None, starting: None, building: Default::default(), job: 0, post: None, breaks: Default::default(), watches: vec![], open: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub] }
     }
     pub fn paused(&self) -> bool { self.session.as_ref().is_some_and(|s| s.state == State::Paused) }
     pub fn active(&self) -> bool { self.session.is_some() || self.starting.is_some() }
@@ -188,14 +189,42 @@ impl Workspace {
     }
     pub fn debug_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let last = self.debug.last.clone();
+        self.debug.post = None;
         self.debug_stop(cx);
         let root = last.as_ref().and_then(|v| v["root"].as_str()).map(PathBuf::from);
         let c = last.and_then(|v| Some((root?, v["config"].clone()))).or_else(|| self.chosen());
         self.debug_run(c, window, cx);
     }
+    /// Runs the task the configuration asks for first, and then the program.
     fn debug_run(&mut self, c: Option<(PathBuf, Value)>, window: &mut Window, cx: &mut Context<Self>) {
+        let want = c.as_ref().and_then(|c| Some((c.0.clone(), c.1["preLaunchTask"].as_str().filter(|t| !t.is_empty())?.to_string())));
+        let Some((root, task)) = want else { return self.debug_launch(c, window, cx) };
+        self.debug.job += 1;
+        let job = self.debug.job;
+        self.debug.starting = Some(task.clone());
+        cx.notify();
+        let again = |w: &mut Self, why: String, c: Option<(PathBuf, Value)>, window: &mut Window, cx: &mut Context<Self>| {
+            let ask = window.prompt(PromptLevel::Warning, &why, None, &["Debug Anyway", "Cancel"], cx);
+            let job = w.debug.job;
+            cx.spawn_in(window, async move |this, cx| { let go = ask.await == Ok(0); let _ = this.update_in(cx, |w, window, cx| { if w.debug.job != job { return; } w.debug.starting = None; if go { w.debug_launch(c, window, cx) } else { cx.notify() } }); }).detach();
+        };
+        let (c2, t2) = (c.clone(), task.clone());
+        let then = Rc::new(move |w: &mut Self, ok: Option<bool>, window: &mut Window, cx: &mut Context<Self>| {
+            // Stop was pressed while it ran.
+            if w.debug.job != job { return; }
+            match ok { Some(true) => w.debug_launch(c2.clone(), window, cx), Some(false) => again(w, format!("The task {t2} didn't work"), c2.clone(), window, cx), None => { w.debug.starting = None; cx.notify() } }
+        });
+        if !self.run_named(&root, &task, Some(then), window, cx) { again(self, format!("There is no task called {task}"), c, window, cx); }
+    }
+    /// The task for afterwards, once the program is gone.
+    fn debug_post(&mut self, cx: &mut Context<Self>) {
+        let Some((root, task, window)) = self.debug.post.take() else { return };
+        let me = cx.weak_entity();
+        cx.defer(move |cx| { let _ = window.update(cx, |_, window, cx| me.update(cx, |w, cx| if !w.run_named(&root, &task, None, window, cx) { w.toast(format!("There is no task called {task}"), true, cx) })); });
+    }
+    fn debug_launch(&mut self, c: Option<(PathBuf, Value)>, window: &mut Window, cx: &mut Context<Self>) {
         // The debugger reads files from the disk.
-        for e in self.editors() { let r = e.read(cx).buf.clone(); let r = r.borrow(); if r.dirty() && r.path.is_some() { drop(r); self.save(e, false, None, window, cx); } }
+        self.save_open(window, cx);
         for v in self.debug.breaks.values_mut() { for b in v { b.known = true; } }
         self.debug.job += 1;
         let job = self.debug.job;
@@ -204,6 +233,7 @@ impl Workspace {
         self.debug.waiting.clear();
         self.debug.console.update(cx, |e, cx| { e.read_only = false; e.set_text("", cx); e.buf.borrow_mut().forget(); e.read_only = true; });
         self.show_pane(Pane::Debug, window, cx);
+        self.debug.post = c.as_ref().and_then(|c| Some((c.0.clone(), c.1["postDebugTask"].as_str().filter(|t| !t.is_empty())?.to_string(), window.window_handle())));
         let (file, lang, roots) = self.debug_file(cx);
         let (tx, mut rx) = mpsc::unbounded::<Said>();
         let building: Building = Default::default();
@@ -270,6 +300,7 @@ impl Workspace {
         self.debug.job += 1;
         self.debug.starting = None;
         if let Some(c) = self.debug.building.lock().unwrap().as_mut() { let _ = c.kill(); }
+        if self.debug.session.is_some() { self.debug_post(cx); }
         if let Some(s) = self.debug.session.take() {
             self.debug_say("Stopped.\n", cx);
             let (c, t) = (s.client, s.temp);
@@ -307,7 +338,7 @@ impl Workspace {
             Said::Event(e, b) => self.debug_event(&e, b, window, cx),
         }
     }
-    fn debug_stop_quietly(&mut self, cx: &mut Context<Self>) { self.debug.said = true; if let Some(s) = self.debug.session.take() { let (c, t) = (s.client, s.temp); cx.background_spawn(async move { drop(c); if let Some(t) = t { let _ = std::fs::remove_dir_all(t); } }).detach(); } for w in &mut self.debug.watches { w.now = None; } self.mark_here(cx); cx.notify(); }
+    fn debug_stop_quietly(&mut self, cx: &mut Context<Self>) { self.debug.said = true; if self.debug.session.is_some() { self.debug_post(cx); } if let Some(s) = self.debug.session.take() { let (c, t) = (s.client, s.temp); cx.background_spawn(async move { drop(c); if let Some(t) = t { let _ = std::fs::remove_dir_all(t); } }).detach(); } for w in &mut self.debug.watches { w.now = None; } self.mark_here(cx); cx.notify(); }
     fn debug_event(&mut self, e: &str, b: Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.debug.session.as_mut() else { return };
         match e {

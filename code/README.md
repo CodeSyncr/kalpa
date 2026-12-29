@@ -31,6 +31,13 @@ start needs right-click ▸ Open.
   a click beside the line number sets a breakpoint, and a right-click there adds a condition or a log message. F10 steps over,
   F11 into and ⇧F11 out (macOS uses F11 for Show Desktop until that is turned off in its settings). Rust, C, C++ and Swift need
   Xcode's command line tools; for Go and Python the app offers to download a debugger.
+- **Tasks** from `.vscode/tasks.json` or a `.code-workspace` file, and ones found in Cargo, Go, Swift, make and npm projects.
+  ⇧⌘B builds. They run in the terminal, and errors from the usual compilers go to Problems. `dependsOn`, inputs, variables,
+  background tasks and `preLaunchTask` work. Tasks set to run when a folder opens don't start by themselves, and task types
+  or `${command:…}` that come from an extension don't work.
+- **Keyboard shortcuts** can be changed on their own page (⌘K ⌘S) or in `keybindings.json`, written as in VS Code. Of the
+  `when` conditions only those about the editor and terminal having the keyboard are understood; the page lists lines it can't use.
+- **Unsaved work** is copied aside as you type, and comes back after a crash or power cut, files without a name included.
 - **Terminal, search across files, command palette, settings** with VS Code's names and shortcuts.
 
 ## Extensions
@@ -47,7 +54,8 @@ Each extension has a badge, Supported or Not supported, in the list and on its p
 
 ## Files
 
-Settings are in `~/Library/Application Support/Kalpa Code/settings.json`. `KALPA_CODE_HOME` moves that folder.
+Settings are in `~/Library/Application Support/Kalpa Code/settings.json`, with `keybindings.json` and the copies of unsaved
+work (`backups`) beside it. `KALPA_CODE_HOME` moves that folder.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod claude; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod git; mod history; mod icons; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod refactor; mod side; mod terminal; mod theme; mod tools; mod workspace;
+mod anim; mod buffer; mod claude; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod git; mod history; mod icons; mod keys; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod recover; mod refactor; mod shortcuts; mod side; mod tasks; mod terminal; mod theme; mod tools; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -10,7 +10,8 @@ actions!(app, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen]);
 /// Under a test script the window stays off the screen.
 fn quiet() -> bool { cfg!(feature = "shot") && std::env::var_os("KALPA_CODE_SHOT").is_some() }
 
-pub fn open_window(paths: Vec<PathBuf>, cx: &mut App) {
+pub fn open_window(paths: Vec<PathBuf>, cx: &mut App) { open_with(paths, None, cx) }
+fn open_with(paths: Vec<PathBuf>, lost: Option<recover::Lost>, cx: &mut App) {
     let n = cx.windows().len() as f32;
     let size = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1440.), px(900.)));
     let (w, h) = (f32::from(size.width).min(1440.) * 0.9, f32::from(size.height).min(960.) * 0.88);
@@ -22,7 +23,25 @@ pub fn open_window(paths: Vec<PathBuf>, cx: &mut App) {
         show: !quiet(), focus: !quiet(),
         ..Default::default()
     };
-    cx.open_window(o, |window, cx| cx.new(|cx| Workspace::new(paths, window, cx))).detach_and_log_err(cx);
+    cx.open_window(o, |window, cx| cx.new(|cx| { let mut w = Workspace::new(paths, window, cx); if let Some(l) = lost { w.bring_back(l, window, cx); } w })).detach_and_log_err(cx);
+}
+/// Opens what was asked for, and the windows of an app that didn't close as it should.
+fn first_windows(paths: Vec<PathBuf>, cx: &mut App) {
+    let (mut lost, aside) = recover::lost();
+    let full = |p: &PathBuf| std::fs::canonicalize(p).unwrap_or(p.clone());
+    let want: Vec<PathBuf> = paths.iter().map(full).collect();
+    if !paths.is_empty() {
+        // The folder that was asked for may be one of them. Others matter only if they hold unsaved work.
+        let i = lost.iter().position(|l| !l.roots.is_empty() && l.roots.iter().all(|r| want.contains(&full(r))));
+        let same = i.map(|i| lost.remove(i));
+        let same = same.filter(|l| { if l.files.is_empty() { recover::forget(&l.dir); } !l.files.is_empty() });
+        open_with(paths, same, cx);
+        lost.retain(|l| { if l.files.is_empty() { recover::forget(&l.dir); } !l.files.is_empty() });
+    } else if lost.is_empty() { open_window(vec![], cx); }
+    for l in lost { open_with(l.roots.clone(), Some(l), cx); }
+    if let Some(p) = aside && let Some(w) = cx.windows().first().and_then(|w| w.downcast::<Workspace>()) {
+        let _ = w.update(cx, |w, _, cx| { w.toast(format!("Files that couldn't be opened again were set aside in {}", p.display()), true, cx); cx.reveal_path(&p); });
+    }
 }
 fn with_window(cx: &mut App, paths: Vec<PathBuf>) {
     let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
@@ -34,17 +53,18 @@ fn with_window(cx: &mut App, paths: Vec<PathBuf>) {
 }
 fn path_of(url: &str) -> Option<PathBuf> { if url.starts_with("file://") { lsp::from_uri(url) } else { None } }
 
-fn menus() -> Vec<Menu> {
+pub fn app_keys() -> Vec<KeyBinding> { vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-m", Minimize, None), KeyBinding::new("ctrl-cmd-f", FullScreen, None)] }
+pub fn menus() -> Vec<Menu> {
     fn m(n: &'static str, a: impl Action) -> MenuItem { MenuItem::action(n, a) }
     vec![
-        Menu::new("Kalpa Code").items([m("About Kalpa Code", About), MenuItem::separator(), m("Settings…", OpenSettings), m("Color Theme…", PickTheme), m("Import from VS Code…", ImportVsCode), MenuItem::separator(), MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), m("Hide Kalpa Code", Hide), m("Hide Others", HideOthers), m("Show All", ShowAll), MenuItem::separator(), m("Quit Kalpa Code", Quit)]),
+        Menu::new("Kalpa Code").items([m("About Kalpa Code", About), MenuItem::separator(), m("Settings…", OpenSettings), m("Keyboard Shortcuts…", OpenKeys), m("Color Theme…", PickTheme), m("Import from VS Code…", ImportVsCode), MenuItem::separator(), MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), m("Hide Kalpa Code", Hide), m("Hide Others", HideOthers), m("Show All", ShowAll), MenuItem::separator(), m("Quit Kalpa Code", Quit)]),
         Menu::new("File").items([m("New File", NewFile), m("New Window", NewWindow), MenuItem::separator(), m("Open Folder…", OpenFolder), m("Open File…", OpenFile), m("Open Recent…", OpenRecent), m("Clone Repository…", GitClone), MenuItem::separator(), m("Add Folder to Workspace…", AddFolder), m("Save Workspace As…", SaveWorkspace), MenuItem::separator(), m("Save", Save), m("Save As…", SaveAs), m("Save All", SaveAll), MenuItem::separator(), m("Close Editor", CloseTab), m("Close Folder", CloseFolder), m("Close Window", CloseWindow)]),
         Menu::new("Edit").items([MenuItem::os_action("Undo", editor::Undo, OsAction::Undo), MenuItem::os_action("Redo", editor::Redo, OsAction::Redo), MenuItem::separator(), MenuItem::os_action("Cut", editor::Cut, OsAction::Cut), MenuItem::os_action("Copy", editor::Copy, OsAction::Copy), MenuItem::os_action("Paste", editor::Paste, OsAction::Paste), MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll), MenuItem::separator(), m("Find", editor::Find), m("Replace", editor::Replace), m("Find in Files", ShowSearch), MenuItem::separator(), m("Toggle Line Comment", editor::ToggleComment), m("Format Document", editor::FormatDoc)]),
         Menu::new("View").items([m("Command Palette…", Commands), MenuItem::separator(), m("Explorer", ShowExplorer), m("Search", ShowSearch), m("Source Control", ShowGit), m("Run and Debug", ShowRun), m("Extensions", ShowExtensions), m("Problems", ShowProblems), m("Output", ShowOutput), m("Debug Console", ShowDebug), MenuItem::separator(), m("Side Bar", ToggleSide), m("Panel", TogglePanel), m("Minimap", ToggleMap), m("Word Wrap", editor::WordWrap), m("Split Editor Right", SplitRight), MenuItem::separator(), m("Zoom In", ZoomIn), m("Zoom Out", ZoomOut), m("Reset Zoom", ZoomReset), m("Full Screen", FullScreen)]),
         Menu::new("Go").items([m("Go to File…", QuickOpen), m("Go to Symbol…", GoToSymbol), m("Go to Line…", GoToLine), m("Go to Definition", editor::Definition), m("Find All References", editor::References), m("Next Problem", editor::NextProblem), MenuItem::separator(), m("Next Editor", NextTab), m("Previous Editor", PrevTab)]),
         Menu::new("Run").items([m("Start or Continue", DebugGo), m("Stop", DebugStop), m("Restart", DebugRestart), m("Pause", DebugPause), MenuItem::separator(), m("Step Over", StepOver), m("Step Into", StepInto), m("Step Out", StepOut), MenuItem::separator(), m("Toggle Breakpoint", ToggleBreak), m("Choose What to Debug…", PickLaunch), m("Edit launch.json", EditLaunch)]),
         Menu::new("Claude").items([m("Focus Claude", FocusClaude), m("Show or Hide", ToggleClaude), m("New Conversation", NewClaude), m("Ask About Selection", AskSelection)]),
-        Menu::new("Terminal").items([m("Show or Hide", ToggleTerminal), m("New Terminal", NewTerminal)]),
+        Menu::new("Terminal").items([m("Show or Hide", ToggleTerminal), m("New Terminal", NewTerminal), MenuItem::separator(), m("Run Task…", RunTask(None)), m("Run Build Task", BuildTask), m("Run Test Task", TestTask), m("Rerun Last Task", RerunTask), m("Stop Task", StopTask), m("Open tasks.json", EditTasks)]),
         Menu::new("Window").items([m("Minimize", Minimize), m("Zoom", Zoom)]),
         Menu::new("Help").items([m("Welcome", Welcome)]),
     ]
@@ -71,10 +91,7 @@ fn start(cx: &mut App) {
     theme::apply(cx, &theme);
     let f = icons::FileIcons::load(cx, &icons);
     cx.set_global(f);
-    cx.bind_keys(workspace::keys());
-    cx.bind_keys(editor::keys());
-    cx.bind_keys(terminal::keys());
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-m", Minimize, None), KeyBinding::new("ctrl-cmd-f", FullScreen, None)]);
+    keys::apply(cx);
     cx.on_action(|_: &NewWindow, cx| open_window(vec![], cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -87,7 +104,6 @@ fn start(cx: &mut App) {
     cx.on_action(move |_: &Minimize, cx| front(cx, |w| w.minimize_window()));
     cx.on_action(move |_: &Zoom, cx| front(cx, |w| w.zoom_window()));
     cx.on_action(move |_: &FullScreen, cx| front(cx, |w| w.toggle_fullscreen()));
-    cx.set_menus(menus());
 }
 /// Closes every window in turn; one with unsaved files asks first, and the app stays if it says no.
 fn quit(cx: &mut App) {
@@ -112,7 +128,7 @@ fn main() {
             // Finder sends the files just after launch; wait for them, so there is one window and not two.
             let mut first = paths;
             if first.is_empty() { cx.background_executor().timer(std::time::Duration::from_millis(60)).await; while let Ok(u) = rx.try_recv() { first.extend(u.iter().filter_map(|u| path_of(u))); } }
-            cx.update(|cx| open_window(first, cx));
+            cx.update(|cx| first_windows(first, cx));
             while let Some(u) = rx.next().await { let p: Vec<PathBuf> = u.iter().filter_map(|u| path_of(u)).collect(); cx.update(|cx| with_window(cx, p)); }
         }).detach();
         #[cfg(feature = "shot")] shot::run(cx);

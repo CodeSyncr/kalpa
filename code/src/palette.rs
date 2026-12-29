@@ -16,31 +16,6 @@ type Go = Rc<dyn Fn(String) -> Act>;
 /// How the choice reads: what comes before the text, a note, and whether no text at all will do.
 type Verb = (&'static str, &'static str, bool);
 
-pub fn shortcut(a: &dyn Action, cx: &App) -> String {
-    let map = cx.key_bindings();
-    let map = map.borrow();
-    let Some(b) = map.bindings_for_action(a).next() else { return String::new() };
-    b.keystrokes().iter().map(|k| {
-        let m = k.modifiers();
-        let mut s = String::new();
-        for (on, c) in [(m.control, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.platform, "⌘")] { if on { s.push_str(c); } }
-        s + &match k.key() { "right" => "→".into(), "left" => "←".into(), "up" => "↑".into(), "down" => "↓".into(), "enter" => "↩".into(), "tab" => "⇥".into(), "escape" => "esc".into(), "backspace" => "⌫".into(), "space" => "Space".into(), k => k.to_uppercase() }
-    }).collect::<Vec<_>>().join(" ")
-}
-
-fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
-    macro_rules! c { ($($t:literal $a:expr),* $(,)?) => { vec![$(($t, Box::new($a) as Box<dyn Action>)),*] } }
-    c!["File: New File" NewFile, "File: New Window" NewWindow, "File: Open Folder…" OpenFolder, "File: Open File…" OpenFile, "File: Open Recent…" OpenRecent, "File: Save" Save, "File: Save As…" SaveAs, "File: Save All" SaveAll, "File: Close Folder" CloseFolder, "File: Reveal in Finder" RevealInFinder,
-        "Workspaces: Add Folder to Workspace…" AddFolder, "Workspaces: Save Workspace As…" SaveWorkspace,
-        "View: Close Editor" CloseTab, "View: Close Other Editors" CloseOthers, "View: Reopen Closed Editor" ReopenTab, "View: Split Editor Right" SplitRight, "View: Show Explorer" ShowExplorer, "View: Show Search" ShowSearch, "View: Show Source Control" ShowGit, "View: Show Extensions" ShowExtensions, "View: Show Run and Debug" ShowRun, "Debug: Start or Continue" DebugGo, "Debug: Stop" DebugStop, "Debug: Restart" DebugRestart, "Debug: Pause" DebugPause, "Debug: Step Over" StepOver, "Debug: Step Into" StepInto, "Debug: Step Out" StepOut, "Debug: Toggle Breakpoint" ToggleBreak, "Debug: Choose What to Debug…" PickLaunch, "Debug: Open launch.json" EditLaunch, "View: Toggle Side Bar" ToggleSide, "View: Toggle Panel" TogglePanel, "View: Problems" ShowProblems, "View: Output" ShowOutput, "View: Debug Console" ShowDebug, "View: Toggle Minimap" ToggleMap, "View: Zoom In" ZoomIn, "View: Zoom Out" ZoomOut, "View: Reset Zoom" ZoomReset, "View: Toggle Word Wrap" editor::WordWrap,
-        "Terminal: Toggle Terminal" ToggleTerminal, "Terminal: Create New Terminal" NewTerminal,
-        "Claude Code: Focus" FocusClaude, "Claude Code: Toggle Panel" ToggleClaude, "Claude Code: New Conversation" NewClaude, "Claude Code: Ask About Selection" AskSelection,
-        "Go to File…" QuickOpen, "Go to Line…" GoToLine, "Go to Symbol in Editor…" GoToSymbol, "Go to Definition" editor::Definition, "Go to Next Problem" editor::NextProblem, "Go to References" editor::References, "Rename Symbol" editor::Rename, "Quick Fix…" editor::QuickFix, "Show Parameter Hints" editor::Signature, "Install Language Tools…" InstallTools,
-        "Preferences: Color Theme" PickTheme, "Preferences: File Icon Theme" PickIcons, "Preferences: Open Settings" OpenSettings, "Preferences: Open Settings (JSON)" OpenSettingsFile,
-        "Change Language Mode" PickLanguage, "Git: Switch Branch…" PickBranch, "Git: Show History" GitHistory, "Git: Show File History" FileHistory, "Git: Show Stashes" GitStashes, "Git: Stash Changes…" GitStash, "Git: Amend Last Commit" GitAmend, "Git: Undo Last Commit" GitUndo, "Git: Clone Repository…" GitClone, "Git: Show or Hide Line Authors" ToggleBlame, "Extensions: Install from VSIX…" InstallVsix, "Extensions: Import from VS Code" ImportVsCode,
-        "Format Document" editor::FormatDoc, "Find" editor::Find, "Replace" editor::Replace, "Fold All" editor::FoldAll, "Unfold All" editor::UnfoldAll, "Toggle Line Comment" editor::ToggleComment, "Select All Matches" editor::AllMatches, "Help: Welcome" Welcome, "Help: About Kalpa Code" About]
-}
-
 impl Palette {
     pub fn id(&self) -> EntityId { self.field.entity_id() }
     /// A list made by someone else, to filter and choose from.
@@ -132,7 +107,7 @@ impl Workspace {
                 let t = text.trim().replace(' ', "-");
                 if !t.is_empty() && !t.starts_with('-') && !p.branches.contains(&t) { v.push((i32::MIN + 1, item(format!("Create branch {t}"), format!("from {now}"), Pic::Icon("add"), Rc::new(move |w, window, cx| w.git_do(vec!["switch".into(), "-c".into(), t.clone()], None, window, cx))))); }
             }
-            (_, Some('>')) => for (n, (t, a)) in commands().into_iter().enumerate() { if let Some(s) = editor::fuzzy(text[1..].trim(), t) { let key = shortcut(&*a, cx); v.push((s * 1000 - n as i32, Item { key, ..item(t.into(), String::new(), Pic::None, Rc::new(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))) })); } },
+            (_, Some('>')) => for (n, (t, a)) in crate::keys::commands().into_iter().filter(|c| c.listed).map(|c| (c.title, c.act)).enumerate() { if let Some(s) = editor::fuzzy(text[1..].trim(), t) { let key = crate::keys::shown(&*a, cx); v.push((s * 1000 - n as i32, Item { key, ..item(t.into(), String::new(), Pic::None, Rc::new(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))) })); } },
             (_, Some(':')) => { let mut n = text[1..].split([':', ',']).map(|s| s.trim().parse::<usize>().unwrap_or(0)); let (l, c) = (n.next().unwrap_or(0), n.next().unwrap_or(1)); if let Some(e) = self.editor() { let max = e.read(cx).buf.borrow().lines(); if l > 0 { v.push((0, item(format!("Go to line {}", l.min(max)), String::new(), Pic::Icon("arrow-right"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| e.go_to(l - 1, c.max(1) - 1, cx)) })))); } else { v.push((0, item(format!("Type a line number from 1 to {max}"), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } } }
             (_, Some('@')) => match &p.symbols { None => need = 2, Some(list) => { if list.is_empty() { v.push((0, item("No symbols: this file has no language server running".into(), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } for (n, (s, up, at)) in list.iter().enumerate() { if let Some(k) = editor::fuzzy(&text[1..], s) { let at = *at; v.push((if text.len() == 1 { -(n as i32) } else { k * 1000 - n as i32 }, item(s.clone(), up.clone(), Pic::Icon("symbol-method"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| { let a = e.buf.borrow().from_lsp(at.0, at.1); let (l, c) = e.buf.borrow().pos(a); e.go_to(l, c, cx); }) })))); } } } },
             _ => {

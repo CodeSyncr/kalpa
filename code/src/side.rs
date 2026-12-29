@@ -498,6 +498,7 @@ impl Workspace {
         let group = |t: &'static str| div().mt(px(26.)).mb(px(2.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t);
         div().id("settings").size_full().overflow_y_scroll().child(div().max_w(px(760.)).mx_auto().px(px(32.)).py(px(28.))
             .child(div().flex().items_center().child(div().flex_1().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child("Settings")).child(text_button("sj", "Open settings.json", false, u).on_click(|_, w, cx| w.dispatch_action(Box::new(OpenSettingsFile), cx))))
+            .child(row("Keyboard shortcuts", "").child(text_button("sk", "Open…", false, u).on_click(|_, w, cx| w.dispatch_action(Box::new(OpenKeys), cx))))
             .child(group("Look"))
             .child(row("Color theme", "").child(text_button("st", u.name.clone(), false, u).on_click(|_, w, cx| w.dispatch_action(Box::new(PickTheme), cx))))
             .child(row("File icons", "").child(text_button("si", "Choose…", false, u).on_click(|_, w, cx| w.dispatch_action(Box::new(PickIcons), cx))))

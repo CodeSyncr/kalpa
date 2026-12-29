@@ -16,7 +16,7 @@ impl Items {
     }
     /// An action for whatever holds `focus`, with its shortcut.
     pub fn action(mut self, on: bool, name: &'static str, a: impl Action, focus: &FocusHandle, cx: &App) -> Self {
-        let (keys, focus) = (crate::palette::shortcut(&a, cx).into(), focus.clone());
+        let (keys, focus) = (crate::keys::shown(&a, cx).into(), focus.clone());
         let act: Act = Rc::new(move |_, window, cx| { window.focus(&focus, cx); window.dispatch_action(a.boxed_clone(), cx); });
         self.0.push(Some(Pick { name: name.into(), keys, off: !on, act }));
         self

@@ -30,14 +30,24 @@ No native server for CSS was found, so its suggestions come from data in the app
 
 **Debugging speaks the debug adapter protocol** to adapters that need no Node: Apple's `lldb-dap` from Xcode's
 tools for Rust, C, C++ and Swift, Delve for Go and debugpy for Python. The last two are downloaded on request,
-pinned like the language tools. `launch.json` is read as VS Code writes it, but `preLaunchTask` isn't run,
-because there are no tasks. JavaScript can't be debugged: every debugger for it needs Node.
+pinned like the language tools. `launch.json` is read as VS Code writes it, with
+`preLaunchTask` and `postDebugTask`. JavaScript can't be debugged: every debugger for it needs Node.
 
 **Git is the installed `git` program.** Nothing here writes to a repository in any other way.
 
 **Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
 after five idle minutes; the conversation resumes by its id.
+
+**Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
+for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder
+someone else made should never run its commands.
+
+**Keyboard shortcuts** use VS Code's command names and file format, so a person's own file can be brought over.
+What can't be honoured is listed on the page rather than ignored in silence.
+
+**Unsaved text** is written to a copy at most once a second while it changes. After two failed starts the copies are
+set aside as plain files, so that a file which crashes the app can't keep it from opening.
 
 **Ketu** is the character: a comet, named for the comets' place among the nine grahas, with two text cursors
 for eyes. It streams while you type and circles while Claude thinks. It rests between gestures, so it costs

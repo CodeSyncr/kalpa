@@ -1,6 +1,6 @@
 //! A terminal, on Alacritty's emulator.
 use crate::{config, theme::ui};
-use alacritty_terminal::{event::{Event as AEvent, EventListener, WindowSize}, event_loop::{EventLoop, EventLoopSender, Msg}, grid::{Dimensions, Scroll}, index::{Column, Line, Point as APoint, Side}, selection::{Selection, SelectionType}, sync::FairMutex, term::{Config, Term, TermMode, cell::Flags}, tty, vte::ansi::{Color as AColor, CursorShape, NamedColor}};
+use alacritty_terminal::{event::{Event as AEvent, EventListener, WindowSize}, event_loop::{EventLoop, EventLoopSender, Msg}, grid::{Dimensions, Scroll}, index::{Column, Line, Point as APoint, Side}, selection::{Selection, SelectionType}, sync::FairMutex, term::{Config, Term, TermMode, cell::Flags}, tty, vte::ansi::{self, Color as AColor, CursorShape, NamedColor}};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -14,8 +14,11 @@ impl EventListener for Proxy { fn send_event(&self, e: AEvent) { let _ = self.0.
 struct Size { cols: usize, rows: usize }
 impl Dimensions for Size { fn total_lines(&self) -> usize { self.rows } fn screen_lines(&self) -> usize { self.rows } fn columns(&self) -> usize { self.cols } }
 
-pub struct Terminal { pub focus: FocusHandle, term: Arc<FairMutex<Term<Proxy>>>, tx: EventLoopSender, size: Size, cell: (f32, f32), bounds: Bounds<Pixels>, pub title: String, pub done: bool, selecting: bool, wheel: f32, _pump: Task<()> }
-pub struct Exited;
+pub struct Terminal { pub focus: FocusHandle, term: Arc<FairMutex<Term<Proxy>>>, tx: EventLoopSender, size: Size, cell: (f32, f32), bounds: Bounds<Pixels>, pub title: String, pub done: bool, code: Option<i32>, /// The task it runs and whether to keep it once finished; it stays open then, with the task's name.
+    pub task: Option<(String, bool)>, pub shut: bool, /// Tells whoever waits for the task how it ended.
+    pub ending: Option<std::rc::Rc<std::cell::RefCell<Option<futures::channel::oneshot::Sender<Option<i32>>>>>>, selecting: bool, wheel: f32, _pump: Task<()> }
+/// The exit code, unless it was stopped by a signal.
+pub struct Exited(pub Option<i32>);
 impl EventEmitter<Exited> for Terminal {}
 impl Drop for Terminal { fn drop(&mut self) { let _ = self.tx.send(Msg::Shutdown); } }
 
@@ -48,11 +51,13 @@ impl Terminal {
                 let ok = this.update(cx, |t: &mut Self, cx| {
                     for e in batch { match e {
                         AEvent::PtyWrite(s) => t.write(s.into_bytes()),
-                        AEvent::Title(s) => t.title = s,
+                        AEvent::Title(s) => if t.task.is_none() { t.title = s },
                         AEvent::ClipboardStore(_, s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
                         AEvent::ColorRequest(i, f) => { let u = ui(cx); let c: Rgba = match i { 0..16 => u.ansi[i], 257 => u.panel_bg, _ => u.fg }.into(); t.write(f(alacritty_terminal::vte::ansi::Rgb { r: (c.r * 255.) as u8, g: (c.g * 255.) as u8, b: (c.b * 255.) as u8 }).into_bytes()); }
                         AEvent::TextAreaSizeRequest(f) => { let s = t.window_size(); t.write(f(s).into_bytes()); }
-                        AEvent::Exit | AEvent::ChildExit(_) => if !t.done { t.done = true; cx.emit(Exited); },
+                        // What it still had to say is read after this, and then comes Exit.
+                        AEvent::ChildExit(s) => t.code = s.code(),
+                        AEvent::Exit => if !t.done { t.done = true; cx.emit(Exited(t.code)); },
                         _ => {}
                     } }
                     cx.notify();
@@ -60,10 +65,27 @@ impl Terminal {
                 if ok.is_err() { return; }
             }
         });
-        Terminal { focus: cx.focus_handle(), term, tx, size, cell: (8., 18.), bounds: Default::default(), title, done: false, selecting: false, wheel: 0., _pump: pump } }))
+        Terminal { focus: cx.focus_handle(), term, tx, size, cell: (8., 18.), bounds: Default::default(), title, done: false, code: None, task: None, shut: false, ending: None, selecting: false, wheel: 0., _pump: pump } }))
     }
     fn window_size(&self) -> WindowSize { WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width: self.cell.0 as u16, cell_height: self.cell.1 as u16 } }
     pub fn write(&self, b: Vec<u8>) { if !b.is_empty() { let _ = self.tx.send(Msg::Input(b.into())); } }
+    /// Shows something of the app's own among what the program says.
+    pub fn tell(&self, s: &str) { let mut p: ansi::Processor<ansi::StdSyncHandler> = ansi::Processor::new(); p.advance(&mut *self.term.lock(), s.as_bytes()); }
+    /// Everything said so far, with lines that were wrapped to fit put together again.
+    pub fn lines(&self) -> Vec<String> {
+        let t = self.term.lock();
+        let g = t.grid();
+        let (mut v, mut on) = (vec![String::new()], false);
+        for l in g.topmost_line().0..=g.bottommost_line().0 {
+            let row = &g[Line(l)];
+            if !on && !(v.len() == 1 && v[0].is_empty()) { v.push(String::new()); }
+            let s = v.last_mut().unwrap();
+            for c in 0..g.columns() { let c = &row[Column(c)]; if !c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { s.push(c.c); } }
+            on = g.columns() > 0 && row[Column(g.columns() - 1)].flags.contains(Flags::WRAPLINE);
+            if !on { s.truncate(s.trim_end().len()); }
+        }
+        v
+    }
     pub fn send_text(&self, s: &str) { self.write(s.as_bytes().to_vec()); }
 
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

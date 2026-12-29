@@ -188,6 +188,9 @@ pub fn expand(v: &Value, root: &Path, file: Option<&Path>) -> Value {
                     "fileBasename" => out += &of(|f| Some(name_of(f))),
                     "fileBasenameNoExtension" => out += &of(|f| Some(f.file_stem()?.to_string_lossy().into_owned())),
                     "fileExtname" => out += &of(|f| Some(format!(".{}", f.extension()?.to_string_lossy()))),
+                    "relativeFileDirname" => out += &file.and_then(|f| Some(f.strip_prefix(root).unwrap_or(f).parent()?.display().to_string())).map(|d| if d.is_empty() { ".".into() } else { d }).unwrap_or_default(),
+                    "fileDirnameBasename" => out += &of(|f| Some(name_of(f.parent()?))),
+                    "fileWorkspaceFolder" => out += &root.display().to_string(),
                     "relativeFile" => out += &file.map(|f| f.strip_prefix(root).unwrap_or(f).display().to_string()).unwrap_or_default(),
                     "userHome" => out += &config::home().display().to_string(),
                     "pathSeparator" | "/" => out.push('/'),
@@ -220,7 +223,6 @@ fn vars(c: &Value) -> Map<String, Value> {
 /// Builds the program if that is needed, and says how to start its debugger. Takes a while, so not on the window's thread.
 pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(String) + Sync)) -> Result<Ready, No> {
     let kind = kind(c["type"].as_str().unwrap_or(""))?;
-    if c["preLaunchTask"].is_string() { say(format!("Tasks aren't supported yet, so {} was not run first.\n", c["preLaunchTask"])); }
     let mut a = c.as_object().cloned().unwrap_or_default();
     for k in ["type", "name", "request", "preLaunchTask", "postDebugTask", "presentation", "internalConsoleOptions", "cargo", "compile", "environment", "MIMode", "miDebuggerPath", "setupCommands", "externalConsole", "sourceLanguages"] { a.remove(k); }
     let attach = c["request"] == "attach";
