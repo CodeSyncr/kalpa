@@ -185,7 +185,7 @@ impl Workspace {
             b.borrow_mut().path = Some(new);
             let l = b.borrow().lang.clone();
             let r = theme::rules(cx, &l);
-            e.update(cx, |e, cx| { e.rules = r; e.server = None; cx.notify(); });
+            e.update(cx, |e, cx| { e.rules = r; e.server = None; e.helper = None; cx.notify(); });
         }
     }
     fn delete(&mut self, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -512,6 +512,7 @@ impl Workspace {
             .child(row("End files with a new line", "").child(toggle("files.insertFinalNewline", false)))
             .child(group("Tools"))
             .child(row("Language servers", "Errors, completion and go to definition. A server can use much more memory than the editor. Rust's starts with the project, the others with their first file, and each stops when you close its last file.").child(toggle("kalpa.languageServers", true)))
+            .child(row("Offer to install language tools", "For TypeScript, JavaScript, Python and HTML. To install one yourself, run Install Language Tools from the command palette.").child(toggle("kalpa.offerLanguageTools", true)))
             .child(row("Terminal font size", "").child(step("terminal.integrated.fontSize", 12., 8., 30.))))
     }
 }

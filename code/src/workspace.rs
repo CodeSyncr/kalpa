@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf},
 
 actions!(kalpa, [NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
     ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, AskSelection,
-    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, PickLanguage]);
+    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, PickLanguage, InstallTools]);
 
 pub struct Tip(SharedString);
 impl Render for Tip { fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { let u = ui(cx); div().pt(px(6.)).pl(px(6.)).child(div().px(px(8.)).py(px(4.)).bg(u.widget).border_1().border_color(u.widget_border).rounded(px(6.)).shadow_md().text_size(px(12.)).text_color(u.text).font_family("Geist").child(self.0.clone())) } }
@@ -49,7 +49,7 @@ pub struct Workspace {
     terms: Vec<Entity<Terminal>>, term: usize,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
     pub palette: Option<Palette>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
-    servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
+    servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<PathBuf>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
 }
@@ -83,7 +83,7 @@ impl Workspace {
                 let mut v = vec![p];
                 cx.background_executor().timer(Duration::from_millis(180)).await;
                 while let Ok(p) = wrx.try_recv() { v.push(p); }
-                if this.update(cx, |w, cx| { let own = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".git"); if !v.iter().all(own) { w.refresh_tree(cx); w.check_disk(cx); } if v.iter().any(own) { w.bases.clear(); w.redo_hunks(cx); } w.refresh_git(cx); }).is_err() { return; }
+                if this.update(cx, |w, cx| { let own = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".git"); if !v.iter().all(own) { w.refresh_tree(cx); w.check_disk(cx); let c: Vec<Value> = v.iter().filter(|p| !own(p)).take(500).map(|p| json!({"uri":lsp::uri(p),"type":if p.exists() { 2 } else { 3 }})).collect(); for s in w.running() { s.notify("workspace/didChangeWatchedFiles", json!({"changes":c})); } } if v.iter().any(own) { w.bases.clear(); w.redo_hunks(cx); } w.refresh_git(cx); }).is_err() { return; }
             }),
         ];
         let log = { let mut b = Buffer::new(""); b.lang = "log".into(); cx.new(|cx| { let mut e = Editor::new(Mode::Full, Rc::new(RefCell::new(b)), window, cx); e.read_only = true; e }) };
@@ -95,7 +95,7 @@ impl Workspace {
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), searching: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
-            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            terms: vec![], term: 0, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -273,7 +273,8 @@ impl Workspace {
             EdEvent::Changed => w.edited(e, window, cx),
             EdEvent::Moved => { w.tell_claude(cx); cx.notify(); }
             EdEvent::GoTo(v) => { let r = v.get("targetSelectionRange").or(v.get("range")).cloned().unwrap_or_default(); if let Some(p) = v["targetUri"].as_str().or(v["uri"].as_str()).and_then(lsp::from_uri) { let e = w.open(&p, None, true, window, cx); if let Some(e) = e { e.update(cx, |e, cx| { let at = editor::lsp_range(&e.buf.borrow(), &r); e.go_to_range(at, cx); }); } } }
-            EdEvent::Focused => { if let Some(g) = w.groups.iter().position(|g| matches!(g.tabs.get(g.at), Some(Tab::Editor(x) | Tab::Diff(_, x)) if x == e)) && g != w.group { w.group = g; w.tell_claude(cx); } cx.notify(); }
+            EdEvent::Rename | EdEvent::References | EdEvent::QuickFix => w.on_refactor(e, ev, window, cx),
+            EdEvent::Focused => { w.pull_errors(cx); if let Some(g) = w.groups.iter().position(|g| matches!(g.tabs.get(g.at), Some(Tab::Editor(x) | Tab::Diff(_, x)) if x == e)) && g != w.group { w.group = g; w.tell_claude(cx); } cx.notify(); }
             _ => {}
         });
         // Lives as long as the editor does.
@@ -331,7 +332,7 @@ impl Workspace {
         self.later.insert(e.entity_id(), cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(220)).await;
             let Some(e) = weak.upgrade() else { return };
-            let _ = this.update(cx, |w, cx| { let r = e.read(cx); if let Some(s) = r.server.clone() { r.sync(&s); } w.hunks_for(&e, cx); });
+            let _ = this.update(cx, |w, cx| { e.read(cx).sync_all(); w.pull_errors(cx); w.hunks_for(&e, cx); });
             if auto { cx.background_executor().timer(Duration::from_millis(wait)).await; let _ = this.update_in(cx, |w, window, cx| if e.read(cx).buf.borrow().path.is_some() { w.write(&e, false, window, cx); }); }
         }));
         cx.notify();
@@ -341,7 +342,7 @@ impl Workspace {
     pub fn save(&mut self, e: Entity<Editor>, as_new: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         let path = e.read(cx).buf.borrow().path.clone();
         if let Some(p) = path.filter(|_| !as_new) {
-            let format = Settings::get(cx).bool("editor.formatOnSave", false) && e.read(cx).server.is_some();
+            let format = Settings::get(cx).bool("editor.formatOnSave", false) && e.read(cx).servers().next().is_some();
             // Someone else may have changed the file since it was read.
             let (dirty, known) = { let b = e.read(cx).buf.clone(); let b = b.borrow(); (b.dirty(), b.mtime) };
             let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
@@ -362,7 +363,7 @@ impl Workspace {
                 { let b = e.read(cx).buf.clone(); let mut b = b.borrow_mut(); b.path = Some(p.clone()); b.mark_unsaved(); b.lang = theme::lang(cx).detect_language(&name_of(&p)).unwrap_or("text".into()); b.syntax = None; }
                 let lang = e.read(cx).buf.borrow().lang.clone();
                 let rules = theme::rules(cx, &lang);
-                e.update(cx, |e, _| { e.rules = rules; e.server = None; });
+                e.update(cx, |e, _| { e.rules = rules; e.server = None; e.helper = None; });
                 if w.write(&e, true, window, cx) { w.serve(&e, cx); if let Some(t) = then { t(w, window, cx) } }
             });
         }).detach();
@@ -376,13 +377,13 @@ impl Workspace {
             if last && !n.is_empty() && !n.ends_with('\n') { n.push('\n'); }
             if n != t { e.reload(&n, cx); e.buf.borrow_mut().mark_unsaved(); }
         }); }
-        let (buf, server) = { let r = e.read(cx); (r.buf.clone(), r.server.clone()) };
+        let buf = e.read(cx).buf.clone();
         let Some(path) = buf.borrow().path.clone() else { return false };
         let bytes = buf.borrow().bytes();
         if let Err(err) = config::write_atomic(&path, &bytes) { if loud { self.toast(format!("{} wasn't saved: {err}", name_of(&path)), true, cx); } return false; }
         buf.borrow_mut().mark_saved();
         e.update(cx, |e, cx| { e.preview = false; cx.notify(); });
-        if let Some(s) = server { e.read(cx).sync(&s); s.notify("textDocument/didSave", json!({"textDocument":{"uri":lsp::uri(&path)}})); }
+        for s in e.read(cx).servers() { e.read(cx).sync(&s); s.notify("textDocument/didSave", json!({"textDocument":{"uri":lsp::uri(&path)}})); }
         if path == Settings::path() { self.reload_settings(cx); }
         self.hunks_for(e, cx);
         self.refresh_git(cx);
@@ -400,7 +401,7 @@ impl Workspace {
             let Some(p) = path else { continue };
             let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
             if now.is_none() || now == seen || dirty { continue; }
-            if let Ok(t) = std::fs::read_to_string(&p) { e.update(cx, |e, cx| e.reload(&t, cx)); self.hunks_for(&e, cx); if let Some(s) = e.read(cx).server.clone() { e.read(cx).sync(&s); } if p == Settings::path() { self.reload_settings(cx); } }
+            if let Ok(t) = std::fs::read_to_string(&p) { e.update(cx, |e, cx| e.reload(&t, cx)); self.hunks_for(&e, cx); e.read(cx).sync_all(); self.pull_errors(cx); if p == Settings::path() { self.reload_settings(cx); } }
         }
     }
     pub fn redo_hunks(&mut self, cx: &mut Context<Self>) { for e in self.editors() { self.hunks_for(&e, cx); } }
@@ -437,7 +438,13 @@ impl Workspace {
     fn drop_tab(&mut self, g: usize, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.groups[g].tabs.remove(i);
         if let Some(p) = self.tab_path(&t, cx) { self.closed.push(p); }
-        if let Tab::Editor(e) = &t { let r = e.read(cx); if let (Some(s), Some(p)) = (&r.server, &r.buf.borrow().path) { s.notify("textDocument/didClose", json!({"textDocument":{"uri":lsp::uri(p)}})); } self.later.remove(&e.entity_id()); }
+        if let Tab::Editor(e) = &t { let r = e.read(cx); if let Some(p) = &r.buf.borrow().path && !self.editors().iter().any(|o| o != e && Rc::ptr_eq(&o.read(cx).buf, &r.buf)) {
+            for s in r.servers() {
+                s.notify("textDocument/didClose", json!({"textDocument":{"uri":lsp::uri(p)}}));
+                // Nobody would ask about it again.
+                if lsp::asks_for_errors(s.name) { self.diags.remove(p); }
+            }
+        } self.later.remove(&e.entity_id()); }
         let gr = &mut self.groups[g];
         if gr.at > i || gr.at >= gr.tabs.len() { gr.at = gr.at.saturating_sub(1); }
         if gr.tabs.is_empty() && self.groups.len() > 1 { self.groups.remove(g); self.group = self.group.min(self.groups.len() - 1); }
@@ -446,7 +453,7 @@ impl Workspace {
     }
     fn split(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tab().cloned() else { return };
-        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), r.server.clone(), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { n.server = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } t => t };
+        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } t => t };
         self.groups.insert(self.group + 1, Group { tabs: vec![t], ..Default::default() });
         self.group += 1;
         self.focus_tab(window, cx);
@@ -488,22 +495,28 @@ impl Workspace {
 
     // ---- language servers ----
 
-    fn serve(&mut self, e: &Entity<Editor>, cx: &mut Context<Self>) {
+    pub fn serve(&mut self, e: &Entity<Editor>, cx: &mut Context<Self>) {
         let (path, lang) = { let b = e.read(cx).buf.borrow(); (b.path.clone(), b.lang.clone()) };
         let Some(path) = path else { return };
-        let Some((name, args, id)) = lsp::server_for(&lang) else { return };
-        if self.dead.contains(name) || !Settings::get(cx).bool("kalpa.languageServers", true) || config::which(name).is_none() { return; }
-        // The outermost folder of the workspace that looks like a project.
-        let marks: &[&str] = match lang.as_str() { "rust" => &["Cargo.toml"], "go" => &["go.work", "go.mod"], "c" | "cpp" => &["compile_commands.json", "CMakeLists.txt"], "swift" => &["Package.swift"], _ => &[] };
+        if !Settings::get(cx).bool("kalpa.languageServers", true) { return; }
         let Some(top) = self.roots.iter().find(|r| path.starts_with(r)).cloned() else { return };
-        let root = path.ancestors().skip(1).take_while(|a| a.starts_with(&top)).filter(|a| marks.iter().any(|m| a.join(m).exists())).last().map(Path::to_path_buf);
-        let root = match root { Some(r) => r, None if marks.is_empty() || lang.starts_with('c') => top, None => return };
-        let s = match self.servers.get(&(name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root.clone()), s.clone()); s } Err(err) => { self.dead.insert(name); return self.toast(err.to_string(), true, cx); } } };
-        self.warm.remove(&root);
-        let (text, v) = { let b = e.read(cx).buf.borrow(); (b.rope.to_string(), b.version + 1) };
-        s.notify("textDocument/didOpen", json!({"textDocument":{"uri":lsp::uri(&path),"languageId":id,"version":v,"text":text}}));
-        e.update(cx, |e, _| e.server = Some(s));
+        for (name, args, id) in lsp::servers_for(&lang) {
+            if self.dead.contains(name) || crate::tools::find(name).is_none() || e.read(cx).servers().any(|s| s.name == *name) { continue; }
+            // The outermost folder of the workspace that looks like a project.
+            let marks: &[&str] = match lang.as_str() { "rust" => &["Cargo.toml"], "go" => &["go.work", "go.mod"], "c" | "cpp" => &["compile_commands.json", "CMakeLists.txt"], "swift" => &["Package.swift"], _ => &[] };
+            let root = path.ancestors().skip(1).take_while(|a| a.starts_with(&top)).filter(|a| marks.iter().any(|m| a.join(m).exists())).last().map(Path::to_path_buf);
+            let root = match root { Some(r) => r, None if marks.is_empty() || lang.starts_with('c') => top.clone(), None => return };
+            let s = match self.servers.get(&(*name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root.clone()), s.clone()); s } Err(err) => { self.dead.insert(name); self.toast(err.to_string(), true, cx); continue } } };
+            self.warm.remove(&root);
+            let (text, v) = { let b = e.read(cx).buf.borrow(); (b.rope.to_string(), b.version + 1) };
+            s.notify("textDocument/didOpen", json!({"textDocument":{"uri":lsp::uri(&path),"languageId":id,"version":v,"text":text}}));
+            e.update(cx, |e, _| if lsp::helps(name) { e.helper = Some(s) } else { e.server = Some(s) });
+        }
+        self.pull_errors(cx);
+        self.offer_tools(&lang, cx);
     }
+    pub fn running(&self) -> Vec<Rc<lsp::Server>> { self.servers.values().cloned().collect() }
+    pub fn dead_no_more(&mut self, name: &str) { self.dead.remove(name); }
     /// Starts rust-analyzer for Rust projects as they open, since it needs a while before it can suggest anything.
     fn warm_up(&mut self, cx: &mut Context<Self>) {
         self.warm.retain(|p| self.roots.contains(p));
@@ -515,15 +528,16 @@ impl Workspace {
     /// Lets go of servers that no open file uses: rust-analyzer alone can hold a gigabyte. One that was
     /// started with its project waits for the first file.
     fn trim_servers(&mut self, cx: &mut Context<Self>) {
-        let used: Vec<Rc<lsp::Server>> = self.editors().iter().filter_map(|e| e.read(cx).server.clone()).collect();
+        let used: Vec<Rc<lsp::Server>> = self.editors().iter().flat_map(|e| e.read(cx).servers().collect::<Vec<_>>()).collect();
         self.servers.retain(|k, s| self.warm.contains(&k.1) || used.iter().any(|u| Rc::ptr_eq(u, s)));
         self.said.retain(|k, _| self.servers.keys().any(|s| s.0 == *k));
     }
-    fn note(&mut self, n: lsp::Note, cx: &mut Context<Self>) {
+    pub fn note(&mut self, n: lsp::Note, cx: &mut Context<Self>) {
         match n {
-            lsp::Note::Diagnostics(p, v) => { for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
+            lsp::Note::Edit(v) => self.server_edit(v, cx),
+            lsp::Note::Diagnostics(by, p, v) => { let v = lsp::merge(self.diags.get(&p).map_or(&[], |d| &d[..]), by, v); for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
             lsp::Note::Status(k, s) => { if s.is_empty() { self.said.remove(k); } else { self.said.insert(k, s); } }
-            lsp::Note::Gone(k) => if self.servers.keys().any(|s| s.0 == k) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
+            lsp::Note::Gone(k) => if self.servers.keys().any(|s| s.0 == k) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
         }
     }
 
@@ -830,6 +844,21 @@ impl Workspace {
                 .child(button("cp", "close", "Close the panel (⌘J)", u).on_click(cx.listener(|w, _, window, cx| { w.panel_open = false; w.focus_tab(window, cx); }))))
             .child(div().flex_1().min_h_0().child(body))
     }
+    /// Offers the programs a language needs, the first time one of its files opens.
+    fn offer_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let o = self.offer.as_ref()?;
+        let mb: u32 = o.tools.iter().map(|t| t.mb).sum();
+        let what = o.tools[0].about.split(':').next().unwrap_or("");
+        let names = o.tools.iter().map(|t| t.name).collect::<Vec<_>>().join(" and ");
+        let b = |id: &'static str, t: &'static str, main: bool| div().id(id).px(px(11.)).py(px(4.)).rounded(px(6.)).text_size(px(12.)).cursor_pointer().map(|d| if main { d.bg(u.accent).text_color(u.bg).font_weight(FontWeight::MEDIUM) } else { d.text_color(u.dim).hover(|s| s.bg(u.hover)) }).child(t);
+        Some(div().w(px(360.)).p(px(13.)).flex().flex_col().gap(px(9.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(if o.busy { format!("Installing {what} support…") } else { format!("Install {what} support?") })))
+            .child(div().text_color(u.dim).child(SharedString::from(if o.busy { format!("{} of about {mb} MB. You can keep working.", (o.got.load(std::sync::atomic::Ordering::Relaxed) >> 20).min(mb as usize)) } else { format!("Suggestions, errors and navigation, from {names}. About {mb} MB to download, and no Node.") })))
+            .when(!o.busy, |d| d.child(div().flex().gap(px(6.)).child(b("tool-yes", "Install", true).on_click(cx.listener(|w, _, _, cx| if let Some(o) = &w.offer { let v = o.tools.clone(); w.install_tools(v, cx); })))
+                .child(b("tool-no", "Not now", false).on_click(cx.listener(|w, _, _, cx| w.refuse_tools(cx))))
+                .child(b("tool-never", "Don't ask again", false).on_click(cx.listener(|w, _, _, cx| { Settings::set(cx, "kalpa.offerLanguageTools", json!(false)); w.refuse_tools(cx); })))))
+            .into_any_element())
+    }
     fn status_bar(&self, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: &'static str| div().id(id).flex().flex_none().items_center().gap(px(4.)).h_full().px(px(7.)).hover(|s| s.bg(u.hover));
         let (e, w) = self.diags.values().flatten().fold((0, 0), |(e, w), d| match d.severity { 1 => (e + 1, w), 2 => (e, w + 1), _ => (e, w) });
@@ -939,7 +968,7 @@ impl Render for Workspace {
             RevealInFinder => |w, _, cx| if let Some(p) = w.tab().and_then(|t| w.tab_path(t, cx)) { cx.reveal_path(&p) };
             About => |_, window, cx| { let _ = window.prompt(PromptLevel::Info, "Kalpa Code", Some(concat!("Version ", env!("CARGO_PKG_VERSION"), "\nPart of Kalpa. Native Rust.")), &["OK"], cx); };
         }
-        d.on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(Self::focus_claude)).on_action(cx.listener(Self::import))
+        d.on_action(cx.listener(|w, _: &InstallTools, window, cx| w.pick_tools(window, cx))).on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(Self::focus_claude)).on_action(cx.listener(Self::import))
             .child(self.title_bar(&u, window, cx))
             .child(div().flex().flex_1().min_h_0().w_full().child(self.activity_bar(&u, cx)).children(side)
                 .child(div().flex().flex_col().flex_1().min_w_0().h_full()
@@ -947,7 +976,7 @@ impl Render for Workspace {
                     .when(ph > 0.5, |d| d.child(div().relative().flex_none().w_full().h(px(ph)).child(div().size_full().overflow_hidden().child(div().h(px(self.panel_h)).w_full().child(self.panel(&u, cx)))).child(gp))))
                 .when_some(self.claude.clone().filter(|_| rw > 0.5), |d, c| d.child(div().relative().flex_none().h_full().w(px(rw)).child(div().size_full().overflow_hidden().border_l_1().border_color(u.border).child(div().w(px(self.right_w)).h_full().child(c))).child(gr))))
             .child(self.status_bar(&u, cx))
-            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().child(SharedString::from(t.text.clone()))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
+            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.offer_view(&u, cx)).children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().child(SharedString::from(t.text.clone()))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
                 .with_animation(("ta", id), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mb(px(-12. * (1. - t)))) })))
             .child(div().absolute().top(px(38.)).left_0().right_0().children(self.palette_view(&u, cx)))
             .children(self.menu_view(&u, cx))

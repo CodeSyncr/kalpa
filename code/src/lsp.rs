@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 use std::{cell::Cell, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
 #[derive(Clone, Debug)]
-pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String }
-pub enum Note { Diagnostics(PathBuf, Vec<Diag>), Status(&'static str, String), Gone(&'static str) }
+pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String, /// The server it came from, and its own words, which that server needs to offer fixes.
+    pub by: &'static str, pub raw: Arc<Value> }
+pub enum Note { Diagnostics(&'static str, PathBuf, Vec<Diag>), Edit(Value), Status(&'static str, String), Gone(&'static str) }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
 enum Out { Ready(std::sync::mpsc::Sender<Value>), Waiting(std::sync::mpsc::Sender<Value>, Vec<Value>) }
 
-pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child>, loading: Arc<AtomicBool> }
+pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child>, loading: Arc<AtomicBool>, caps: Arc<Mutex<Value>> }
 
 /// Stands in for a result when the server dropped the question because something changed under it.
 pub const ASK_AGAIN: &str = "ask again";
@@ -20,21 +21,68 @@ fn dropped(m: &Value) -> bool { matches!(m["error"]["code"].as_i64(), Some(-3280
 /// Whether this progress is the server getting ready, and not a check that runs after a save.
 fn readies(token: &str) -> bool { !token.contains("flycheck") }
 
-/// The server for a language: its program, arguments, and the language's LSP id.
-pub fn server_for(lang: &str) -> Option<(&'static str, &'static [&'static str], &'static str)> {
-    Some(match lang {
-        "rust" => ("rust-analyzer", &[], "rust"),
-        "go" => ("gopls", &[], "go"),
-        "c" => ("clangd", &["--function-arg-placeholders=0"], "c"),
-        "cpp" => ("clangd", &["--function-arg-placeholders=0"], "cpp"),
-        "zig" => ("zls", &[], "zig"),
-        "lua" => ("lua-language-server", &[], "lua"),
-        "swift" => ("sourcekit-lsp", &[], "swift"),
-        "python" => ("ruff", &["server"], "python"),
-        "toml" => ("taplo", &["lsp", "stdio"], "toml"),
-        "haskell" => ("haskell-language-server-wrapper", &["--lsp"], "haskell"),
-        _ => return None,
-    })
+/// The servers for a language: each one's program, arguments, and the language's LSP id. The first that
+/// suggests is the main one; ruff only helps, with formatting and style checks.
+pub type Spec = (&'static str, &'static [&'static str], &'static str);
+pub fn servers_for(lang: &str) -> &'static [Spec] {
+    const TS: &[&str] = &["--lsp", "--stdio"];
+    match lang {
+        "rust" => &[("rust-analyzer", &[], "rust")],
+        "go" => &[("gopls", &[], "go")],
+        "c" => &[("clangd", &["--function-arg-placeholders=0"], "c")],
+        "cpp" => &[("clangd", &["--function-arg-placeholders=0"], "cpp")],
+        "zig" => &[("zls", &[], "zig")],
+        "lua" => &[("lua-language-server", &[], "lua")],
+        "swift" => &[("sourcekit-lsp", &[], "swift")],
+        "python" => &[("ty", &["server"], "python"), ("ruff", &["server"], "python")],
+        "typescript" => &[("typescript", TS, "typescript")],
+        "typescriptreact" => &[("typescript", TS, "typescriptreact")],
+        "javascript" => &[("typescript", TS, "javascript")],
+        "javascriptreact" => &[("typescript", TS, "javascriptreact")],
+        "html" => &[("superhtml", &["lsp"], "html")],
+        "toml" => &[("taplo", &["lsp", "stdio"], "toml")],
+        "haskell" => &[("haskell-language-server-wrapper", &["--lsp"], "haskell")],
+        _ => &[],
+    }
+}
+/// Answers a server that asks for its settings.
+fn settings(name: &str, section: &str) -> Value {
+    // Rename a thing where it is defined too, and not just give it another name in this file.
+    if name == "typescript" && matches!(section, "js/ts" | "typescript" | "javascript") { return json!({"preferences":{"useAliasesForRenames":false}}); }
+    Value::Null
+}
+/// Works beside a file's main server.
+pub fn helps(name: &str) -> bool { name == "ruff" }
+/// Says what is wrong only when asked. The others say it by themselves.
+pub fn asks_for_errors(name: &str) -> bool { name == "typescript" }
+
+/// Whether typing `c` after `before` should open suggestions. Not after every `:`, or Enter behind `def f():` would take one.
+pub fn opens(lang: &str, before: Option<char>, c: char) -> bool {
+    match lang {
+        "css" | "scss" | "less" => matches!(c, ':' | ' ' | '@' | '('),
+        "html" => matches!(c, '<' | ' ' | '"' | '/'),
+        "typescript" | "javascript" => matches!(c, '.' | '"' | '\'' | '/' | '@'),
+        "typescriptreact" | "javascriptreact" => matches!(c, '.' | '"' | '\'' | '/' | '@' | '<'),
+        "python" => c == '.',
+        "lua" => matches!(c, '.' | ':'),
+        "c" | "cpp" => c == '.' || c == ':' && before == Some(':') || c == '>' && before == Some('-'),
+        _ => c == '.' || c == ':' && before == Some(':'),
+    }
+}
+
+/// What a server says is wrong in a file.
+fn diags(items: &Value, name: &'static str) -> Vec<Diag> {
+    let pos = |v: &Value| (v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize);
+    items.as_array().into_iter().flatten().map(|d| Diag {
+        start: pos(&d["range"]["start"]), end: pos(&d["range"]["end"]), severity: d["severity"].as_u64().unwrap_or(1),
+        message: d["message"].as_str().unwrap_or("").into(), source: d["source"].as_str().unwrap_or(name).into(), by: name, raw: Arc::new(d.clone()) }).collect()
+}
+/// Puts one server's findings among those of the others.
+pub fn merge(old: &[Diag], by: &str, new: Vec<Diag>) -> Vec<Diag> {
+    let mut v: Vec<Diag> = old.iter().filter(|d| d.by != by).cloned().chain(new).collect();
+    // ty and ruff both report a syntax error. Once is enough.
+    if v.iter().any(|d| d.by == "ty" && d.raw["code"] == "invalid-syntax") { v.retain(|d| d.by != "ruff" || d.raw["code"] != "invalid-syntax"); }
+    v
 }
 
 pub fn uri(p: &Path) -> String {
@@ -71,7 +119,7 @@ fn read(r: &mut impl BufRead) -> Option<Value> {
 
 impl Server {
     pub fn start(name: &'static str, args: &[&str], root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
-        let bin = config::which(name).ok_or_else(|| anyhow::anyhow!("{name} is not installed"))?;
+        let bin = crate::tools::find(name).ok_or_else(|| anyhow::anyhow!("{name} is not installed"))?;
         let mut child = config::command(bin).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         crate::output::say("Language servers", &format!("{name} started for {}", root.display()));
         let stderr = child.stderr.take().unwrap();
@@ -86,8 +134,10 @@ impl Server {
         let _ = tx.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
             "processId": std::process::id(), "rootUri": uri(root), "workspaceFolders":[{"uri":uri(root),"name":root.file_name().unwrap_or_default().to_string_lossy()}],
             "capabilities":{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"hover":{"contentFormat":["plaintext","markdown"]},"definition":{"linkSupport":true},
-                "completion":{"completionItem":{"snippetSupport":true,"insertReplaceSupport":false}},"formatting":{},"rename":{},"references":{}},
-              "workspace":{"configuration":true,"workspaceFolders":true},"window":{"workDoneProgress":true},"experimental":{"serverStatusNotification":true}},
+                "completion":{"contextSupport":true,"completionItem":{"snippetSupport":true,"insertReplaceSupport":false,"labelDetailsSupport":true,"resolveSupport":{"properties":["additionalTextEdits"]}}},
+                "signatureHelp":{"signatureInformation":{"activeParameterSupport":true,"parameterInformation":{"labelOffsetSupport":true}}},"rename":{"prepareSupport":true},"references":{},
+                "codeAction":{"isPreferredSupport":true,"disabledSupport":true,"dataSupport":true,"resolveSupport":{"properties":["edit"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix","refactor","source"]}}},"formatting":{}},
+              "workspace":{"configuration":true,"workspaceFolders":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true},"executeCommand":{}},"window":{"workDoneProgress":true},"experimental":{"serverStatusNotification":true}},
             // rust-analyzer: get ready before the first question, hold less, and add brackets to calls without
             // filling in argument names, since there is no Tab from one to the next.
             "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":true,"numThreads":2},"lru":{"capacity":64},"completion":{"callable":{"snippets":"add_parentheses"}}}) } else { Value::Null }
@@ -97,6 +147,8 @@ impl Server {
         let (o, p) = (out.clone(), pending.clone());
         let loading = Arc::new(AtomicBool::new(true));
         let busy = loading.clone();
+        let caps: Arc<Mutex<Value>> = Default::default();
+        let can = caps.clone();
         std::thread::spawn(move || {
             // What it says it is doing, by token. rust-analyzer also says outright when it is ready.
             let mut doing: Vec<(String, String)> = vec![];
@@ -105,23 +157,24 @@ impl Server {
                 let method = m["method"].as_str();
                 match (method, m.get("id")) {
                     (None, Some(id)) if id == 0 => {
+                        *can.lock().unwrap() = m["result"]["capabilities"].clone();
                         let mut g = o.lock().unwrap();
                         let _ = tx.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
                         if let Out::Waiting(t, q) = &mut *g { for v in q.drain(..) { let _ = t.send(v); } }
                         *g = Out::Ready(tx.clone());
                         if !own { busy.store(false, Ordering::Relaxed); }
                     }
-                    (None, Some(id)) => if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(if dropped(&m) { ASK_AGAIN.into() } else { m["result"].clone() }); },
+                    (None, Some(id)) => {
+                        if m["error"].is_object() && !dropped(&m) { crate::output::say("Language servers", &format!("[{name}] {}", m["error"]["message"].as_str().unwrap_or("error"))); }
+                        if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(if dropped(&m) { ASK_AGAIN.into() } else { m["result"].clone() }); }
+                    }
                     (Some(q), Some(id)) => {
-                        let result = if q == "workspace/configuration" { json!(vec![Value::Null; m["params"]["items"].as_array().map_or(0, Vec::len)]) } else { Value::Null };
+                        let result = if q == "workspace/configuration" { m["params"]["items"].as_array().into_iter().flatten().map(|i| settings(name, i["section"].as_str().unwrap_or(""))).collect() }
+                            else if q == "workspace/applyEdit" { let _ = notes.unbounded_send(Note::Edit(m["params"]["edit"].clone())); json!({"applied":true}) } else { Value::Null };
                         let _ = tx.send(json!({"jsonrpc":"2.0","id":id,"result":result}));
                     }
                     (Some("textDocument/publishDiagnostics"), _) => if let Some(path) = m["params"]["uri"].as_str().and_then(from_uri) {
-                        let pos = |v: &Value| (v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize);
-                        let v = m["params"]["diagnostics"].as_array().into_iter().flatten().map(|d| Diag {
-                            start: pos(&d["range"]["start"]), end: pos(&d["range"]["end"]), severity: d["severity"].as_u64().unwrap_or(1),
-                            message: d["message"].as_str().unwrap_or("").into(), source: d["source"].as_str().unwrap_or(name).into() }).collect();
-                        let _ = notes.unbounded_send(Note::Diagnostics(path, v));
+                        let _ = notes.unbounded_send(Note::Diagnostics(name, path, diags(&m["params"]["diagnostics"], name)));
                     },
                     (Some("$/progress"), _) => {
                         let v = &m["params"]["value"];
@@ -140,10 +193,22 @@ impl Server {
             crate::output::say("Language servers", &format!("{name} stopped"));
             let _ = notes.unbounded_send(Note::Gone(name));
         });
-        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child), loading }))
+        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child), loading, caps }))
     }
     /// Not ready yet: until then it may answer with nothing.
     pub fn loading(&self) -> bool { self.loading.load(Ordering::Relaxed) }
+    /// Whether it does something, by its name in the protocol. Not known until it has started.
+    pub fn can(&self, what: &str) -> bool { self.caps.lock().unwrap().pointer(what).is_some_and(|v| !v.is_null() && *v != false) }
+    pub fn caps_list(&self, what: &str, c: char) -> bool { let mut t = [0; 4]; let t: &str = c.encode_utf8(&mut t); self.caps.lock().unwrap().pointer(what).and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| *x == *t)) }
+    pub fn runs(&self, command: &str) -> bool { self.caps.lock().unwrap()["executeCommandProvider"]["commands"].as_array().is_some_and(|a| a.iter().any(|c| c == command)) }
+    /// Asks what is wrong in a file, for a server that waits to be asked.
+    pub fn errors(self: &Rc<Self>, p: &Path) -> impl Future<Output = Option<Vec<Diag>>> + use<> {
+        let (s, u) = (self.clone(), uri(p));
+        async move {
+            let v = s.request("textDocument/diagnostic", json!({"textDocument":{"uri":u}})).await.ok()?;
+            v["items"].is_array().then(|| diags(&v["items"], s.name))
+        }
+    }
     fn send(&self, v: Value) {
         match &mut *self.out.lock().unwrap() { Out::Ready(t) => { let _ = t.send(v); } Out::Waiting(_, q) => q.push(v) }
     }
@@ -173,6 +238,10 @@ mod tests {
     fn dropped_questions() {
         assert!(dropped(&json!({"id":1,"error":{"code":-32801,"message":"content modified"}})));
         assert!(!dropped(&json!({"id":1,"error":{"code":-32603}})) && !dropped(&json!({"id":1,"result":null})));
+        assert!(opens("rust", Some(':'), ':') && !opens("python", Some(')'), ':') && !opens("go", Some('1'), ':') && opens("css", Some('r'), ':'));
+        let d = |by, code: &str| diags(&json!([{"range":{},"message":"m","code":code}]), by);
+        let v = merge(&d("ruff", "invalid-syntax"), "ty", d("ty", "invalid-syntax"));
+        assert!(v.len() == 1 && v[0].by == "ty" && merge(&v, "ty", vec![]).is_empty() && merge(&d("ruff", "F401"), "ty", d("ty", "x")).len() == 2);
         assert!(readies("rustAnalyzer/cachePriming") && !readies("rust-analyzer/flycheck/0"));
     }
     #[test]

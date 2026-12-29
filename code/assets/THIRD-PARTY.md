@@ -3,6 +3,7 @@
 - `extensions/`, except `kalpa-themes`: themes, snippets, language rules and the Seti file icons from
   [Visual Studio Code](https://github.com/microsoft/vscode), copyright Microsoft Corporation, MIT licence.
   Seti icons come from [seti-ui](https://github.com/jesseweed/seti-ui), MIT licence. Only the data is here; none of the code.
+- `css.json`: made from [@vscode/web-custom-data](https://github.com/microsoft/vscode-custom-data), copyright Microsoft Corporation, MIT licence.
 - `fonts/codicon.ttf` and `codicons.json`: [Codicons](https://github.com/microsoft/vscode-codicons), copyright Microsoft Corporation,
   Creative Commons Attribution 4.0. Changed: a letter "m" was mapped to an existing symbol, because macOS text code skips a font without one.
   `fonts/seti.ttf` has the same change.

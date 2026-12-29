@@ -8,19 +8,22 @@ actions!(editor, [Left, Right, Up, Down, SelLeft, SelRight, SelUp, SelDown, Word
     Home, End, SelHome, SelEnd, DocStart, DocEnd, SelDocStart, SelDocEnd, PageUp, PageDown, SelPageUp, SelPageDown,
     Backspace, Delete, DeleteWord, DeleteWordRight, DeleteToStart, Newline, NewlineBelow, NewlineAbove, HardNewline, Tab, Outdent, Escape, SelectAll, Copy, Cut, Paste, Undo, Redo,
     ToggleComment, BlockComment, LineUp, LineDown, CopyLineUp, CopyLineDown, DeleteLine, NextMatch, AllMatches, CursorAbove, CursorBelow,
-    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem]);
+    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature]);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Full, Line, Auto }
 #[derive(Clone, Debug)]
-pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused }
+pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused, Rename, References, QuickFix }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row { pub line: usize, pub start: usize, pub end: usize }
 
 #[derive(Clone)]
-pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<Range<usize>>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String }
+pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<Range<usize>>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String, /// As the server sent it, when it may still have imports to add.
+    more: Option<Rc<Value>> }
 struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformListScrollHandle }
+/// The call around the cursor: its text, the argument being typed, and where the cursor was.
+struct Sign { label: String, on: Range<usize>, about: String, at: usize }
 struct FindBar { query: Entity<Editor>, with: Entity<Editor>, replace: bool, case: bool, word: bool, regex: bool, hits: Vec<Range<usize>>, version: u64, bad: bool, _subs: Vec<Subscription> }
 
 struct Painted { bounds: Bounds<Pixels>, text_x: f32, first: usize, lines: Vec<(Row, ShapedLine, Vec<usize>)>, char_w: f32, line_h: f32, map: Option<(Bounds<Pixels>, f32)> }
@@ -52,6 +55,8 @@ pub struct Editor {
     pub diags: Vec<lsp::Diag>,
     pub hunks: Vec<(Range<usize>, char)>,
     pub server: Option<Rc<lsp::Server>>,
+    /// A second server, for formatting and style.
+    pub helper: Option<Rc<lsp::Server>>,
     painted: Option<Painted>,
     drag: Drag,
     marked: Option<Range<usize>>,
@@ -63,6 +68,7 @@ pub struct Editor {
     /// The server whose suggestions are taking a while.
     waiting: Option<&'static str>,
     hover: Option<(usize, String)>,
+    sign: Option<Sign>,
     _hover: Option<Task<()>>,
     hover_at: Option<usize>,
     coloring: bool,
@@ -112,7 +118,7 @@ impl Editor {
     pub fn new(mode: Mode, buf: Rc<RefCell<Buffer>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |e: &mut Self, _, cx| { e.start_blink(cx); cx.emit(Event::Focused); }).detach();
-        cx.on_blur(&focus, window, |e: &mut Self, _, cx| { e._blink = None; e.hush(); e.hover = None; cx.notify(); }).detach();
+        cx.on_blur(&focus, window, |e: &mut Self, _, cx| { e._blink = None; e.hush(); e.hover = None; e.sign = None; cx.notify(); }).detach();
         let set = Settings::get(cx);
         let mut spaces = set.bool("editor.insertSpaces", true);
         let mut tab = set.num("editor.tabSize", 4.).clamp(1., 16.) as usize;
@@ -126,8 +132,8 @@ impl Editor {
         let version = buf.borrow().version;
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
-            tab, spaces, rules, diags: vec![], hunks: vec![], server: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
-            popup: None, popup_seq: 0, waiting: None, hover: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
+            tab, spaces, rules, diags: vec![], hunks: vec![], server: None, helper: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
+            popup: None, popup_seq: 0, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut e = Self::new(mode, Rc::new(RefCell::new(Buffer::new(""))), window, cx);
@@ -165,6 +171,7 @@ impl Editor {
         self.follow = Some(false);
         if self._blink.is_some() { self.start_blink(cx); }
         self.hover = None;
+        if self.sign.as_ref().is_some_and(|s| self.buf.borrow().pos(s.at).0 != self.cursor().0) { self.sign = None; }
         cx.emit(Event::Moved);
         cx.notify();
     }
@@ -543,6 +550,7 @@ impl Editor {
         let old = self.popup.is_some();
         self.change(edits, Kind::Delete, cx);
         if old { self.refilter(cx); } else { self.hush(); }
+        if self.sign.is_some() { self.signature(cx); }
     }
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.erase(cx, |e, b, at| {
@@ -717,8 +725,8 @@ impl Editor {
         }
         self.put(&t, Kind::Other, cx);
     }
-    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) { let s = self.buf.borrow_mut().undo(); if let Some(s) = s { self.sels = s; self.folds.clear(); self.fold_gen += 1; self.changed(cx); } }
-    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) { let s = self.buf.borrow_mut().redo(); if let Some(s) = s { self.sels = s; self.folds.clear(); self.fold_gen += 1; self.changed(cx); } }
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) { self.hush(); self.sign = None; let s = self.buf.borrow_mut().undo(); if let Some(s) = s { self.sels = s; self.folds.clear(); self.fold_gen += 1; self.changed(cx); } }
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) { self.hush(); self.sign = None; let s = self.buf.borrow_mut().redo(); if let Some(s) = s { self.sels = s; self.folds.clear(); self.fold_gen += 1; self.changed(cx); } }
 
     /// Puts new text in from the disk, touching only what differs, so cursors and undo survive.
     pub fn reload(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -896,21 +904,41 @@ impl Editor {
         self.refind(cx);
     }
 
-    fn prefix(&self) -> (Range<usize>, String) { let b = self.buf.borrow(); let at = self.head(); let mut a = at; while a > 0 && b.char(a - 1).is_some_and(|c| class(c) == 0) { a -= 1; } (a..at, b.slice(a..at)) }
+    /// CSS and HTML names have dashes in them.
+    fn in_name(&self, c: char) -> bool { class(c) == 0 || c == '-' && matches!(self.buf.borrow().lang.as_str(), "css" | "scss" | "less" | "html") }
+    fn prefix(&self) -> (Range<usize>, String) { let b = self.buf.borrow(); let at = self.head(); let mut a = at; while a > 0 && b.char(a - 1).is_some_and(|c| self.in_name(c)) { a -= 1; } (a..at, b.slice(a..at)) }
     fn suggest(&mut self, c: char, cx: &mut Context<Self>) {
         if self.mode != Mode::Full || self.sels.len() > 1 || !Settings::get(cx).bool("editor.quickSuggestions", true) { return; }
         // In prose, Enter should end the line and not take a suggestion.
         if matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log") { return; }
-        let word = class(c) == 0;
+        let word = self.in_name(c);
+        if matches!(c, '(' | ',' | ')') || self.sign.is_some() { self.signature(cx); }
         if word && self.popup.is_some() { return self.refilter(cx); }
-        if word || matches!(c, '.' | ':') && self.server.is_some() { self.complete(false, cx); } else { self.hush(); }
+        let open = { let b = self.buf.borrow(); (self.server.is_some() || crate::css::is(&b.lang)) && lsp::opens(&b.lang, self.head().checked_sub(2).and_then(|i| b.char(i)), c) };
+        if word || open { self.complete(false, cx); } else { self.hush(); }
     }
     fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (range, word) = self.prefix();
         if !asked && word.chars().next().is_some_and(|c| c.is_ascii_digit()) { return; }
         self.popup_seq += 1;
         let seq = self.popup_seq;
-        let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}") } }).collect();
+        let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}"), more: None } }).collect();
+        // Snippets start a statement, so none belong behind a dot.
+        if range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| matches!(c, '.' | ':')) { items.clear(); }
+        let lang = self.buf.borrow().lang.clone();
+        if crate::css::is(&lang) {
+            let found = {
+                let b = self.buf.borrow();
+                let near = 200_000;
+                crate::css::complete(&b.slice(range.end.saturating_sub(near)..range.end), &b.slice(range.end..range.end + near), &lang)
+            };
+            if let Some(v) = found {
+                if !word.is_empty() && v.iter().all(|h| h.kind != 10) || word.is_empty() { items.clear(); }
+                items.extend(v.into_iter().map(|h| Item { sort: h.label.clone(), label: h.label, detail: h.detail, kind: h.kind, insert: h.insert, caret: Some(h.caret..h.caret), range: None, extra: vec![], more: None }));
+                if word.is_empty() && !asked && items.iter().any(|i| i.kind == 10) { return; }
+                return self.offer(items, cx);
+            }
+        }
         let Some((server, first)) = self.ask(range.end) else {
             if word.is_empty() && !asked { return; }
             // Without a language server: words from around here.
@@ -919,7 +947,7 @@ impl Editor {
             let whole = { let r = Self::word_at(&b, range.start); b.slice(r) };
             let near = b.slice(b.at(l.saturating_sub(2000), 0)..b.at(l + 2000, 0));
             let mut seen = std::collections::HashSet::new();
-            for w in near.split(|c: char| class(c) != 0) { if w.chars().count() > 3 && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into() }); } if seen.len() > 3000 { break; } }
+            for w in near.split(|c: char| class(c) != 0) { if w.chars().count() > 3 && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into(), more: None }); } if seen.len() > 3000 { break; } }
             drop(b);
             return self.offer(items, cx);
         };
@@ -951,6 +979,7 @@ impl Editor {
                     e.waiting = None;
                     cx.notify();
                     if e.head() != range.end { return; }
+                    let later = server.can("/completionProvider/resolveProvider");
                     let b = e.buf.borrow();
                     let edit = |x: &Value| Some((lsp_range(&b, x.get("range").or(x.get("replace"))?), x["newText"].as_str()?.to_string()));
                     for i in v["items"].as_array().or(v.as_array()).into_iter().flatten().take(2000) {
@@ -958,8 +987,9 @@ impl Editor {
                         let te = edit(&i["textEdit"]);
                         let insert = te.as_ref().map(|t| t.1.clone()).or(i["insertText"].as_str().map(String::from)).unwrap_or(label.into());
                         let (insert, caret) = if i["insertTextFormat"] == 2 { let (t, c) = expand_snippet(&insert); (t, Some(c)) } else { (insert, None) };
-                        items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: te.map(|t| t.0),
-                            extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into() });
+                        items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["description"].as_str()).or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: te.map(|t| t.0),
+                            extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into(),
+                            more: (later && i["additionalTextEdits"].as_array().is_none_or(|a| a.is_empty())).then(|| Rc::new(i.clone())) });
                     }
                     drop(b);
                     e.offer(items, cx);
@@ -971,9 +1001,18 @@ impl Editor {
     /// Asks the server what could go at `at`.
     fn ask(&self, at: usize) -> Option<(Rc<lsp::Server>, futures::channel::oneshot::Receiver<Value>)> {
         let (s, p) = self.server.clone().zip(self.buf.borrow().path.clone())?;
-        self.sync(&s);
-        let (l, c) = self.buf.borrow().to_lsp(at);
-        let r = s.request("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c}}));
+        // SuperHTML says nothing about a tag that is half typed, so it is asked about a finished one.
+        let whole = if s.name == "superhtml" { let b = self.buf.borrow(); html_ask(&b.rope.to_string(), at) } else { None };
+        let at = whole.as_ref().map_or(at, |w| w.1);
+        match &whole { Some((t, _)) => s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(&p),"version":self.buf.borrow().version + 1},"contentChanges":[{"text":t}]})), None => self.sync(&s) }
+        let b = self.buf.borrow();
+        let (l, c) = b.to_lsp(at);
+        // A server may answer differently, or not at all, depending on the character that asked.
+        let typed = at.checked_sub(1).and_then(|i| b.char(i)).filter(|c| !self.in_name(*c) && s.caps_list("/completionProvider/triggerCharacters", *c));
+        let context = match typed { Some(c) => json!({"triggerKind":2,"triggerCharacter":c}), None => json!({"triggerKind":1}) };
+        let r = s.request("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c},"context":context}));
+        drop(b);
+        if whole.is_some() { self.sync(&s); }
         Some((s, r))
     }
     /// Closes the suggestions, and stops waiting for any.
@@ -1000,9 +1039,13 @@ impl Editor {
         let shown = |c: usize| { let head: String = item.insert.chars().take(c).collect(); head.replace('\t', &self.indent_unit()).replace('\n', &format!("\n{ind}")).chars().count() };
         let caret = item.caret.as_ref().map(|c| (shown(c.start), shown(c.end)));
         let len = text.chars().count();
+        // Asked before the text changes, so the positions in the answer are the ones from before.
+        let more = item.more.as_ref().zip(self.server.as_ref()).map(|(i, s)| s.request("completionItem/resolve", (**i).clone()));
+        let style = item.kind == 10 && item.caret.is_some() && crate::css::is(&self.buf.borrow().lang) && item.insert.ends_with(": ;");
         let mut edits = item.extra;
         edits.retain(|(r, _)| r.end <= start || r.start >= end);
         let shift: isize = edits.iter().filter(|(r, _)| r.end <= start).map(|(r, s)| s.chars().count() as isize - r.len() as isize).sum();
+        let text_calls = text.ends_with("()") && caret.is_some_and(|c| c.0 < len);
         edits.push((start..end, text));
         self.change(edits, Kind::Other, cx);
         let (from, to) = caret.unwrap_or((len, len));
@@ -1010,6 +1053,29 @@ impl Editor {
         self.sels = vec![Sel::new(base + from, base + to)];
         self.buf.borrow_mut().set_after(&self.sels);
         self.popup = None;
+        if text_calls { self.signature(cx); }
+        // The values of a CSS property follow at once.
+        if style { self.complete(false, cx); }
+        if let Some(r) = more { cx.spawn(async move |this, cx| {
+            let v = r.await.unwrap_or_default();
+            let _ = this.update(cx, |e, cx| {
+                // Imports go above what was inserted, where nothing has moved since.
+                let edits: Vec<_> = { let b = e.buf.borrow(); v["additionalTextEdits"].as_array().into_iter().flatten().filter_map(|x| Some((lsp_range(&b, &x["range"]), x["newText"].as_str()?.to_string()))).filter(|(r, _)| r.end <= start).collect() };
+                if !edits.is_empty() && e.head() >= start { e.edit_lines(edits, cx); }
+            });
+        }).detach(); }
+    }
+    /// Shows the parameters of the call around the cursor, or puts them away when there is none.
+    fn signature(&mut self, cx: &mut Context<Self>) {
+        let at = self.head();
+        let Some((s, p)) = self.position(at) else { return };
+        if !s.can("/signatureHelpProvider") { return; }
+        self.sync(&s);
+        let r = s.request("textDocument/signatureHelp", p);
+        cx.spawn(async move |this, cx| {
+            let v = r.await.unwrap_or_default();
+            let _ = this.update(cx, |e, cx| if e.head() == at { e.sign = read_sign(&v, at); cx.notify(); });
+        }).detach();
     }
 
     /// Tells the server what the file says now.
@@ -1017,12 +1083,20 @@ impl Editor {
         let b = self.buf.borrow();
         if let Some(p) = &b.path { s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(p),"version":b.version + 1},"contentChanges":[{"text":b.rope.to_string()}]})); }
     }
-    fn position(&self, at: usize) -> Option<(Rc<lsp::Server>, Value)> {
+    /// The word at the cursor.
+    pub fn word(&self) -> String { let b = self.buf.borrow(); let r = Self::word_at(&b, self.head()); b.slice(r) }
+    pub fn servers(&self) -> impl Iterator<Item = Rc<lsp::Server>> + use<> { self.server.clone().into_iter().chain(self.helper.clone()) }
+    pub fn sync_all(&self) { for s in self.servers() { self.sync(&s); } }
+    pub fn position(&self, at: usize) -> Option<(Rc<lsp::Server>, Value)> {
         let s = self.server.clone()?;
         let b = self.buf.borrow();
         let (l, c) = b.to_lsp(at);
         Some((s, json!({"textDocument":{"uri":lsp::uri(b.path.as_ref()?)},"position":{"line":l,"character":c}})))
     }
+    /// Takes edits from a server, keeping the cursors where they were.
+    pub fn apply(&mut self, edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) { self.hush(); self.edit_lines(edits, cx); }
+    /// The window position just under some text.
+    pub fn under(&self, at: usize) -> Option<Point<Pixels>> { let (x, y) = self.screen(at)?; Some(point(px(x), px(y + self.painted.as_ref()?.line_h + 2.))) }
     pub fn definition(&mut self, cx: &mut Context<Self>) {
         let Some((s, p)) = self.position(self.head()) else { return };
         let r = s.request("textDocument/definition", p);
@@ -1045,7 +1119,7 @@ impl Editor {
     }
     /// Asks the server to tidy the file. Finishes with nothing when it can't.
     pub fn format(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let Some((s, _)) = self.position(0) else { return Task::ready(()) };
+        let Some(s) = self.helper.clone().or(self.server.clone()).filter(|_| self.buf.borrow().path.is_some()) else { return Task::ready(()) };
         self.sync(&s);
         let v = self.buf.borrow().version;
         let r = s.request("textDocument/formatting", json!({"textDocument":{"uri":lsp::uri(self.buf.borrow().path.as_ref().unwrap())},"options":{"tabSize":self.tab,"insertSpaces":self.spaces}}));
@@ -1090,6 +1164,37 @@ pub fn pattern(q: &str, case: bool, word: bool, regex: bool) -> Result<regex::Re
     let mut p = if regex { q.to_string() } else { regex::escape(q) };
     if word { p = format!(r"\b(?:{p})\b"); }
     regex::RegexBuilder::new(&p).case_insensitive(!case).multi_line(true).size_limit(1 << 22).build()
+}
+/// The text without the word being typed at `at`, and with its tag closed; and where that word began.
+fn html_ask(text: &str, at: usize) -> Option<(String, usize)> {
+    let c: Vec<char> = text.chars().collect();
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    let mut a = at.min(c.len());
+    while a > 0 && name(c[a - 1]) { a -= 1; }
+    let mut z = at;
+    while z < c.len() && name(c[z]) { z += 1; }
+    let tag = c[..a].iter().rposition(|c| matches!(c, '<' | '>')).filter(|i| c[*i] == '<')?;
+    // Inside a quoted value there is nothing to finish.
+    if c[tag..a].iter().filter(|c| **c == '"').count() % 2 == 1 { return None; }
+    let attribute = c.get(a.checked_sub(1)?).is_some_and(|c| c.is_whitespace());
+    let open = c[z..].iter().find(|c| matches!(c, '<' | '>')) != Some(&'>');
+    let mut s: String = c[..a].iter().collect();
+    if attribute && open { s.push('>'); }
+    s.extend(&c[z..]);
+    Some((s, a))
+}
+/// What to show of a server's answer about a call.
+fn read_sign(v: &Value, at: usize) -> Option<Sign> {
+    let s = &v["signatures"];
+    let s = s.get(v["activeSignature"].as_u64().unwrap_or(0) as usize).or(s.get(0))?;
+    let label = s["label"].as_str()?.replace('\n', " ");
+    let n = s["activeParameter"].as_u64().or(v["activeParameter"].as_u64()).unwrap_or(0) as usize;
+    // Given as text, or as a range in UTF-16 units.
+    let byte = |u: &Value| { let (mut left, mut b) = (u.as_u64()? as usize, 0); for c in label.chars() { if left == 0 { break; } left = left.saturating_sub(c.len_utf16()); b += c.len_utf8(); } Some(b) };
+    let p = &s["parameters"][n]["label"];
+    let on = match p.as_str() { Some(t) => label.find(t).map(|i| i..i + t.len()), None => byte(&p[0]).zip(byte(&p[1])).map(|(a, z)| a..z.max(a)) }.unwrap_or(0..0);
+    let about = s["documentation"].as_str().or(s["documentation"]["value"].as_str()).unwrap_or("").lines().map(str::trim).take_while(|l| !l.is_empty()).filter(|l| !l.starts_with("```")).collect::<Vec<_>>().join(" ");
+    Some(Sign { label, on, about: about.chars().take(300).collect(), at })
 }
 pub fn lsp_range(b: &Buffer, r: &Value) -> Range<usize> {
     let p = |v: &Value| b.from_lsp(v["line"].as_u64().unwrap_or(0) as usize, v["character"].as_u64().unwrap_or(0) as usize);
@@ -1229,7 +1334,7 @@ impl Editor {
         let (f, some, edit) = (self.focus.clone(), self.selected_len() > 0, !self.read_only);
         let full = self.mode == Mode::Full;
         let m = menu::Items::default()
-            .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(true, "Change All Occurrences", AllMatches, &f, cx).action(self.server.is_some(), "Format Document", FormatDoc, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
+            .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(self.server.is_some(), "Find All References", References, &f, cx).action(self.server.is_some(), "Rename Symbol…", Rename, &f, cx).action(self.server.is_some(), "Quick Fix…", QuickFix, &f, cx).line().action(true, "Change All Occurrences", AllMatches, &f, cx).action(self.server.is_some() || self.helper.is_some(), "Format Document", FormatDoc, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
             .action(edit && (full || some), "Cut", Cut, &f, cx).action(full || some, "Copy", Copy, &f, cx).action(edit, "Paste", Paste, &f, cx).action(true, "Select All", SelectAll, &f, cx)
             .when(full, |m| m.line().action(true, "Find", Find, &f, cx).when(edit, |m| m.action(true, "Ask Claude About This", ws::AskSelection, &f, cx)).line().action(true, "Command Palette…", ws::Commands, &f, cx));
         menu::show(e.position, m, window, cx);
@@ -1613,7 +1718,7 @@ impl Editor {
                     let it = &p.all[p.shown[i]];
                     let on = i == p.at;
                     let (ic, col) = match it.kind { 2 | 3 | 4 => ("symbol-method", u.ansi[13]), 5 | 10 => ("symbol-field", u.info), 6 => ("symbol-variable", u.info), 7 | 22 | 23 => ("symbol-class", u.warn), 8 => ("symbol-interface", u.info), 9 => ("symbol-namespace", u.dim), 13 | 20 => ("symbol-enum", u.warn), 14 => ("symbol-keyword", u.dim), 15 => ("symbol-snippet", u.dim), 21 => ("symbol-constant", u.info), _ => ("symbol-key", u.dim) };
-                    div().id(("item", i)).h(px(22.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
+                    div().id(("item", i)).w_full().h(px(22.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
                         .child(icon(ic, 14., col))
                         .child(div().flex_none().max_w(px(260.)).truncate().font_family("Geist Mono").text_color(if on { u.active_fg } else { u.fg }).child(SharedString::from(it.label.trim().to_string())))
                         .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(11.)).text_color(u.dim).child(SharedString::from(it.detail.replace('\n', " "))))
@@ -1631,6 +1736,17 @@ impl Editor {
         let top = if y + pr.line_h + 34. < h { y + pr.line_h + 2. } else { (y - 32.).max(0.) };
         Some(div().absolute().left(px((x - 10.).max(4.))).top(px(top)).h(px(30.)).px(px(10.)).flex().items_center().whitespace_nowrap().bg(u.widget).border_1().border_color(u.widget_border).rounded(px(8.)).shadow_lg()
             .text_size(px(12.)).text_color(u.dim).child(SharedString::from(text)).into_any_element())
+    }
+    fn sign_view(&self, u: &theme::Ui) -> Option<AnyElement> {
+        let s = self.sign.as_ref()?;
+        let pr = self.painted.as_ref()?;
+        let (x, y) = self.screen(self.head())?;
+        let (x, y, w, h) = (x - f32::from(pr.bounds.left()), y - f32::from(pr.bounds.top()), f32::from(pr.bounds.size.width), f32::from(pr.bounds.size.height));
+        let bold = HighlightStyle { color: Some(u.accent), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let d = div().absolute().left(px((x - 20.).min(w - 560.).max(8.))).max_w(px(540.)).px(px(10.)).py(px(6.)).bg(u.widget).border_1().border_color(u.widget_border).rounded(px(8.)).shadow_lg().text_size(px(12.)).line_height(px(18.))
+            .child(div().font_family("Geist Mono").text_color(u.fg).child(StyledText::new(s.label.clone()).with_highlights((!s.on.is_empty()).then(|| (s.on.clone(), bold)))))
+            .when(!s.about.is_empty(), |d| d.child(div().text_color(u.dim).child(SharedString::from(s.about.clone()))));
+        Some(if y > 60. { d.bottom(px(h - y + 4.)) } else { d.top(px(y + pr.line_h + 4.)) }.into_any_element())
     }
     fn hover_view(&self, u: &theme::Ui) -> Option<AnyElement> {
         let (at, text) = self.hover.as_ref()?;
@@ -1717,7 +1833,7 @@ impl Render for Editor {
             Newline => |e, _, cx| { if e.popup.is_some() { return e.accept(cx); } if e.mode == Mode::Full { e.newline(cx) } else { cx.emit(Event::Submit) } };
             HardNewline => |e, _, cx| if e.mode == Mode::Line { cx.emit(Event::Submit) } else { e.newline(cx) };
             Outdent => |e, w, cx| if e.mode == Mode::Full { e.indent(true, cx) } else { w.focus_prev(cx) };
-            Escape => |e, w, cx| { if e.hush() || e.hover.take().is_some() { return cx.notify(); } if e.mode == Mode::Full && e.find.is_some() { return e.close_find(w, cx); } if e.sels.len() > 1 || e.mode == Mode::Full && !e.sels[0].is_empty() { let s = e.sels[0]; return e.select(vec![if e.sels.len() > 1 { s } else { Sel::caret(s.head) }], cx); } cx.emit(Event::Cancel); };
+            Escape => |e, w, cx| { if e.hush() | e.sign.take().is_some() || e.hover.take().is_some() { return cx.notify(); } if e.mode == Mode::Full && e.find.is_some() { return e.close_find(w, cx); } if e.sels.len() > 1 || e.mode == Mode::Full && !e.sels[0].is_empty() { let s = e.sels[0]; return e.select(vec![if e.sels.len() > 1 { s } else { Sel::caret(s.head) }], cx); } cx.emit(Event::Cancel); };
             SelectAll => |e, _, cx| { let n = e.buf.borrow().len(); e.sels = vec![Sel::new(0, n)]; cx.emit(Event::Moved); cx.notify(); };
         }
         d = d.on_action(cx.listener(Self::backspace)).on_action(cx.listener(Self::copy)).on_action(cx.listener(Self::cut)).on_action(cx.listener(Self::paste)).on_action(cx.listener(Self::undo)).on_action(cx.listener(Self::redo)).on_action(cx.listener(Self::on_tab));
@@ -1750,6 +1866,10 @@ impl Render for Editor {
                 FormatDoc => |e, _, cx| e.format(cx).detach();
                 WordWrap => |e, _, cx| { e.wrap = !e.wrap; e.rows_key.0 = u64::MAX; cx.notify() };
                 NextProblem => |e, _, cx| e.next_problem(cx);
+                Rename => |_, _, cx| cx.emit(Event::Rename);
+                References => |_, _, cx| cx.emit(Event::References);
+                QuickFix => |_, _, cx| cx.emit(Event::QuickFix);
+                Signature => |e, _, cx| e.signature(cx);
             }
             d = d.on_action(cx.listener(Self::toggle_comment)).on_action(cx.listener(Self::block_comment));
         }
@@ -1759,7 +1879,7 @@ impl Render for Editor {
                 // The height was a guess until now.
                 if e.mode == Mode::Auto && e.row_count() != old { let me = cx.entity(); w.on_next_frame(move |_, cx| me.update(cx, |_, cx| cx.notify())); }
             })).size_full())
-            .children(self.hover_view(&u)).children(self.popup_view(&u, cx)).children(self.waiting_view(&u)).children(self.find_view(&u, cx))
+            .children(self.hover_view(&u)).children(self.sign_view(&u)).children(self.popup_view(&u, cx)).children(self.waiting_view(&u)).children(self.find_view(&u, cx))
     }
 }
 
@@ -1777,7 +1897,7 @@ pub fn keys() -> Vec<KeyBinding> {
         f => { "cmd-enter" NewlineBelow, "shift-cmd-enter" NewlineAbove, "cmd-/" ToggleComment, "shift-alt-a" BlockComment, "alt-up" LineUp, "alt-down" LineDown, "shift-alt-up" CopyLineUp, "shift-alt-down" CopyLineDown,
             "shift-cmd-k" DeleteLine, "cmd-d" NextMatch, "shift-cmd-l" AllMatches, "alt-cmd-up" CursorAbove, "alt-cmd-down" CursorBelow, "cmd-l" SelectLine, "shift-cmd-\\" JumpBracket,
             "cmd-]" Tab, "cmd-[" Outdent, "cmd-f" Find, "alt-cmd-f" Replace, "cmd-g" FindNext, "shift-cmd-g" FindPrev, "f3" FindNext, "shift-f3" FindPrev, "alt-cmd-[" Fold, "alt-cmd-]" Unfold, "cmd-k cmd-0" FoldAll, "cmd-k cmd-j" UnfoldAll,
-            "f12" Definition, "ctrl-space" Complete, "cmd-k cmd-i" Hover, "shift-alt-f" FormatDoc, "alt-z" WordWrap, "f8" NextProblem }
+            "f12" Definition, "ctrl-space" Complete, "cmd-k cmd-i" Hover, "shift-alt-f" FormatDoc, "alt-z" WordWrap, "f8" NextProblem, "f2" Rename, "shift-f12" References, "cmd-." QuickFix, "shift-cmd-space" Signature }
     }
 }
 
@@ -1785,6 +1905,21 @@ pub fn keys() -> Vec<KeyBinding> {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn html_is_finished() {
+        let ask = |t: &str| { let at = t.find('|').unwrap(); html_ask(&t.replace('|', ""), at) };
+        assert_eq!(ask("<p>\n<se|\n</p>"), Some(("<p>\n<\n</p>".into(), 5)));
+        assert_eq!(ask("<a cl|\n</p>"), Some(("<a >\n</p>".into(), 3)));
+        assert_eq!(ask("<a cl|>x"), Some(("<a >x".into(), 3)));
+        assert!(ask("<a class=\"b|\">").is_none() && ask("<p>wor|d").is_none());
+    }
+    #[test]
+    fn reads_signatures() {
+        let v = json!({"signatures":[{"label":"f(é: a, b: c)","parameters":[{"label":"é: a"},{"label":[8, 12]}]}],"activeParameter":1});
+        let s = read_sign(&v, 0).unwrap();
+        assert_eq!(&s.label[s.on], "b: c");
+        assert!(read_sign(&Value::Null, 0).is_none());
+    }
     #[test]
     fn snippets_expand() {
         assert_eq!(expand_snippet("for ${1:i} in ${2|a,b|} {\n\t$0\n}"), ("for i in a {\n\t\n}".into(), 4..5));

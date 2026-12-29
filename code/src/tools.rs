@@ -1,0 +1,91 @@
+//! Language tools the app can fetch by itself: native programs, never Node. The version and checksum of each are fixed here.
+use crate::config;
+use sha2::{Digest, Sha256};
+use std::{io::Cursor, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering}};
+
+/// A download and its SHA-256.
+type Pkg = (&'static str, &'static str);
+pub struct Tool { pub name: &'static str, pub about: &'static str, pub mb: u32, version: &'static str, arm: Pkg, intel: Pkg, /// Where the program is in the archive.
+    bin: (&'static str, &'static str) }
+
+pub const TOOLS: &[Tool] = &[
+    Tool { name: "typescript", about: "TypeScript and JavaScript", mb: 11, version: "7.1.2",
+        arm: ("https://registry.npmjs.org/@typescript/typescript-darwin-arm64/-/typescript-darwin-arm64-7.1.2.tgz", "2b7fe05be9042551561fe37c9e5e9056d2dd44682593e236246a99c45698e673"),
+        intel: ("https://registry.npmjs.org/@typescript/typescript-darwin-x64/-/typescript-darwin-x64-7.1.2.tgz", "d1765962e9176fda231636bcf6e7b42ac0db538dcf52f01c93786a6cd27a1c60"),
+        bin: ("package/lib/tsc", "package/lib/tsc") },
+    Tool { name: "ty", about: "Python: suggestions, errors and navigation", mb: 15, version: "1.5.0",
+        arm: ("https://github.com/astral-sh/ty/releases/download/1.5.0/ty-aarch64-apple-darwin.tar.gz", "96d7d389ffea673a1e5e2c4123a47eb59ea5726af0ffa120f9f7e3925afc2d0b"),
+        intel: ("https://github.com/astral-sh/ty/releases/download/1.5.0/ty-x86_64-apple-darwin.tar.gz", "64919a4531c11e0af258d966fd0f87cb8e9db60d708885be50be695f2dce80ca"),
+        bin: ("ty-aarch64-apple-darwin/ty", "ty-x86_64-apple-darwin/ty") },
+    Tool { name: "ruff", about: "Python: formatting and style checks", mb: 10, version: "0.17.8",
+        arm: ("https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-aarch64-apple-darwin.tar.gz", "4a03725c823daa642e533db3a50b8d76b11149626ec39b0bcc1ad4b356704f5b"),
+        intel: ("https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-apple-darwin.tar.gz", "5e195932481573e33ff329a081bf115d0f6aa551d81375810e6a23dcdedf6fb4"),
+        bin: ("ruff-aarch64-apple-darwin/ruff", "ruff-x86_64-apple-darwin/ruff") },
+    Tool { name: "superhtml", about: "HTML", mb: 1, version: "0.7.1",
+        arm: ("https://github.com/kristoff-it/superhtml/releases/download/v0.7.1/aarch64-macos.zip", "0e8a0ecf349ffcb079c336f566817a1a86c8d513331a997c70206b2f583c2086"),
+        intel: ("https://github.com/kristoff-it/superhtml/releases/download/v0.7.1/x86_64-macos.zip", "de43ce87da44283cb269165c21562dbc1abb1785c9a60577cbd2033cee65c9ae"),
+        bin: ("superhtml", "superhtml") },
+];
+
+const ARM: bool = cfg!(target_arch = "aarch64");
+impl Tool {
+    fn dir(&self) -> PathBuf { config::data_dir().join("tools").join(format!("{}-{}", self.name, self.version)) }
+    fn own(&self) -> PathBuf { self.dir().join(if ARM { self.bin.0 } else { self.bin.1 }) }
+}
+
+/// The program for a language server: one the Mac already has, or else the app's own.
+pub fn find(name: &str) -> Option<PathBuf> {
+    // `tsc` on the PATH may be an old TypeScript that runs on Node, so only the app's own will do.
+    let there = if name == "typescript" { None } else { config::which(name) };
+    there.or_else(|| TOOLS.iter().find(|t| t.name == name).map(Tool::own).filter(|p| p.is_file()))
+}
+/// The tools a language could use that aren't here.
+pub fn missing(lang: &str) -> Vec<&'static Tool> {
+    if !cfg!(target_os = "macos") { return vec![]; }
+    crate::lsp::servers_for(lang).iter().filter(|s| find(s.0).is_none()).filter_map(|s| TOOLS.iter().find(|t| t.name == s.0)).collect()
+}
+
+/// Downloads a tool, checks it, and puts it in place in one step.
+pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
+    let (url, sum) = if ARM { t.arm } else { t.intel };
+    let bytes = crate::extensions::fetch_with(url, 100 << 20, |n| { got.fetch_add(n, Ordering::Relaxed); })?;
+    check(&bytes, sum)?;
+    let dir = t.dir();
+    let part = format!(".{}-part-", t.name);
+    let tmp = dir.with_file_name(format!("{part}{}", std::process::id()));
+    // What an install that was cut short left behind.
+    for f in dir.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() { if f.file_name().to_string_lossy().starts_with(&part) { let _ = std::fs::remove_dir_all(f.path()); } }
+    std::fs::create_dir_all(&tmp)?;
+    let done = (|| {
+        unpack(&bytes, url.ends_with(".zip"), &tmp)?;
+        let bin = tmp.join(if ARM { t.bin.0 } else { t.bin.1 });
+        anyhow::ensure!(bin.is_file(), "the download has no {}", t.name);
+        #[cfg(unix)]
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::rename(&tmp, &dir)?;
+        anyhow::Ok(())
+    })();
+    if done.is_err() { let _ = std::fs::remove_dir_all(&tmp); }
+    done
+}
+fn check(bytes: &[u8], sum: &str) -> anyhow::Result<()> {
+    let got: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    anyhow::ensure!(got == sum, "the download isn't the file that was expected");
+    Ok(())
+}
+/// Both refuse entries that would land outside `to`.
+fn unpack(bytes: &[u8], zip: bool, to: &Path) -> anyhow::Result<()> {
+    if zip { zip::ZipArchive::new(Cursor::new(bytes))?.extract(to)?; } else { tar::Archive::new(flate2::read::GzDecoder::new(bytes)).unpack(to)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tools_are_pinned() {
+        for t in TOOLS { for (url, sum) in [t.arm, t.intel] { assert!(url.starts_with("https://") && url.contains(t.version) && sum.len() == 64, "{}", t.name); } }
+        assert!(check(b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").is_ok() && check(b"abd", TOOLS[0].arm.1).is_err());
+    }
+}

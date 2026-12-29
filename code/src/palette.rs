@@ -5,10 +5,14 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 #[derive(Clone)]
-struct Item { label: String, detail: String, key: String, icon: Pic, act: Act }
+pub struct Item { label: String, detail: String, key: String, icon: Pic, act: Act }
+impl Item { pub fn new(label: String, detail: String, icon: Pic, act: Act) -> Self { Item { label, detail, key: String::new(), icon, act } } }
 #[derive(Clone)]
-enum Pic { File(String), Icon(&'static str), None }
-pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, _sub: Subscription }
+pub enum Pic { File(String), Icon(&'static str), None }
+pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, fixed: Vec<Item>, go: Option<Go>, _sub: Subscription }
+
+/// What to do with the text that was typed.
+type Go = Rc<dyn Fn(String) -> Act>;
 
 pub fn shortcut(a: &dyn Action, cx: &App) -> String {
     let map = cx.key_bindings();
@@ -29,13 +33,26 @@ fn commands() -> Vec<(&'static str, Box<dyn Action>)> {
         "View: Close Editor" CloseTab, "View: Close Other Editors" CloseOthers, "View: Reopen Closed Editor" ReopenTab, "View: Split Editor Right" SplitRight, "View: Show Explorer" ShowExplorer, "View: Show Search" ShowSearch, "View: Show Source Control" ShowGit, "View: Show Extensions" ShowExtensions, "View: Toggle Side Bar" ToggleSide, "View: Toggle Panel" TogglePanel, "View: Problems" ShowProblems, "View: Output" ShowOutput, "View: Debug Console" ShowDebug, "View: Toggle Minimap" ToggleMap, "View: Zoom In" ZoomIn, "View: Zoom Out" ZoomOut, "View: Reset Zoom" ZoomReset, "View: Toggle Word Wrap" editor::WordWrap,
         "Terminal: Toggle Terminal" ToggleTerminal, "Terminal: Create New Terminal" NewTerminal,
         "Claude Code: Focus" FocusClaude, "Claude Code: Toggle Panel" ToggleClaude, "Claude Code: New Conversation" NewClaude, "Claude Code: Ask About Selection" AskSelection,
-        "Go to File…" QuickOpen, "Go to Line…" GoToLine, "Go to Symbol in Editor…" GoToSymbol, "Go to Definition" editor::Definition, "Go to Next Problem" editor::NextProblem,
+        "Go to File…" QuickOpen, "Go to Line…" GoToLine, "Go to Symbol in Editor…" GoToSymbol, "Go to Definition" editor::Definition, "Go to Next Problem" editor::NextProblem, "Go to References" editor::References, "Rename Symbol" editor::Rename, "Quick Fix…" editor::QuickFix, "Show Parameter Hints" editor::Signature, "Install Language Tools…" InstallTools,
         "Preferences: Color Theme" PickTheme, "Preferences: File Icon Theme" PickIcons, "Preferences: Open Settings" OpenSettings, "Preferences: Open Settings (JSON)" OpenSettingsFile,
         "Change Language Mode" PickLanguage, "Git: Switch Branch…" PickBranch, "Extensions: Install from VSIX…" InstallVsix, "Extensions: Import from VS Code" ImportVsCode,
         "Format Document" editor::FormatDoc, "Find" editor::Find, "Replace" editor::Replace, "Fold All" editor::FoldAll, "Unfold All" editor::UnfoldAll, "Toggle Line Comment" editor::ToggleComment, "Select All Matches" editor::AllMatches, "Help: Welcome" Welcome, "Help: About Kalpa Code" About]
 }
 
 impl Palette {
+    pub fn id(&self) -> EntityId { self.field.entity_id() }
+    /// A list made by someone else, to filter and choose from.
+    pub fn choose(w: &mut Workspace, hint: &str, items: Vec<Item>, window: &mut Window, cx: &mut Context<Workspace>) {
+        Self::open(w, "list ", window, cx);
+        if let Some(p) = &mut w.palette { p.fixed = items; let h = hint.to_string(); p.field.update(cx, |f, _| f.placeholder = h.into()); }
+        w.fill_palette(cx);
+    }
+    /// Asks for a line of text, starting from `text`.
+    pub fn ask(w: &mut Workspace, hint: &str, text: &str, go: Go, window: &mut Window, cx: &mut Context<Workspace>) {
+        Self::open(w, "ask ", window, cx);
+        if let Some(p) = &mut w.palette { p.go = Some(go); let (h, t) = (hint.to_string(), text.to_string()); p.field.update(cx, |f, cx| { f.placeholder = h.into(); f.set_text(&t, cx); let n = f.buf.borrow().len(); f.sels = vec![crate::buffer::Sel::new(0, n)]; }); }
+        w.fill_palette(cx);
+    }
     /// `kind` is what VS Code types into the box (`>`, `:`, `@`) or a word for a list of its own.
     pub fn open(w: &mut Workspace, kind: &str, window: &mut Window, cx: &mut Context<Workspace>) {
         let listing = kind.ends_with(' ');
@@ -52,7 +69,7 @@ impl Palette {
         window.focus(&field.read(cx).focus.clone(), cx);
         let theme = ui(cx).name.clone();
         w.close_menu(window, cx);
-        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, _sub: sub });
+        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, fixed: vec![], go: None, _sub: sub });
         if kind == "branch " && let Some(repo) = w.git.as_ref().map(|g| g.repo.clone()) {
             let work = cx.background_spawn(async move { git::run(&repo, &["branch", "--sort=-committerdate", "--format=%(refname:short)"]).unwrap_or_default() });
             cx.spawn(async move |this, cx| { let s = work.await; let _ = this.update(cx, |w, cx| { if let Some(p) = &mut w.palette { p.branches = s.lines().map(String::from).collect(); } w.fill_palette(cx); }); }).detach();
@@ -105,6 +122,8 @@ impl Workspace {
             ("icons", _) => { let set = cx.global::<Installed>().0.clone(); for e in set { for t in e.contrib("iconThemes") { let id = t["id"].as_str().unwrap_or("").to_string(); let l = e.nls(t["label"].as_str().unwrap_or(&id)); if let Some(s) = editor::fuzzy(&text, &l) { v.push((s, item(l, e.name(), Pic::Icon("file"), Rc::new(move |w, _, cx| { Settings::set(cx, "workbench.iconTheme", json!(id)); w.reload_settings(cx); })))); } } } }
             ("recent", _) => for (n, r) in Self::recent().into_iter().enumerate() { let l = r.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(" + "); if let Some(s) = editor::fuzzy(&text, &l) { let d = self.relative(&r[0]); v.push((s * 1000 - n as i32, item(l, d, Pic::Icon("folder"), Rc::new(move |w, window, cx| w.go_folder(r.clone(), window, cx))))); } },
             ("lang", _) => for l in theme::lang(cx).languages() { let n = lang_name(&l); if let Some(s) = editor::fuzzy(&text, &n).max(editor::fuzzy(&text, &l)) { v.push((s, item(n, l.clone(), Pic::Icon("symbol-misc"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { let r = theme::rules(cx, &l); e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); b.lang = l.clone(); b.syntax = None; drop(b); e.rules = r; cx.notify(); }); })))); } },
+            ("list", _) => for (n, i) in p.fixed.iter().enumerate() { if let Some(s) = editor::fuzzy(&text, &format!("{} {}", i.label, i.detail)) { v.push((if text.is_empty() { 0 } else { s * 1000 } - n as i32, i.clone())); } },
+            ("ask", _) => { let t = text.trim(); if let Some(go) = p.go.as_ref().filter(|_| !t.is_empty()) { v.push((0, item(format!("Rename to {t}"), "everywhere it is used".into(), Pic::Icon("edit"), go(t.into())))); } }
             ("branch", _) => {
                 let now = self.git.as_ref().map(|g| g.branch.clone()).unwrap_or_default();
                 for (n, b) in p.branches.iter().enumerate() { if let Some(s) = editor::fuzzy(&text, b) { let c = b.clone(); v.push((s * 1000 - n as i32, item(b.clone(), if *b == now { "current".into() } else { String::new() }, Pic::Icon("git-branch"), Rc::new(move |w, window, cx| w.git_do(vec!["switch".into(), c.clone()], None, window, cx))))); } }

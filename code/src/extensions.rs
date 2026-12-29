@@ -39,12 +39,12 @@ impl Extension {
 const SERVERS: &[(&str, &str)] = &[
     ("rust-lang.rust-analyzer", "rust-analyzer"), ("golang.go", "gopls"), ("llvm-vs-code-extensions.vscode-clangd", "clangd"),
     ("ziglang.vscode-zig", "zls"), ("sumneko.lua", "lua-language-server"), ("haskell.haskell", "haskell-language-server-wrapper"),
-    ("tamasfe.even-better-toml", "taplo"), ("charliermarsh.ruff", "ruff"), ("swiftlang.swift-vscode", "sourcekit-lsp"), ("sswg.swift-lang", "sourcekit-lsp"),
+    ("tamasfe.even-better-toml", "taplo"), ("charliermarsh.ruff", "ruff"), ("astral-sh.ty", "ty"), ("ms-python.python", "ty"), ("loriscro.super", "superhtml"), ("swiftlang.swift-vscode", "sourcekit-lsp"), ("sswg.swift-lang", "sourcekit-lsp"),
 ];
 
 pub fn support(id: &str, manifest: &Value) -> Support {
     if let Some((_, bin)) = SERVERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(id)) {
-        return Support::Server(bin, crate::config::which(bin).is_some());
+        return Support::Server(bin, crate::tools::find(bin).is_some());
     }
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
@@ -160,11 +160,17 @@ pub struct Found { pub id: String, pub name: String, pub publisher: String, pub 
 const REGISTRY: &str = "https://open-vsx.org";
 const MAX_VSIX: u64 = 200 << 20;
 
-fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
+fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> { fetch_with(url, limit, |_| {}) }
+/// Says how much has come so far as it goes.
+pub fn fetch_with(url: &str, limit: u64, so_far: impl Fn(usize)) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(url.starts_with("https://"), "not a secure address");
-    let mut r = ureq::get(url).header("User-Agent", "Kalpa-Code").call()?;
+    // A host can have an address that never answers, and macOS would wait on it for over a minute.
+    let ask = || ureq::get(url).config().timeout_connect(Some(std::time::Duration::from_secs(8))).build().header("User-Agent", "Kalpa-Code").call();
+    let mut r = ask().or_else(|e| if matches!(e, ureq::Error::StatusCode(_)) { Err(e) } else { ask().or_else(|_| ask()) })?;
     let mut v = vec![];
-    r.body_mut().as_reader().take(limit + 1).read_to_end(&mut v)?;
+    let mut from = r.body_mut().as_reader().take(limit + 1);
+    let mut part = vec![0; 64 << 10];
+    loop { let n = from.read(&mut part)?; if n == 0 { break; } v.extend_from_slice(&part[..n]); so_far(n); }
     anyhow::ensure!(v.len() as u64 <= limit, "the file is too large");
     Ok(v)
 }

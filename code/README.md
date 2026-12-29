@@ -20,7 +20,9 @@ start needs right-click ▸ Open.
 - **Workspaces:** one or several folders, `.code-workspace` files, session restore, recent folders.
 - **Editing:** several cursors, folding, find and replace, minimap, split editors, colours for about 260 languages.
 - **Claude Code:** a panel that drives the `claude` program you have, with diffs and approval for each change.
-- **Language servers:** rust-analyzer, gopls, clangd and others, when they are installed on the Mac.
+- **Languages:** suggestions with imports, errors, go to definition, references, rename, quick fixes and parameter hints,
+  from rust-analyzer, gopls, clangd and others when they are on the Mac. For TypeScript, JavaScript, Python and HTML the app
+  offers to download the tool. CSS, SCSS and Less have suggestions built in, but no error checking.
 - **Git:** status, stage, commit, branches, pull, push, and changed lines beside the text.
 - **Panel** with Problems, Output (Git, language servers and the app itself), Debug Console and Terminal. There is no debugger yet.
 - **Terminal, search across files, command palette, settings** with VS Code's names and shortcuts.

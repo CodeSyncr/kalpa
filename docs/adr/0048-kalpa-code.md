@@ -23,6 +23,10 @@ supported means that what it is mainly for works here, through its data or a lan
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
+TypeScript 7 (Go), ty and ruff (Rust) and SuperHTML (Zig) do TypeScript, JavaScript, Python and HTML without
+Node. The app offers to download them, each at a version and SHA-256 fixed in `code/src/tools.rs`, so updating
+one means changing it there. A `tsc` on the PATH is never used, since it may be an older one that needs Node.
+No native server for CSS was found, so its suggestions come from data in the app.
 
 **Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
