@@ -1,4 +1,4 @@
-# What a Windows game runs in (docs/kalpa-proton.md, section 4).
+# What a Windows game runs in (docs/kalpa-proton.md, section 5).
 #   kalpa container proton/container/kalpa-proton.toml
 # makes the same image each time from the packages in kalpa-proton.lock.json;
 # with --update it pins the newest built packages first.
@@ -13,7 +13,7 @@ packages = [
   # .NET, and web pages inside programs (ADR-0050)
   "kalpa-wine-mono", "kalpa-wine-gecko",
   # Cutscenes: the containers and codecs GStreamer opens
-  "gst-plugins-good", "gst-plugins-bad", "gst-libav",
+  "gst-plugins-good", "gst-plugins-bad", "gst-plugins-ugly", "gst-libav",
   # Without its language's locale, Wine can't open files with names outside ASCII.
   "glibc-locales", "tzdata", "ca-certificates",
   # For text in the scripts Windows' own fonts would have covered

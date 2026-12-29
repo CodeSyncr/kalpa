@@ -1,0 +1,23 @@
+name        = "gst-plugins-ugly"
+version     = "1.28.10"
+release     = 1
+license     = ["LGPL-2.1-or-later"]
+description = "GStreamer's reader for Windows Media files (ASF: .wmv, .wma), for the movies in Windows games"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url    = "https://gstreamer.freedesktop.org/src/gst-plugins-ugly/gst-plugins-ugly-${version}.tar.xz"
+sha256 = "4805392d6f87d745642ffab4ff65cfbb8fb2b99f973400e3ecea4efb3642f3b0"
+
+[deps]
+build   = ["meson", "ninja", "pkgconf", "python", "glib", "gstreamer", "gst-plugins-base"]
+runtime = ["glibc", "glib", "gstreamer", "gst-plugins-base"]
+
+[build]
+system = "meson"
+# Only the reader. FFmpeg (gst-libav) decodes what is in the file.
+configure_args = [
+  "-Dauto_features=disabled", "-Dasfdemux=enabled", "-Dgpl=disabled",
+  "-Dtests=disabled", "-Dnls=disabled", "-Ddoc=disabled", "-Dorc=disabled",
+  "-Dpackage-origin=https://github.com/CodeSyncr/kalpa",
+]

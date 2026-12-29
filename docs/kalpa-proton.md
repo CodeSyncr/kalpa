@@ -11,10 +11,11 @@ how the parts fit, and what exists today.
 | Wine | Built (`recipes/compat/kalpa-wine`). In QEMU, 32- and 64-bit test programs pass: threads, files, registry, a TLS hello, AES, and a virtual Xbox controller |
 | DXVK | Built for x86_64 (`recipes/compat/kalpa-dxvk`). In QEMU, a Direct3D 11 triangle draws right in memory and in a window under `kalpa-compositor` (Wayland), 32- and 64-bit, with Mesa's software driver. Not tested: Direct3D 8 to 10, a real GPU, a real game |
 | VKD3D-Proton | Built for x86_64 (`recipes/compat/kalpa-vkd3d-proton`). In QEMU, a Direct3D 12 triangle draws right in memory and in a window (Wayland), 32- and 64-bit, with Mesa's software driver, and saved shaders are loaded on the next run. Not tested: newer Direct3D 12 features (ray tracing, mesh shaders), a real GPU, a real game |
-| Container | Built (`kalpa container`, `proton/container`): 104 packages, 444 MB, 1.4 GB unpacked. Two builds give the same digest, and every test above passes inside it. Not tested in it: sound, cutscenes. The handheld image has it (`containers` in `images/handheld.toml`) |
+| Container | Built (`kalpa container`, `proton/container`): 105 packages, 444 MB, 1.4 GB unpacked. Two builds give the same digest, and every test above passes inside it. The handheld image has it (`containers` in `images/handheld.toml`) |
 | On the desktop and in Game Mode | Files opens `.exe` and `.msi` files, and the library lists what was run or installed (ADR-0049). In QEMU, on the handheld image: a double-click runs a small installer, the library shows the game from its Start-menu shortcut, and Game Mode plays it full screen under its own name. Not tested: a real installer, `.msi` |
 | .NET and web pages | Wine Mono 11.3.0 and Wine Gecko 2.47.4, the Wine project's own builds (ADR-0050). In QEMU, on the handheld image, 32- and 64-bit: a .NET 4 program and a page with a script run; a .NET window with a web page in it draws right. Not tested: a real launcher, WPF, XNA, pages from the internet |
-| Our Wine patches | Five small ones so it builds, runs and draws on Kalpa. |
+| Sound and movies | In QEMU, on the handheld image, 32- and 64-bit: waveOut, DirectSound, XAudio2 and WASAPI each play the right note, checked in a recording of the VM's speaker. MP4, Windows Media, VP9, AV1, MPEG-1, Xvid and Cinepak files play (section 4), and a broken file gives an error, not a crash. Not tested: a real game's cutscene, surround sound, microphones |
+| Our Wine patches | Nine small ones so it builds, runs, draws and plays movies on Kalpa. |
 
 ## 1. The stack
 
@@ -128,7 +129,24 @@ games are tested on X11. If too many misbehave, Mesa and the loader gain X11 (AD
 per-game power, buttons and gyro work. A program an installer put into a prefix has its own name after
 that, `kalpa:<id>:<program>`.
 
-## 4. The container
+## 4. Sound and movies
+
+**Sound.** Every Windows sound API ends in Wine's `winepulse.drv`, which plays through Kalpa's PipeWire.
+
+**Movies.** Games open them three ways: Media Foundation, Windows Media (`wmvcore`) and DirectShow. In Wine
+all three go through `winegstreamer` to GStreamer, and FFmpeg decodes. Kalpa needed:
+
+- `gst-plugins-ugly`, for its reader of Windows Media files. Only that part of it is built;
+- `capssetter`, from the `debugutils` part of `gst-plugins-good`. Without it, Windows Media movies hang;
+- four Wine patches: the Windows Media sound decoder says which types it has; Valve's converter, which
+  plays movies that Steam converted beforehand, is left out when there are none; video isn't converted
+  with OpenGL through X11, which Kalpa's GStreamer doesn't have; and VP9 doesn't go to a decoder that
+  only takes transparent video.
+
+Not supported, as Wine has no decoder for it: MPEG-4 part 2 (`MP4S`) pictures through Media
+Foundation. DirectShow plays them.
+
+## 5. The container
 
 An OCI image (image-spec 1.1) with one layer, made from Kalpa's own packages. Each package is pinned by
 hash, so the same inputs give the same image digest.
@@ -163,7 +181,7 @@ screen and the graphics driver.
 Pinned drivers also have a cost: a new graphics card needs a new container, even if the OS already
 supports it. `KALPA_PROTON=<folder>` picks another container.
 
-## 5. Building it
+## 6. Building it
 
 ```
 proton/
@@ -184,7 +202,7 @@ proton/
 - **Licences:** Wine and VKD3D-Proton are LGPL-2.1-or-later, DXVK is zlib, our code is MIT or Apache-2.0,
   and our Wine patches are LGPL like Wine.
 
-## 6. Steps, each with a gate
+## 7. Steps, each with a gate
 
 | Step | Done when |
 |---|---|

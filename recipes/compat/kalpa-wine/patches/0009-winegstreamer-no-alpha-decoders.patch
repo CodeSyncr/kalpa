@@ -1,0 +1,23 @@
+winegstreamer: Don't pick GStreamer's decoders for transparent VP8 and VP9.
+
+They rank above FFmpeg's and seem to match all VP8 and VP9, but only start for
+video with a transparency stream. Without this, VP9 movies had no picture in
+Media Foundation.
+
+--- a/dlls/winegstreamer/unixlib.c
++++ b/dlls/winegstreamer/unixlib.c
+@@ -147,6 +147,14 @@
+              * requirements. Ignore it and use VA-API decoders directly instead.
+              */
+             GST_WARNING("Ignoring vaapidecodebin decoder.");
++            continue;
++        }
++        if (!strcmp(name, "vp8alphadecodebin") || !strcmp(name, "vp9alphadecodebin"))
++        {
++            /* These only decode video with a transparency stream, which we never have, but their caps
++             * match all VP8 and VP9.
++             */
++            GST_INFO("Ignoring %s decoder.", name);
+             continue;
+         }
+ 

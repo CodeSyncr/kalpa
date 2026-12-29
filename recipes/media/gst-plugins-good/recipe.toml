@@ -1,6 +1,6 @@
 name        = "gst-plugins-good"
 version     = "1.28.10"
-release     = 2
+release     = 3
 license     = ["LGPL-2.1-or-later"]
 description = "GStreamer's good plugins: MP4, WebM/Matroska, HLS and DASH, audio parsers, PulseAudio output, cameras"
 arch        = ["x86_64", "aarch64"]
@@ -17,11 +17,12 @@ runtime = ["glibc", "glib", "gstreamer", "gst-plugins-base", "orc", "libxml2", "
 system = "meson"
 # adaptivedemux2 (HLS, DASH) loads libsoup when it runs instead of linking it.
 # pulsesink plays through pipewire-pulse: the one sound path open inside
-# WebKit's sandbox (ADR-0027).
+# WebKit's sandbox (ADR-0027). debugutils has capssetter, which Wine needs to
+# play Windows Media and other movies in games.
 configure_args = [
   "-Dauto_features=disabled",
   "-Dadaptivedemux2=enabled", "-Dhls-crypto=libgcrypt", "-Dsoup=enabled", "-Dsoup-version=3",
-  "-Daudiofx=enabled", "-Daudioparsers=enabled", "-Dautodetect=enabled", "-Davi=enabled", "-Ddeinterlace=enabled",
+  "-Daudiofx=enabled", "-Daudioparsers=enabled", "-Dautodetect=enabled", "-Davi=enabled", "-Ddebugutils=enabled", "-Ddeinterlace=enabled",
   "-Dflv=enabled", "-Dicydemux=enabled", "-Did3demux=enabled", "-Dapetag=enabled", "-Dinterleave=enabled", "-Disomp4=enabled",
   "-Dmatroska=enabled", "-Dbz2=enabled", "-Dvideofilter=enabled", "-Dwavparse=enabled", "-Dmultifile=enabled",
   "-Dpulse=enabled", "-Dmpg123=enabled", "-Dv4l2=enabled", "-Dv4l2-gudev=disabled", "-Dv4l2-libv4l2=disabled", "-Djpeg=enabled", "-Dorc=enabled",

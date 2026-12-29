@@ -1,0 +1,77 @@
+winegstreamer: Leave Valve's converter out when it has no converted media.
+
+It plays movies and sound that Steam converted beforehand, and GStreamer prefers
+it to the real decoders. Kalpa has no such files, so Windows Media sound failed
+in Media Foundation. A movie GStreamer can't read crashed the game: the
+converter was tried last, failed to start, and crashed when it was cleaned up.
+Now the real decoders are used, and the game gets an error if there is none.
+
+--- a/dlls/winegstreamer/unix_private.h
++++ b/dlls/winegstreamer/unix_private.h
+@@ -153,6 +153,13 @@
+ 
+ /* media-converter */
+ extern bool media_converter_init(void);
++
++/* Valve's converter plays files that Steam converted beforehand. */
++static inline bool have_converted_media(void)
++{
++    return getenv("MEDIACONV_VIDEO_TRANSCODED_FILE") || getenv("MEDIACONV_BLANK_VIDEO_FILE")
++            || getenv("MEDIACONV_AUDIO_TRANSCODED_FILE") || getenv("MEDIACONV_BLANK_AUDIO_FILE");
++}
+ extern bool get_untranscoded_stream_format(GstElement *container, uint32_t stream_index,
+         struct wg_format *codec_format);
+ 
+--- a/dlls/winegstreamer/wg_parser.c
++++ b/dlls/winegstreamer/wg_parser.c
+@@ -1988,7 +1988,7 @@
+ 
+     if (ret == GST_STATE_CHANGE_FAILURE)
+     {
+-        if (!parser->use_mediaconv && !parser->is_web_scheme)
++        if (!parser->use_mediaconv && !parser->is_web_scheme && have_converted_media())
+         {
+             GST_WARNING("Failed to play media, trying again with protonvideoconvert.");
+             use_mediaconv = true;
+@@ -2004,7 +2004,7 @@
+         pthread_cond_wait(&parser->init_cond, &parser->mutex);
+     if (parser->error)
+     {
+-        if (!parser->use_mediaconv && !parser->is_web_scheme)
++        if (!parser->use_mediaconv && !parser->is_web_scheme && have_converted_media())
+             use_mediaconv = true;
+         pthread_mutex_unlock(&parser->mutex);
+         goto out;
+--- a/dlls/winegstreamer/media-converter/videoconv.c
++++ b/dlls/winegstreamer/media-converter/videoconv.c
+@@ -346,6 +346,8 @@
+ 
+ static void video_conv_state_release(struct video_conv_state *state)
+ {
++    if (!state)
++        return;
+     if ((state->state_flags & VIDEO_CONV_IS_DUMPING))
+         pthread_mutex_unlock(&dump_fozdb.mutex);
+     if (state->read_fozdb)
+--- a/dlls/winegstreamer/media-converter/audioconv.c
++++ b/dlls/winegstreamer/media-converter/audioconv.c
+@@ -698,6 +698,8 @@
+ 
+ static void audio_conv_state_release(struct audio_conv_state *state)
+ {
++    if (!state)
++        return;
+     free(state->codec_data);
+     stream_state_release(state->stream_state);
+     if (state->read_fozdb)
+--- a/dlls/winegstreamer/unixlib.c
++++ b/dlls/winegstreamer/unixlib.c
+@@ -326,7 +326,7 @@
+     if (!(gl_display = gst_gl_display_new()))
+         GST_ERROR("Failed to create OpenGL display");
+ 
+-    if (!media_converter_init())
++    if (have_converted_media() && !media_converter_init())
+     {
+         GST_ERROR("Failed to init media converter.");
+         return STATUS_UNSUCCESSFUL;

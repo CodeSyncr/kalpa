@@ -1,0 +1,20 @@
+winegstreamer: Only convert video with OpenGL if GStreamer can use X11.
+
+Proton converts Windows Media video with OpenGL in 32-bit programs, always
+through X11. Kalpa's GStreamer has no X11, so those movies failed to open.
+Without an OpenGL display Wine converts them on the CPU, as it does in 64-bit
+programs.
+
+--- a/dlls/winegstreamer/unixlib.c
++++ b/dlls/winegstreamer/unixlib.c
+@@ -323,8 +323,10 @@
+     if (!gst_element_register_winegstreamerstepper(NULL))
+         GST_ERROR("Failed to register the stepper element");
+ 
++#if GST_GL_HAVE_WINDOW_X11
+     if (!(gl_display = gst_gl_display_new()))
+         GST_ERROR("Failed to create OpenGL display");
++#endif
+ 
+     if (have_converted_media() && !media_converter_init())
+     {

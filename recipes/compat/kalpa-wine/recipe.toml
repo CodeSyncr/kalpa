@@ -1,6 +1,6 @@
 name        = "kalpa-wine"
 version     = "11.0.3"
-release     = 2
+release     = 4
 license     = ["LGPL-2.1-or-later"]
 description = "Kalpa Proton's Wine: Valve's, as in Proton 11.0-3, for 32- and 64-bit Windows programs (ADR-0046)"
 arch        = ["x86_64"]
@@ -12,6 +12,8 @@ patches = [
   "0001-ntdll-wow64-only-loader.patch", "0002-winedmo-ffmpeg-8.patch",
   "0003-winebus-without-sdl.patch", "0004-winex11-without-glx.patch",
   "0005-winewayland-keep-window-surface.patch",
+  "0006-winegstreamer-wma-current-types.patch", "0007-winegstreamer-without-converted-media.patch",
+  "0008-winegstreamer-opengl-needs-x11.patch", "0009-winegstreamer-no-alpha-decoders.patch",
 ]
 
 # The Vulkan specification Wine writes its Vulkan code from, in the version

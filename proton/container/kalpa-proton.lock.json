@@ -1,5 +1,5 @@
 {
-  "source_date_epoch": 1798402116,
+  "source_date_epoch": 1798429189,
   "packages": [
     {
       "name": "alsa-lib",
@@ -202,8 +202,14 @@
     {
       "name": "gst-plugins-good",
       "version": "1.28.10",
-      "release": 2,
-      "payload_sha256": "7bf6119d9383886e3ec993bf221173718de971e2c3341de23de20a0ab1dd0147"
+      "release": 3,
+      "payload_sha256": "26cf1303ccc652b898253cf0d71795eacfe506e585fff34ef578f8ad9ed534dc"
+    },
+    {
+      "name": "gst-plugins-ugly",
+      "version": "1.28.10",
+      "release": 1,
+      "payload_sha256": "19005a5dcdd15b119ea5b89f8768a9b039fd64df51965f1859dd916329c5cab3"
     },
     {
       "name": "gstreamer",
@@ -238,8 +244,8 @@
     {
       "name": "kalpa-wine",
       "version": "11.0.3",
-      "release": 2,
-      "payload_sha256": "93b97f0e4274468ecb1aa824e9063e6fcb848427915eb6bf7229df76ba49dfa8"
+      "release": 4,
+      "payload_sha256": "1ae3a01fdba0efcb7fd246545427cc01c2452e1408da9d8f49e356ede6334a3b"
     },
     {
       "name": "kalpa-wine-gecko",

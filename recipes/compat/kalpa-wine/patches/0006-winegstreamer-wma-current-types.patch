@@ -1,0 +1,53 @@
+winegstreamer: Tell which types the Windows Media sound decoder has.
+
+Media Foundation's source reader asks a decoder for its input type before it
+uses it. This one didn't answer, so Windows Media movies played without sound.
+
+--- a/dlls/winegstreamer/wma_decoder.c
++++ b/dlls/winegstreamer/wma_decoder.c
+@@ -465,19 +465,41 @@
+ failed:
+     MoFreeMediaType(&decoder->output_type);
+     memset(&decoder->output_type, 0, sizeof(decoder->output_type));
++    return hr;
++}
++
++static HRESULT get_current_type(const AM_MEDIA_TYPE *current, IMFMediaType **type)
++{
++    HRESULT hr;
++
++    if (IsEqualGUID(&current->majortype, &GUID_NULL))
++        return MF_E_TRANSFORM_TYPE_NOT_SET;
++    if (FAILED(hr = MFCreateMediaType(type)))
++        return hr;
++    if (FAILED(hr = MFInitMediaTypeFromAMMediaType(*type, current)))
++    {
++        IMFMediaType_Release(*type);
++        *type = NULL;
++    }
+     return hr;
+ }
+ 
+ static HRESULT WINAPI transform_GetInputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
+ {
+-    FIXME("iface %p, id %lu, type %p stub!\n", iface, id, type);
+-    return E_NOTIMPL;
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, type %p.\n", iface, id, type);
++
++    return get_current_type(&decoder->input_type, type);
+ }
+ 
+ static HRESULT WINAPI transform_GetOutputCurrentType(IMFTransform *iface, DWORD id, IMFMediaType **type)
+ {
+-    FIXME("iface %p, id %lu, type %p stub!\n", iface, id, type);
+-    return E_NOTIMPL;
++    struct wma_decoder *decoder = impl_from_IMFTransform(iface);
++
++    TRACE("iface %p, id %lu, type %p.\n", iface, id, type);
++
++    return get_current_type(&decoder->output_type, type);
+ }
+ 
+ static HRESULT WINAPI transform_GetInputStatus(IMFTransform *iface, DWORD id, DWORD *flags)
