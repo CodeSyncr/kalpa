@@ -65,7 +65,7 @@
  {
   "name": "foot",
   "version": "1.28.0",
-  "what": "foot: a fast Wayland terminal (the desktop terminal until Kalpa's own",
+  "what": "foot: a fast Wayland terminal (the desktop terminal until Kalpa's own)",
   "license": "MIT",
   "path": "desktop/foot"
  },
@@ -229,55 +229,6 @@
   "what": "What an app is called, looks like and does, for stores",
   "license": "LGPL-2.1-or-later",
   "path": "compat/appstream"
- },
- {
-  "name": "anuvad-swift",
-  "version": "6.3.3",
-  "what": "A Mac's Swift runtime and overlays (Swift, _Concurrency, Darwin, ObjectiveC, Dispatch), built from source for Anuvad, A007)",
-  "license": "Apache-2.0 WITH Swift-exception, Apache-2.0, APSL-2.0",
-  "path": "compat/anuvad-swift"
- },
- {
-  "name": "anuvad-libobjc",
-  "version": "951.7",
-  "what": "Apple's Objective-C runtime (objc4) as a Mac's /usr/lib/libobjc.A.dylib, for Anuvad",
-  "license": "APSL-2.0, MIT",
-  "path": "compat/anuvad-libobjc"
- },
- {
-  "name": "anuvad-dyld",
-  "version": "0.1.0",
-  "what": "Anuvad's dyld: runs Mac programs built for this computer's CPU, as ./program",
-  "license": "MIT, Apache-2.0",
-  "path": "compat/anuvad-dyld"
- },
- {
-  "name": "anuvad-cxx",
-  "version": "23.1.6",
-  "what": "LLVM's libc++ and libc++abi as a Mac's /usr/lib/libc++.1.dylib and libc++abi.dylib, for Anuvad",
-  "license": "Apache-2.0",
-  "path": "compat/anuvad-cxx"
- },
- {
-  "name": "anuvad-libsystem",
-  "version": "0.2.0",
-  "what": "Anuvad's libSystem.B.dylib: the C library Mac programs link, as a Mach-O library",
-  "license": "MIT, Apache-2.0, APSL-2.0",
-  "path": "compat/anuvad-libsystem"
- },
- {
-  "name": "anuvad-sdk",
-  "version": "0.1.0",
-  "what": "The Anuvad SDK: the Darwin headers Anuvad's Mach-O libraries build against; build-only",
-  "license": "APSL-2.0, Apache-2.0, MIT",
-  "path": "compat/anuvad-sdk"
- },
- {
-  "name": "anuvad",
-  "version": "0.1.0",
-  "what": "Anuvad, the macOS compatibility layer (phase A0): opens .dmg, .pkg and .xip, and reports what a Mac app needs (ANUVAD.md)",
-  "license": "MIT, Apache-2.0",
-  "path": "compat/anuvad"
  },
  {
   "name": "wpewebkit",
@@ -1178,7 +1129,7 @@
  {
   "name": "lld",
   "version": "23.1.6",
-  "what": "LLVM's linkers: ld.lld (ELF) and ld64.lld (Mach-O, for Anuvad's Mac libraries;",
+  "what": "LLVM's linkers: ld.lld (ELF) and ld64.lld",
   "license": "Apache-2.0 WITH LLVM-exception",
   "path": "core/devel/lld"
  },
@@ -1304,7 +1255,7 @@
  {
   "name": "fuse3",
   "version": "3.18.3",
-  "what": "FUSE's library and fusermount3, which lets a user mount a file system served by a program (Anuvad's Mac disk images",
+  "what": "FUSE's library and fusermount3, which lets a user mount a file system served by a program",
   "license": "LGPL-2.1-only, GPL-2.0-only",
   "path": "core/system/fuse3"
  },

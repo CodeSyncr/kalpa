@@ -104,6 +104,9 @@ func TestParts(t *testing.T) {
 		t.Skip("no recipes beside the server")
 	}
 	for _, p := range list {
+		if strings.Contains(p.Path, "anuvad") {
+			t.Errorf("%s: its source isn't published", p.Name)
+		}
 		if p.What == "" || p.License == "" {
 			t.Errorf("%s: no description or licence", p.Name)
 		}

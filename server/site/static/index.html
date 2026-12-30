@@ -201,7 +201,7 @@
       <dl><div><dt>Version</dt><dd class="version">{{(index . 0).Version}}</dd></div><div><dt>Licence</dt><dd class="licence">{{(index . 0).License}}</dd></div></dl>
       <a class="plain recipe" href="https://github.com/CodeSyncr/kalpa/blob/main/recipes/{{(index . 0).Path}}/recipe.toml">Read its recipe</a>
     </div>
-    <ul class="wall" aria-label="Every part, from the desktop down to the compiler">{{range .}}
+    <ul class="wall" aria-label="Parts, from the desktop down to the compiler">{{range .}}
       <li><a href="https://github.com/CodeSyncr/kalpa/blob/main/recipes/{{.Path}}/recipe.toml" data-version="{{.Version}}" data-licence="{{.License}}" data-what="{{.What}}">{{.Name}}</a></li>{{end}}
     </ul>
   </div>

@@ -55,6 +55,7 @@ Everything runs on one clock (`motion.js`) that stops when nothing moves, and on
 - Every row of the table needs a test record. Change the "Last checked" date with it.
 - Say "virtual" until it has run on a real computer.
 - The computer has 4,605 pieces a copy because the PC image had that many in `docs/gates/phase2.md`. The three tries, the check, and which copy starts are from there too.
+- The list leaves out Anuvad, whose source isn't published. Never link to it.
 - After adding or renaming a recipe: `go generate ./site`, in `server/`.
 
 ## Before changing it

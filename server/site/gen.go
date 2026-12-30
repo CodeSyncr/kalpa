@@ -35,6 +35,7 @@ var (
 	deps   = regexp.MustCompile(`(?ms)^\[deps\]\s*$(.*?)(?:^\[|\z)`)
 	split  = regexp.MustCompile(`(?m)^\[+split\.?"?([A-Za-z0-9+._-]*)"?\]+`)
 	refs   = regexp.MustCompile(`,? ?\(?ADR-[A-Z]?\d+(?:, ADR-[A-Z]?\d+)*\)?`)
+	hidden = regexp.MustCompile(` ?\([^()]*Anuvad[^()]*\)`)
 	limit  = regexp.MustCompile(`[<>=:@ ]`)
 )
 
@@ -48,6 +49,9 @@ func main() {
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && p == filepath.Join(root, "test") {
 			return fs.SkipDir // programs for our tests, not parts of Kalpa
+		}
+		if err == nil && d.IsDir() && strings.HasPrefix(d.Name(), "anuvad") {
+			return fs.SkipDir // its source isn't published, so there is no recipe to link to
 		}
 		if err != nil || d.Name() != "recipe.toml" {
 			return err
@@ -66,7 +70,11 @@ func main() {
 			case "version":
 				x.Version = v
 			case "description":
-				x.What = strings.TrimSuffix(strings.TrimSpace(refs.ReplaceAllString(v, "")), ".")
+				v = refs.ReplaceAllString(hidden.ReplaceAllString(v, ""), "")
+				x.What = strings.TrimSuffix(strings.TrimRight(v, " ;,"), ".")
+				if strings.Count(x.What, "(") > strings.Count(x.What, ")") {
+					x.What += ")" // it went with the reference
+				}
 			}
 		}
 		if m := list.FindStringSubmatch(top); m != nil {
