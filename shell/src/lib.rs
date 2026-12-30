@@ -12,6 +12,7 @@ pub mod gamectl;
 pub mod games;
 pub mod getapps;
 pub mod hwinfo;
+pub mod keyboard;
 pub mod kit;
 pub mod store;
 pub mod pad;
@@ -24,6 +25,7 @@ pub mod shortcuts;
 pub mod sysinfo;
 pub mod toplevels;
 pub mod wallpaper;
+pub mod wifi;
 pub mod dockorder;
 pub mod friends;
 

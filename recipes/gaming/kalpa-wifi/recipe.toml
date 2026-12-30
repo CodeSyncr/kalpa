@@ -1,0 +1,16 @@
+name        = "kalpa-wifi"
+version     = "0.1.0"
+release     = 1
+license     = ["MIT", "Apache-2.0"]
+description = "Lists and joins Wi-Fi networks for Game Mode, through iwd (ADR-0052)"
+arch        = ["x86_64", "aarch64"]
+
+[source]
+url = "repo:gamemode/kalpa-wifi"
+
+[deps]
+build   = ["rust"]
+runtime = ["glibc", "gcc-libs", "dbus", "iwd"]
+
+[build]
+system = "cargo"

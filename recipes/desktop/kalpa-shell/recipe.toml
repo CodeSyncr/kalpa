@@ -1,6 +1,6 @@
 name        = "kalpa-shell"
 version     = "0.2.0"
-release     = 16
+release     = 17
 license     = ["MIT", "Apache-2.0"]
 description = "Kalpa's desktop shell (menu bar, dock, Kalpa Bar, control centre) and its own apps, Files to Games (ADR-0024, ADR-0030, ADR-0035)"
 arch        = ["x86_64", "aarch64"]

@@ -6,14 +6,8 @@ import { Tokens } from "tokens.slint";
 import { Icons } from "icons.slint";
 import { Glyph } from "common.slint";
 import { GameTile } from "games.slint";
-
-export global Night {
-    out property <color> base: #121016;
-    out property <color> raised: #211E28;
-    out property <color> text: #F4F1EA;
-    out property <color> dim: #A8A2B3;
-    out property <color> accent: Tokens.saffron;
-}
+import { Night, Hint } from "night.slint";
+import { WifiScreen, WifiRow, Bars } from "wifi.slint";
 
 // How far an app that isn't installed yet has got (src/getapps.rs).
 export struct Fetch {
@@ -147,39 +141,6 @@ component Cover inherits Rectangle {
     }
 }
 
-// A button's name in a ring, and what it does.
-export component Hint inherits HorizontalLayout {
-    in property <string> key;
-    in property <string> text;
-    in property <length> u;
-    callback clicked();
-    spacing: 8 * root.u;
-    Rectangle {
-        min-width: max(self.height, k.preferred-width + 16 * root.u);
-        height: 26 * root.u;
-        border-radius: self.height / 2;
-        border-width: 1.5 * root.u;
-        border-color: Night.dim;
-        k := Text {
-            text: root.key;
-            font-family: Tokens.font-ui;
-            font-size: 13 * root.u;
-            font-weight: 700;
-            color: Night.text;
-        }
-    }
-    label := Text {
-        text: root.text;
-        font-family: Tokens.font-ui;
-        font-size: 15 * root.u;
-        color: Night.dim;
-        vertical-alignment: center;
-        TouchArea {
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
 export component LibraryWindow inherits Window {
     in property <[GameTile]> games;
     // The same length as games
@@ -202,7 +163,33 @@ export component LibraryWindow inherits Window {
     in property <[string]> menu-items;
     in property <int> menu-selected;
 
-    // up, down, left, right, accept, back, menu, prev, next
+    // The Wi-Fi screen, over everything else. Its bars are in the corner: -1 without Wi-Fi.
+    in property <int> wifi-bars: -1;
+    in property <bool> wifi-open;
+    in property <string> wifi;
+    in property <bool> wifi-scanning;
+    in property <[WifiRow]> wifi-rows;
+    in property <int> wifi-selected;
+    in property <string> wifi-reason;
+    in property <string> wifi-trouble;
+    in property <string> wifi-verb;
+    in property <bool> wifi-can-forget;
+    in property <bool> typing;
+    in property <string> network;
+    in property <string> password;
+    in property <bool> password-shown;
+    in property <bool> password-ready;
+    in property <bool> joining;
+    in property <[string]> keys;
+    in property <int> key;
+    in property <int> shift;
+    in property <bool> symbols;
+    callback pick-network(int);
+    callback touch-key(int);
+    // From a real keyboard, while a password is typed
+    callback type(string);
+
+    // x and y too; up, down, left, right, accept, back, menu, prev, next
     callback nav(string);
     callback pick(int);
     callback pick-source(int);
@@ -229,8 +216,11 @@ export component LibraryWindow inherits Window {
             else if (e.text == Key.DownArrow) { root.nav("down"); }
             else if (e.text == Key.LeftArrow) { root.nav("left"); }
             else if (e.text == Key.RightArrow) { root.nav("right"); }
-            else if (e.text == Key.Return) { root.nav("accept"); }
+            else if (e.text == Key.Return) { root.nav(root.typing ? "menu" : "accept"); }
             else if (e.text == Key.Escape) { root.nav("back"); }
+            else if (root.typing) { root.type(e.text); }
+            else if (root.wifi-open && e.text == "x") { root.nav("x"); }
+            else if (root.wifi-open && e.text == "y") { root.nav("y"); }
             else if (e.text == Key.Menu || e.text == "m") { root.nav("menu"); }
             else if (e.text == Key.PageUp) { root.nav("prev"); }
             else if (e.text == Key.PageDown) { root.nav("next"); }
@@ -308,6 +298,11 @@ export component LibraryWindow inherits Window {
         width: self.preferred-width;
         y: 34 * root.u;
         spacing: 16 * root.u;
+        if root.wifi-bars >= 0: Bars {
+            width: 24 * root.u;
+            height: self.width;
+            bars: root.wifi-bars;
+        }
         if root.battery >= 0: Text {
             text: root.battery + "%" + (root.charging ? " charging" : "");
             font-size: 16 * root.u;
@@ -410,5 +405,33 @@ export component LibraryWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ----------------------------------------------------------------- Wi-Fi
+    if root.wifi-open: WifiScreen {
+        width: 100%;
+        height: 100%;
+        u: root.u;
+        wifi: root.wifi;
+        scanning: root.wifi-scanning;
+        rows: root.wifi-rows;
+        selected: root.wifi-selected;
+        reason: root.wifi-reason;
+        trouble: root.wifi-trouble;
+        verb: root.wifi-verb;
+        can-forget: root.wifi-can-forget;
+        typing: root.typing;
+        network: root.network;
+        password: root.password;
+        shown: root.password-shown;
+        joining: root.joining;
+        ready: root.password-ready;
+        keys: root.keys;
+        key: root.key;
+        shift: root.shift;
+        symbols: root.symbols;
+        nav(n) => { root.nav(n); }
+        pick(i) => { root.pick-network(i); }
+        touched(i) => { root.touch-key(i); }
     }
 }

@@ -1,0 +1,45 @@
+// What Game Mode's screens share: colours, always dark with saffron (CLAUDE.md
+// §5.4), and the hints along the bottom.
+
+import { Tokens } from "tokens.slint";
+
+export global Night {
+    out property <color> base: #121016;
+    out property <color> raised: #211E28;
+    out property <color> text: #F4F1EA;
+    out property <color> dim: #A8A2B3;
+    out property <color> accent: Tokens.saffron;
+}
+
+// A button's name in a ring, and what it does.
+export component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> text;
+    in property <length> u;
+    callback clicked();
+    spacing: 8 * root.u;
+    Rectangle {
+        min-width: max(self.height, k.preferred-width + 16 * root.u);
+        height: 26 * root.u;
+        border-radius: self.height / 2;
+        border-width: 1.5 * root.u;
+        border-color: Night.dim;
+        k := Text {
+            text: root.key;
+            font-family: Tokens.font-ui;
+            font-size: 13 * root.u;
+            font-weight: 700;
+            color: Night.text;
+        }
+    }
+    label := Text {
+        text: root.text;
+        font-family: Tokens.font-ui;
+        font-size: 15 * root.u;
+        color: Night.dim;
+        vertical-alignment: center;
+        TouchArea {
+            clicked => { root.clicked(); }
+        }
+    }
+}

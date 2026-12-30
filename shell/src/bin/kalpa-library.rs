@@ -7,8 +7,10 @@ use kalpa_shell::{
     gamelib::{Entry, Game, Source},
     games,
     getapps::{self, App, Press, Said, Stage},
+    keyboard::Shift,
     pad::{self, Nav},
-    Fetch, GameTile, LibraryWindow,
+    wifi::{self, Wifi},
+    Fetch, GameTile, LibraryWindow, WifiRow,
 };
 use slint::{
     winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor},
@@ -17,8 +19,8 @@ use slint::{
 use std::{
     cell::RefCell,
     collections::HashMap,
-    io::{BufRead, BufReader},
-    process::{Child, Command, Stdio},
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
     rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +30,9 @@ const COLUMNS: usize = 6;
 const STARTING: Duration = Duration::from_secs(20);
 const DESKTOP: &str = "Switch to desktop";
 const LOOK_AGAIN: &str = "Look for new games";
+const WIFI: &str = "Wi-Fi";
+/// How often to look for networks while they are on the screen
+const SCAN: Duration = Duration::from_secs(15);
 
 /// Where a step leads from `at`, in `count` tiles.
 fn step(at: usize, count: usize, nav: Nav) -> usize {
@@ -74,6 +79,9 @@ struct Library {
     /// In front: a pad speaks to the game when we aren't.
     active: bool,
     started: Timer,
+    wifi: Wifi,
+    /// To kalpa-wifi, which runs as long as this does; none if there is no such program.
+    to_wifi: Option<ChildStdin>,
 }
 
 type Shared = Rc<RefCell<Library>>;
@@ -216,6 +224,9 @@ impl Library {
 
     fn menu_items(&self) -> Vec<String> {
         let mut v = vec![DESKTOP.to_string()];
+        if self.wifi.bars() >= 0 {
+            v.push(WIFI.into());
+        }
         v.extend(self.stores.iter().map(|s| format!("Open {}", s.name)));
         v.push(LOOK_AGAIN.into());
         v
@@ -239,6 +250,94 @@ impl Library {
         self.started.stop();
         self.ui.set_starting("".into());
     }
+
+    fn open_wifi(&mut self, reason: &str) {
+        let ask = self.wifi.show(reason);
+        self.ask_wifi(ask);
+    }
+
+    /// Send kalpa-wifi what the screen wants, and show how it is now.
+    fn ask_wifi(&mut self, lines: Vec<String>) {
+        for line in lines {
+            if self.to_wifi.as_mut().is_some_and(|to| writeln!(to, "{line}").is_err()) {
+                self.to_wifi = None;
+            }
+        }
+        self.show_wifi();
+    }
+
+    fn show_wifi(&self) {
+        let (ui, w) = (&self.ui, &self.wifi);
+        ui.set_wifi_bars(w.bars());
+        ui.set_wifi_open(w.open);
+        ui.set_typing(w.open && w.typing.is_some());
+        if !w.open {
+            // Not a trace of it stays on a screen nobody sees.
+            return ui.set_password("".into());
+        }
+        ui.set_wifi(w.state.wifi.as_str().into());
+        ui.set_wifi_scanning(w.state.scanning);
+        ui.set_wifi_rows(model(
+            w.state
+                .networks
+                .iter()
+                .map(|n| WifiRow {
+                    name: n.name.as_str().into(),
+                    note: w.note(n).into(),
+                    bars: n.bars.into(),
+                    locked: n.security != "open",
+                    connected: n.link == "connected",
+                })
+                .collect(),
+        ));
+        ui.set_wifi_selected(w.at as i32);
+        ui.set_wifi_reason(w.reason.as_str().into());
+        ui.set_wifi_trouble(w.trouble.as_str().into());
+        ui.set_wifi_verb(w.verb().into());
+        ui.set_wifi_can_forget(w.can_forget());
+        ui.set_joining(w.joining());
+        ui.set_password_ready(w.password_ready());
+        let Some(t) = &w.typing else { return ui.set_password("".into()) };
+        let k = &t.keyboard;
+        ui.set_network(t.name.as_str().into());
+        ui.set_password(if k.shown { k.text().into() } else { "•".repeat(k.text().chars().count()).into() });
+        ui.set_password_shown(k.shown);
+        ui.set_keys(model(k.keys().map(|c| c.to_string().into()).collect()));
+        ui.set_key(k.selected() as i32);
+        ui.set_shift(match k.shift {
+            Shift::Off => 0,
+            Shift::Once => 1,
+            Shift::Lock => 2,
+        });
+        ui.set_symbols(k.symbols);
+    }
+}
+
+/// Start kalpa-wifi, and hear what it says until it ends.
+fn watch_wifi() -> Option<ChildStdin> {
+    let child = Command::new("kalpa-wifi").arg("watch").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+    let mut child = child.map_err(|e| eprintln!("kalpa-library: kalpa-wifi: {e}")).ok()?;
+    let (to, from) = (child.stdin.take()?, child.stdout.take()?);
+    std::thread::spawn(move || {
+        for said in BufReader::new(from).lines().map_while(Result::ok).filter_map(|l| wifi::said(&l)) {
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(lib) = library() else { return };
+                let mut l = lib.borrow_mut();
+                l.wifi.hear(said);
+                l.show_wifi();
+            });
+        }
+        let _ = child.wait();
+        // Nothing it said last holds any more.
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(lib) = library() {
+                let mut l = lib.borrow_mut();
+                (l.to_wifi, l.wifi) = (None, Wifi::default());
+                l.show_wifi();
+            }
+        });
+    });
+    Some(to)
 }
 
 /// What the download numbered `run` said. One that was paused has no more to say.
@@ -288,6 +387,8 @@ fn press_app(lib: &Shared, i: usize) {
             let launch = ["flatpak", "run", app.id.as_str()].map(String::from).to_vec();
             launch_it(lib, &app.id, &app.name, &launch);
         }
+        // It couldn't come. Once there is a network, the same press downloads it.
+        Press::Get if l.wifi.needed() => l.open_wifi(&format!("Join a network to download {}.", app.name)),
         Press::Get => {
             l.apps[i].stage = Stage::Waiting;
             l.get_next();
@@ -360,13 +461,15 @@ fn run_menu(lib: &Shared, item: usize) {
                 l.ui.set_trouble("Couldn't switch to the desktop.".into());
             }
         }
+        Some(WIFI) => l.open_wifi(""),
         Some(LOOK_AGAIN) => {
             drop(l);
             scan(lib);
         }
-        Some(_) => {
-            let command = l.stores[item - 1].command.clone();
-            games::start(&["sh".into(), "-c".into(), command]);
+        Some(name) => {
+            if let Some(s) = l.stores.iter().find(|s| name.strip_prefix("Open ") == Some(s.name.as_str())) {
+                games::start(&["sh".into(), "-c".into(), s.command.clone()]);
+            }
         }
         None => {}
     }
@@ -374,6 +477,10 @@ fn run_menu(lib: &Shared, item: usize) {
 
 fn nav(lib: &Shared, n: Nav) {
     let mut l = lib.borrow_mut();
+    if l.wifi.open {
+        let ask = l.wifi.nav(n);
+        return l.ask_wifi(ask);
+    }
     // One press starts one game.
     if l.started.running() {
         if n == Nav::Back {
@@ -499,9 +606,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         menu: None,
         active: false,
         started: Timer::default(),
+        wifi: Wifi::default(),
+        to_wifi: None,
     }));
     LIBRARY.with(|l| *l.borrow_mut() = Some(lib.clone()));
+    lib.borrow_mut().to_wifi = watch_wifi();
     scan(&lib);
+    let looks = Timer::default();
+    looks.start(TimerMode::Repeated, SCAN, || {
+        // Looking slows the network down: only while the list is in front.
+        if let Some(lib) = library().filter(|l| l.borrow().active && l.borrow().wifi.open && l.borrow().wifi.typing.is_none()) {
+            let mut l = lib.borrow_mut();
+            let ask = l.wifi.look();
+            l.ask_wifi(ask);
+        }
+    });
 
     status(&ui);
     let tick = Timer::default();
@@ -521,6 +640,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "accept" => Nav::Accept,
             "back" => Nav::Back,
             "menu" => Nav::Menu,
+            "x" => Nav::X,
+            "y" => Nav::Y,
             "prev" => Nav::Prev,
             _ => Nav::Next,
         };
@@ -542,6 +663,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(lib) = library() {
             run_menu(&lib, i as usize);
         }
+    });
+
+    ui.on_pick_network(|i| {
+        let Some(lib) = library() else { return };
+        lib.borrow_mut().wifi.select(i as usize);
+        nav(&lib, Nav::Accept);
+    });
+    ui.on_touch_key(|i| {
+        let Some(lib) = library() else { return };
+        let mut l = lib.borrow_mut();
+        let ask = l.wifi.touch(i as usize);
+        l.ask_wifi(ask);
+    });
+    ui.on_type(|text| {
+        let Some(lib) = library() else { return };
+        let mut l = lib.borrow_mut();
+        l.wifi.type_text(&text);
+        l.show_wifi();
     });
 
     ui.window().on_winit_window_event(|_, event| {

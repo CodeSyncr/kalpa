@@ -14,6 +14,8 @@ pub enum Nav {
     Accept,
     Back,
     Menu,
+    X,
+    Y,
     /// The shoulder buttons
     Prev,
     Next,
@@ -44,6 +46,9 @@ impl Pad {
         match (kind, code) {
             (EV_KEY, 0x130) if value == 1 => return Some(Nav::Accept),
             (EV_KEY, 0x131) if value == 1 => return Some(Nav::Back),
+            // As Linux's Xbox driver has them, and kalpa-pad's gamepad
+            (EV_KEY, 0x133) if value == 1 => return Some(Nav::X),
+            (EV_KEY, 0x134) if value == 1 => return Some(Nav::Y),
             (EV_KEY, 0x136) if value == 1 => return Some(Nav::Prev),
             (EV_KEY, 0x137) if value == 1 => return Some(Nav::Next),
             (EV_KEY, 0x13b) if value == 1 => return Some(Nav::Menu),

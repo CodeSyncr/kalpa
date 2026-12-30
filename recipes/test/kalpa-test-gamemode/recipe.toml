@@ -1,6 +1,6 @@
 name        = "kalpa-test-gamemode"
 version     = "1"
-release     = 2
+release     = 3
 license     = ["MIT"]
 description = "Test images only: a real handheld that starts in Game Mode, signed in, with no password"
 arch        = ["x86_64", "aarch64"]

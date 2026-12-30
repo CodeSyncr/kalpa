@@ -1,0 +1,67 @@
+// An on-screen keyboard for a controller or a finger (ADR-0052).
+// src/keyboard.rs has the keys, moves the selection and keeps what is typed.
+
+import { Tokens } from "tokens.slint";
+import { Night } from "night.slint";
+
+component KeyCap inherits Rectangle {
+    in property <string> label;
+    in property <length> size;
+    in property <bool> selected;
+    // Shift and the symbols, while they are in use
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    border-radius: 10px * (root.size / 22px);
+    background: root.selected ? Night.accent : root.on ? #4A4358 : touch.pressed ? #3A3544 : Night.raised;
+    Text {
+        text: root.label;
+        font-family: Tokens.font-ui;
+        font-size: root.size;
+        font-weight: 600;
+        color: root.selected ? Night.base : root.enabled ? Night.text : Night.dim;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component OnScreenKeyboard inherits Rectangle {
+    // Four rows of ten
+    in property <[string]> keys;
+    in property <int> selected;
+    // 0 off, 1 for one letter, 2 until it is pressed again
+    in property <int> shift;
+    in property <bool> symbols;
+    in property <string> done: "Done";
+    in property <bool> ready;
+    in property <length> u;
+    callback touched(int);
+
+    property <length> gap: 7 * root.u;
+    property <length> key-w: (root.width - 9 * root.gap) / 10;
+    property <length> key-h: (root.height - 4 * root.gap) / 5;
+
+    for key[i] in root.keys: KeyCap {
+        x: mod(i, 10) * (root.key-w + root.gap);
+        y: floor(i / 10) * (root.key-h + root.gap);
+        width: root.key-w;
+        height: root.key-h;
+        size: 22 * root.u;
+        label: key;
+        selected: i == root.selected;
+        clicked => { root.touched(i); }
+    }
+    for name[i] in [root.shift == 2 ? "CAPS" : "Shift", root.symbols ? "abc" : "#+=", "Space", "Delete", root.done]: KeyCap {
+        x: i * 2 * (root.key-w + root.gap);
+        y: 4 * (root.key-h + root.gap);
+        width: 2 * root.key-w + root.gap;
+        height: root.key-h;
+        size: 17 * root.u;
+        label: name;
+        selected: 40 + i == root.selected;
+        on: (i == 0 && root.shift > 0) || (i == 1 && root.symbols);
+        enabled: i != 4 || root.ready;
+        clicked => { root.touched(40 + i); }
+    }
+}

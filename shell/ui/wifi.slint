@@ -1,0 +1,278 @@
+// Game Mode's Wi-Fi screen (ADR-0052), over the library. src/wifi.rs says what
+// it shows and what the buttons do.
+
+import { Tokens } from "tokens.slint";
+import { Icons } from "icons.slint";
+import { Glyph } from "common.slint";
+import { Night, Hint } from "night.slint";
+import { OnScreenKeyboard } from "keyboard.slint";
+
+export struct WifiRow {
+    name: string,
+    note: string,
+    // 1 to 4
+    bars: int,
+    locked: bool,
+    connected: bool,
+}
+
+// How strong it is: a dot and three arcs, the weak ones left dim.
+export component Bars inherits Rectangle {
+    in property <int> bars;
+    in property <color> tint: Night.text;
+    for arc[i] in [
+        "M12 19.6 L12 19.7",
+        "M8.6 16.4 C10.6 14.8 13.4 14.8 15.4 16.4",
+        "M5.5 13 C9.5 9.5 14.5 9.5 18.5 13",
+        "M2.5 9.5 C8 4.5 16 4.5 21.5 9.5",
+    ]: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: arc;
+        stroke: i < root.bars ? root.tint : #FFFFFF33;
+        stroke-width: max(1.5px, root.width / 11);
+        stroke-line-cap: round;
+    }
+}
+
+component Row inherits Rectangle {
+    in property <WifiRow> item;
+    in property <bool> selected;
+    in property <length> u;
+    callback clicked();
+    border-radius: 14 * root.u;
+    border-width: 3 * root.u;
+    border-color: root.selected ? Night.accent : transparent;
+    background: root.selected ? Night.raised : transparent;
+    Bars {
+        x: 20 * root.u;
+        width: 30 * root.u;
+        height: self.width;
+        bars: root.item.bars;
+        tint: root.item.connected ? Night.accent : Night.text;
+    }
+    VerticalLayout {
+        x: 70 * root.u;
+        width: root.width - 140 * root.u;
+        alignment: center;
+        spacing: 1 * root.u;
+        Text {
+            text: root.item.name;
+            overflow: elide;
+            font-family: Tokens.font-ui;
+            font-size: 20 * root.u;
+            font-weight: 600;
+            color: Night.text;
+        }
+        if root.item.note != "": Text {
+            text: root.item.note;
+            overflow: elide;
+            font-family: Tokens.font-ui;
+            font-size: 15 * root.u;
+            color: root.item.connected ? Night.accent : Night.dim;
+        }
+    }
+    if root.item.locked: Glyph {
+        x: root.width - self.width - 22 * root.u;
+        width: 22 * root.u;
+        height: self.width;
+        icon: "M6.5 11 L17.5 11 L17.5 19.5 L6.5 19.5 Z M8.5 11 L8.5 8.5 A3.5 3.5 0 0 1 15.5 8.5 L15.5 11";
+        tint: Night.dim;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WifiScreen inherits Rectangle {
+    in property <length> u;
+    // "none", "off" or "on"; empty while it isn't known
+    in property <string> wifi;
+    in property <bool> scanning;
+    in property <[WifiRow]> rows;
+    in property <int> selected;
+    // Why it opened: "Join a network to download Steam."
+    in property <string> reason;
+    in property <string> trouble;
+    in property <string> verb;
+    in property <bool> can-forget;
+
+    // The password, when one is being typed
+    in property <bool> typing;
+    in property <string> network;
+    in property <string> password;
+    in property <bool> shown;
+    in property <bool> joining;
+    in property <bool> ready;
+    in property <[string]> keys;
+    in property <int> key;
+    in property <int> shift;
+    in property <bool> symbols;
+
+    callback nav(string);
+    callback pick(int);
+    callback touched(int);
+
+    background: Night.base;
+    property <length> side: 48 * root.u;
+    property <length> row-h: 68 * root.u;
+
+    // Nothing under it hears a finger.
+    TouchArea { }
+
+    Text {
+        x: root.side;
+        y: 26 * root.u;
+        width: root.width - 2 * root.side;
+        overflow: elide;
+        text: root.typing ? root.network : "Wi-Fi";
+        font-family: Tokens.font-display;
+        font-size: 32 * root.u;
+        font-weight: 600;
+        color: Night.text;
+    }
+    Text {
+        x: root.side;
+        y: 72 * root.u;
+        width: root.width - 2 * root.side;
+        overflow: elide;
+        text: root.trouble != "" ? root.trouble : root.typing ? (root.joining ? "Connecting…" : "Type its password")
+            : root.reason != "" ? root.reason
+            : root.wifi == "on" ? (root.scanning ? "Looking for networks…" : "Networks in reach") : "";
+        font-family: Tokens.font-ui;
+        font-size: 17 * root.u;
+        color: root.trouble != "" ? Tokens.clay : Night.dim;
+    }
+
+    // ------------------------------------------------------------- the networks
+    if !root.typing: list := Rectangle {
+        x: root.side - 20 * root.u;
+        y: 112 * root.u;
+        width: min(root.width - 2 * root.side, 860 * root.u) + 40 * root.u;
+        height: root.height - self.y - 66 * root.u;
+        clip: true;
+        // The selected one, with the next one showing below it
+        property <length> furthest: max(0px, root.rows.length * root.row-h - self.height);
+        property <length> scroll: clamp((root.selected + 2) * root.row-h - self.height, 0px, self.furthest);
+        animate scroll { duration: Tokens.glide; easing: ease-out; }
+        for row[i] in root.rows: Row {
+            x: 0;
+            y: i * root.row-h - list.scroll;
+            width: list.width;
+            height: root.row-h - 4 * root.u;
+            u: root.u;
+            item: row;
+            selected: i == root.selected;
+            clicked => { root.pick(i); }
+        }
+    }
+    if !root.typing && root.rows.length == 0: VerticalLayout {
+        alignment: center;
+        spacing: 14 * root.u;
+        HorizontalLayout {
+            alignment: center;
+            Glyph {
+                width: 72 * root.u;
+                height: 72 * root.u;
+                icon: Icons.wifi;
+                tint: root.wifi == "on" ? Night.accent : Night.dim;
+            }
+        }
+        Text {
+            text: root.wifi == "off" ? "Wi-Fi is off" : root.wifi == "none" ? "No Wi-Fi found on this device"
+                : root.scanning || root.wifi == "" ? "Looking for networks…" : "No networks in reach";
+            font-family: Tokens.font-display;
+            font-size: 26 * root.u;
+            font-weight: 600;
+            color: Night.text;
+            horizontal-alignment: center;
+        }
+        if root.wifi == "none": Text {
+            text: "A cable or a USB Wi-Fi adapter may work.";
+            font-family: Tokens.font-ui;
+            font-size: 16 * root.u;
+            color: Night.dim;
+            horizontal-alignment: center;
+        }
+    }
+
+    // ------------------------------------------------------------- the password
+    if root.typing: field := Rectangle {
+        x: root.side;
+        y: 112 * root.u;
+        width: root.width - 2 * root.side;
+        height: 64 * root.u;
+        border-radius: 14 * root.u;
+        border-width: 2 * root.u;
+        border-color: root.trouble != "" ? Tokens.clay : #FFFFFF30;
+        background: Night.raised;
+        clip: true;
+        // A long one shows its end.
+        inner := Rectangle {
+            x: 22 * root.u;
+            width: parent.width - 100 * root.u;
+            clip: true;
+            typed := Text {
+                x: min(0px, inner.width - self.preferred-width - 6 * root.u);
+                text: root.password;
+                font-family: root.shown ? Tokens.font-mono : Tokens.font-ui;
+                font-size: 24 * root.u;
+                letter-spacing: root.shown ? 1 * root.u : 3 * root.u;
+                color: Night.text;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                x: typed.x + typed.preferred-width + 2 * root.u;
+                width: 2 * root.u;
+                height: 30 * root.u;
+                background: Night.accent;
+            }
+        }
+        Glyph {
+            x: parent.width - self.width - 22 * root.u;
+            width: 28 * root.u;
+            height: self.width;
+            icon: Icons.eye;
+            tint: root.shown ? Night.accent : Night.dim;
+        }
+        TouchArea {
+            x: parent.width - self.width;
+            width: 72 * root.u;
+            clicked => { root.nav("y"); }
+        }
+    }
+    if root.typing: OnScreenKeyboard {
+        x: root.side;
+        y: 200 * root.u;
+        width: root.width - 2 * root.side;
+        height: root.height - self.y - 74 * root.u;
+        u: root.u;
+        keys: root.keys;
+        selected: root.key;
+        shift: root.shift;
+        symbols: root.symbols;
+        done: "Join";
+        ready: root.ready;
+        touched(i) => { root.touched(i); }
+    }
+
+    // ------------------------------------------------------------- the bottom
+    HorizontalLayout {
+        x: root.side;
+        y: root.height - 43 * root.u;
+        width: self.preferred-width;
+        height: 26 * root.u;
+        spacing: 28 * root.u;
+        if root.typing: Hint { u: root.u; key: "Menu"; text: "Join"; clicked => { root.nav("menu"); } }
+        if root.typing: Hint { u: root.u; key: "X"; text: "Delete"; clicked => { root.nav("x"); } }
+        if root.typing: Hint { u: root.u; key: "Y"; text: root.shown ? "Hide" : "Show"; clicked => { root.nav("y"); } }
+        if root.typing: Hint { u: root.u; key: "LB"; text: "Shift"; clicked => { root.nav("prev"); } }
+        if root.typing: Hint { u: root.u; key: "RB"; text: root.symbols ? "Letters" : "Symbols"; clicked => { root.nav("next"); } }
+        if !root.typing && root.verb != "": Hint { u: root.u; key: "A"; text: root.verb; clicked => { root.nav("accept"); } }
+        if !root.typing && root.can-forget: Hint { u: root.u; key: "X"; text: "Forget"; clicked => { root.nav("x"); } }
+        if !root.typing && root.wifi == "on": Hint { u: root.u; key: "Y"; text: "Look again"; clicked => { root.nav("y"); } }
+        Hint { u: root.u; key: "B"; text: "Back"; clicked => { root.nav("back"); } }
+    }
+}
