@@ -281,8 +281,22 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 		}
 	}
 	env := builder.Env(r, o.Arch, epoch, o.Jobs)
+	// The source of a resumed build already has its patches: applying one
+	// twice fails. Each is noted here once it is in.
+	patchedFile := filepath.Join(work, ".patched")
+	patched := map[string]bool{}
+	if b, err := os.ReadFile(patchedFile); err == nil {
+		for _, name := range strings.Split(string(b), "\n") {
+			patched[name] = true
+		}
+	}
 	run := func(steps []builder.Step, network bool) error {
 		for _, st := range steps {
+			isPatch := strings.HasPrefix(st.Name, "patch ")
+			if isPatch && patched[st.Name] {
+				o.logf("  -> %s: already applied", st.Name)
+				continue
+			}
 			o.logf("  -> %s", st.Name)
 			err := o.Sandbox.Run(ctx, sandbox.Spec{
 				Root: root, Binds: binds, Network: network,
@@ -291,6 +305,11 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 			})
 			if err != nil {
 				return fmt.Errorf("%s: step %q: %w", r.Name, st.Name, err)
+			}
+			if isPatch {
+				if err := appendLine(patchedFile, st.Name); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -334,6 +353,15 @@ func Recipe(ctx context.Context, set *recipe.Set, r *recipe.Recipe, o Options) (
 	o.logf("    done in %s", time.Since(start).Round(time.Second))
 	done = true
 	return written, nil
+}
+
+func appendLine(file, line string) error {
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line + "\n")
+	return errors.Join(err, f.Close())
 }
 
 // Split assigns every installed path under dest to one of r's packages.
