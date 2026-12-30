@@ -1,0 +1,1766 @@
+[
+ {
+  "name": "kalpa-gamemode",
+  "version": "0.1",
+  "what": "Game Mode on handhelds: the kalpa-hw and kalpa-pad services, their D-Bus policy, the session, app downloads and Wi-Fi",
+  "license": "MIT",
+  "path": "gaming/kalpa-gamemode"
+ },
+ {
+  "name": "kalpa-wifi",
+  "version": "0.1.0",
+  "what": "Lists and joins Wi-Fi networks for Game Mode, through iwd",
+  "license": "MIT, Apache-2.0",
+  "path": "gaming/kalpa-wifi"
+ },
+ {
+  "name": "kalpa-pad",
+  "version": "0.1.0",
+  "what": "Handheld controller daemon: one standard gamepad, back buttons, gyro as mouse or stick, a mouse on the desktop",
+  "license": "MIT, Apache-2.0",
+  "path": "gaming/kalpa-pad"
+ },
+ {
+  "name": "kalpa-hw",
+  "version": "0.1.0",
+  "what": "Handheld hardware daemon: power limits, fan curves, charge limit, lights, per-game profiles",
+  "license": "MIT, Apache-2.0",
+  "path": "gaming/kalpa-hw"
+ },
+ {
+  "name": "kalpa-get",
+  "version": "0.1.0",
+  "what": "Downloads Steam and Heroic from Flathub, for the tiles in Game Mode's library",
+  "license": "MIT, Apache-2.0",
+  "path": "gaming/kalpa-get"
+ },
+ {
+  "name": "kalpa-desktop",
+  "version": "0.1",
+  "what": "The Kalpa desktop session: compositor, shell, browser, terminal, the session launcher, app entries and the power socket",
+  "license": "MIT",
+  "path": "desktop/kalpa-desktop"
+ },
+ {
+  "name": "kalpa-shell",
+  "version": "0.2.0",
+  "what": "Kalpa's desktop shell (menu bar, dock, Kalpa Bar, control centre) and its own apps, Files to Games",
+  "license": "MIT, Apache-2.0",
+  "path": "desktop/kalpa-shell"
+ },
+ {
+  "name": "kalpa-compositor",
+  "version": "0.2.0",
+  "what": "Kalpa's Wayland compositor, on Smithay",
+  "license": "MIT, Apache-2.0",
+  "path": "desktop/kalpa-compositor"
+ },
+ {
+  "name": "kalpa-browser",
+  "version": "0.2.0",
+  "what": "Kalpa Browser: Kalpa's own web browser, on WPE WebKit",
+  "license": "MIT, Apache-2.0",
+  "path": "desktop/kalpa-browser"
+ },
+ {
+  "name": "foot",
+  "version": "1.28.0",
+  "what": "foot: a fast Wayland terminal (the desktop terminal until Kalpa's own",
+  "license": "MIT",
+  "path": "desktop/foot"
+ },
+ {
+  "name": "xwayland",
+  "version": "24.1.15",
+  "what": "X server for running X11 apps on the Wayland compositor",
+  "license": "MIT",
+  "path": "compat/xwayland"
+ },
+ {
+  "name": "xkbcomp",
+  "version": "1.5.0",
+  "what": "X11 keymap compiler (Xwayland loads keymaps with it)",
+  "license": "MIT",
+  "path": "compat/x11/xkbcomp"
+ },
+ {
+  "name": "libxshmfence",
+  "version": "1.3.3",
+  "what": "Shared-memory fences for X11 DRI3",
+  "license": "MIT",
+  "path": "compat/x11/libxshmfence"
+ },
+ {
+  "name": "libxkbfile",
+  "version": "1.2.0",
+  "what": "X11 keyboard file library",
+  "license": "MIT",
+  "path": "compat/x11/libxkbfile"
+ },
+ {
+  "name": "libxft",
+  "version": "2.3.9",
+  "what": "X11 font rendering with FreeType",
+  "license": "MIT",
+  "path": "compat/x11/libxft"
+ },
+ {
+  "name": "libxfont2",
+  "version": "2.0.10",
+  "what": "X11 font rasteriser (Xwayland)",
+  "license": "MIT",
+  "path": "compat/x11/libxfont2"
+ },
+ {
+  "name": "libxcvt",
+  "version": "0.1.3",
+  "what": "VESA CVT display timings",
+  "license": "MIT",
+  "path": "compat/x11/libxcvt"
+ },
+ {
+  "name": "libxaw",
+  "version": "1.0.16",
+  "what": "X11 Athena widgets (xterm's menus)",
+  "license": "MIT",
+  "path": "compat/x11/libxaw"
+ },
+ {
+  "name": "libxpm",
+  "version": "3.5.20",
+  "what": "X11 pixmap library",
+  "license": "MIT",
+  "path": "compat/x11/libxpm"
+ },
+ {
+  "name": "libxmu",
+  "version": "1.3.1",
+  "what": "X11 miscellaneous utilities library",
+  "license": "MIT",
+  "path": "compat/x11/libxmu"
+ },
+ {
+  "name": "libxt",
+  "version": "1.3.1",
+  "what": "X11 toolkit intrinsics",
+  "license": "MIT",
+  "path": "compat/x11/libxt"
+ },
+ {
+  "name": "libsm",
+  "version": "1.2.6",
+  "what": "X11 session management library",
+  "license": "MIT",
+  "path": "compat/x11/libsm"
+ },
+ {
+  "name": "libice",
+  "version": "1.1.2",
+  "what": "X11 Inter-Client Exchange library",
+  "license": "MIT",
+  "path": "compat/x11/libice"
+ },
+ {
+  "name": "libfontenc",
+  "version": "1.1.10",
+  "what": "X11 font encoding library",
+  "license": "MIT",
+  "path": "compat/x11/libfontenc"
+ },
+ {
+  "name": "kalpa-wine-mono",
+  "version": "11.3.0",
+  "what": "Kalpa Proton's .NET Framework (Wine Mono), as the Wine project builds it",
+  "license": "LGPL-2.1-only, MIT, MS-PL, Zlib, GPL-2.0-only WITH Classpath-exception-2.0",
+  "path": "compat/kalpa-wine-mono"
+ },
+ {
+  "name": "kalpa-wine-gecko",
+  "version": "2.47.4",
+  "what": "What Windows programs show web pages with in Kalpa Proton (Wine Gecko), as the Wine project builds it",
+  "license": "MPL-2.0",
+  "path": "compat/kalpa-wine-gecko"
+ },
+ {
+  "name": "kalpa-vkd3d-proton",
+  "version": "3.0",
+  "what": "Kalpa Proton's Direct3D 12, drawn with Vulkan",
+  "license": "LGPL-2.1-or-later",
+  "path": "compat/kalpa-vkd3d-proton"
+ },
+ {
+  "name": "kalpa-run",
+  "version": "0.1.0",
+  "what": "Runs a Windows program in Kalpa Proton's container",
+  "license": "MIT, Apache-2.0",
+  "path": "compat/kalpa-run"
+ },
+ {
+  "name": "kalpa-dxvk",
+  "version": "2.7.1",
+  "what": "Kalpa Proton's Direct3D 8 to 11, drawn with Vulkan",
+  "license": "Zlib",
+  "path": "compat/kalpa-dxvk"
+ },
+ {
+  "name": "kalpa-wine",
+  "version": "11.0.3",
+  "what": "Kalpa Proton's Wine: Valve's, as in Proton 11.0-3, for 32- and 64-bit Windows programs",
+  "license": "LGPL-2.1-or-later",
+  "path": "compat/kalpa-wine"
+ },
+ {
+  "name": "flatpak",
+  "version": "1.18.6",
+  "what": "Apps from Flathub and other stores, each with its own libraries and limits",
+  "license": "LGPL-2.1-or-later",
+  "path": "compat/flatpak"
+ },
+ {
+  "name": "ostree",
+  "version": "2026.8",
+  "what": "Git-like storage for file trees: how Flatpak keeps apps",
+  "license": "LGPL-2.0-or-later",
+  "path": "compat/ostree"
+ },
+ {
+  "name": "appstream",
+  "version": "1.2.4",
+  "what": "What an app is called, looks like and does, for stores",
+  "license": "LGPL-2.1-or-later",
+  "path": "compat/appstream"
+ },
+ {
+  "name": "anuvad-swift",
+  "version": "6.3.3",
+  "what": "A Mac's Swift runtime and overlays (Swift, _Concurrency, Darwin, ObjectiveC, Dispatch), built from source for Anuvad, A007)",
+  "license": "Apache-2.0 WITH Swift-exception, Apache-2.0, APSL-2.0",
+  "path": "compat/anuvad-swift"
+ },
+ {
+  "name": "anuvad-libobjc",
+  "version": "951.7",
+  "what": "Apple's Objective-C runtime (objc4) as a Mac's /usr/lib/libobjc.A.dylib, for Anuvad",
+  "license": "APSL-2.0, MIT",
+  "path": "compat/anuvad-libobjc"
+ },
+ {
+  "name": "anuvad-dyld",
+  "version": "0.1.0",
+  "what": "Anuvad's dyld: runs Mac programs built for this computer's CPU, as ./program",
+  "license": "MIT, Apache-2.0",
+  "path": "compat/anuvad-dyld"
+ },
+ {
+  "name": "anuvad-cxx",
+  "version": "23.1.6",
+  "what": "LLVM's libc++ and libc++abi as a Mac's /usr/lib/libc++.1.dylib and libc++abi.dylib, for Anuvad",
+  "license": "Apache-2.0",
+  "path": "compat/anuvad-cxx"
+ },
+ {
+  "name": "anuvad-libsystem",
+  "version": "0.2.0",
+  "what": "Anuvad's libSystem.B.dylib: the C library Mac programs link, as a Mach-O library",
+  "license": "MIT, Apache-2.0, APSL-2.0",
+  "path": "compat/anuvad-libsystem"
+ },
+ {
+  "name": "anuvad-sdk",
+  "version": "0.1.0",
+  "what": "The Anuvad SDK: the Darwin headers Anuvad's Mach-O libraries build against; build-only",
+  "license": "APSL-2.0, Apache-2.0, MIT",
+  "path": "compat/anuvad-sdk"
+ },
+ {
+  "name": "anuvad",
+  "version": "0.1.0",
+  "what": "Anuvad, the macOS compatibility layer (phase A0): opens .dmg, .pkg and .xip, and reports what a Mac app needs (ANUVAD.md)",
+  "license": "MIT, Apache-2.0",
+  "path": "compat/anuvad"
+ },
+ {
+  "name": "wpewebkit",
+  "version": "2.54.5",
+  "what": "WPE WebKit, the web engine of Kalpa Browser",
+  "license": "LGPL-2.1-or-later, BSD-2-Clause",
+  "path": "web/wpewebkit"
+ },
+ {
+  "name": "qtbase",
+  "version": "6.12.1",
+  "what": "Qt 6 base: Core, Gui, Widgets and the Wayland client",
+  "license": "LGPL-3.0-only, GPL-2.0-only, GPL-3.0-only",
+  "path": "toolkits/qtbase"
+ },
+ {
+  "name": "gtk4",
+  "version": "4.24.2",
+  "what": "GTK 4 toolkit, Wayland only (Gate 4's GTK4 app is gtk4-demo)",
+  "license": "LGPL-2.1-or-later",
+  "path": "toolkits/gtk4"
+ },
+ {
+  "name": "gst-plugins-ugly",
+  "version": "1.28.10",
+  "what": "GStreamer's reader for Windows Media files (ASF: .wmv, .wma), for the movies in Windows games",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gst-plugins-ugly"
+ },
+ {
+  "name": "gst-plugins-good",
+  "version": "1.28.10",
+  "what": "GStreamer's good plugins: MP4, WebM/Matroska, HLS and DASH, audio parsers, PulseAudio output, cameras",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gst-plugins-good"
+ },
+ {
+  "name": "mpg123",
+  "version": "1.34.1",
+  "what": "MPEG audio decoder library (MP1, MP2, MP3); only libmpg123, no player",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/mpg123"
+ },
+ {
+  "name": "gst-plugins-bad",
+  "version": "1.28.10",
+  "what": "GStreamer's bad plugins WebKit needs: video parsers, MPEG-TS, captions, Opus parsing",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gst-plugins-bad"
+ },
+ {
+  "name": "gst-libav",
+  "version": "1.28.10",
+  "what": "GStreamer's FFmpeg decoders: H.264, H.265, VP8, VP9, AV1, AAC, MP3, Opus, Vorbis, FLAC and more",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gst-libav"
+ },
+ {
+  "name": "gst-plugins-base",
+  "version": "1.28.10",
+  "what": "GStreamer's base plugins and libraries: playback, conversion, GL, ALSA output, Ogg, Opus, Vorbis, Theora",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gst-plugins-base"
+ },
+ {
+  "name": "orc",
+  "version": "0.4.44",
+  "what": "Optimised inner loops for GStreamer's video and audio conversion",
+  "license": "BSD-2-Clause, BSD-3-Clause",
+  "path": "media/orc"
+ },
+ {
+  "name": "opus",
+  "version": "1.6.1",
+  "what": "Opus audio codec (WebM, WebRTC, Ogg)",
+  "license": "BSD-3-Clause",
+  "path": "media/opus"
+ },
+ {
+  "name": "libvorbis",
+  "version": "1.3.7",
+  "what": "Vorbis audio codec (Ogg and WebM); GStreamer decodes Vorbis with it, not FFmpeg",
+  "license": "BSD-3-Clause",
+  "path": "media/libvorbis"
+ },
+ {
+  "name": "libtheora",
+  "version": "1.2.0",
+  "what": "Theora video codec (Ogg video); GStreamer decodes Theora with it, not FFmpeg",
+  "license": "BSD-3-Clause",
+  "path": "media/libtheora"
+ },
+ {
+  "name": "libogg",
+  "version": "1.3.6",
+  "what": "The Ogg container (Vorbis, Opus and Theora files)",
+  "license": "BSD-3-Clause",
+  "path": "media/libogg"
+ },
+ {
+  "name": "gstreamer",
+  "version": "1.28.10",
+  "what": "GStreamer, the media framework WPE WebKit plays audio and video through",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/gstreamer"
+ },
+ {
+  "name": "ffmpeg",
+  "version": "8.1.4",
+  "what": "Audio and video decoders: H.264, H.265, VP8, VP9, AV1 (dav1d), AAC, MP3, Opus, Vorbis, FLAC and more",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/ffmpeg"
+ },
+ {
+  "name": "dav1d",
+  "version": "1.5.5",
+  "what": "AV1 decoder (FFmpeg decodes AV1 through it)",
+  "license": "BSD-2-Clause",
+  "path": "media/dav1d"
+ },
+ {
+  "name": "seatd",
+  "version": "0.9.3",
+  "what": "libseat: seat access through systemd-logind",
+  "license": "MIT",
+  "path": "graphics/seatd"
+ },
+ {
+  "name": "libxkbregistry",
+  "version": "1.13.2",
+  "what": "Names and descriptions of keyboard layouts, for Wine's Wayland driver",
+  "license": "MIT",
+  "path": "graphics/libxkbregistry"
+ },
+ {
+  "name": "libinput",
+  "version": "1.32.0",
+  "what": "Input device handling for Wayland compositors",
+  "license": "MIT",
+  "path": "graphics/libinput"
+ },
+ {
+  "name": "mtdev",
+  "version": "1.1.7",
+  "what": "Multitouch protocol translation library",
+  "license": "MIT",
+  "path": "graphics/mtdev"
+ },
+ {
+  "name": "libevdev",
+  "version": "1.14.0",
+  "what": "Wrapper library for evdev input devices",
+  "license": "MIT",
+  "path": "graphics/libevdev"
+ },
+ {
+  "name": "kalpa-session",
+  "version": "1",
+  "what": "Kalpa session defaults: PipeWire and WirePlumber per user, Bluetooth, font preferences",
+  "license": "MIT",
+  "path": "graphics/kalpa-session"
+ },
+ {
+  "name": "wireplumber",
+  "version": "0.5.19",
+  "what": "PipeWire session manager",
+  "license": "MIT",
+  "path": "graphics/wireplumber"
+ },
+ {
+  "name": "lua",
+  "version": "5.4.9",
+  "what": "Lua 5.4 (WirePlumber scripts)",
+  "license": "MIT",
+  "path": "graphics/lua"
+ },
+ {
+  "name": "shared-mime-info",
+  "version": "2.5.1",
+  "what": "The freedesktop.org file type database, with its cache built in",
+  "license": "GPL-2.0-or-later",
+  "path": "graphics/shared-mime-info"
+ },
+ {
+  "name": "grim",
+  "version": "1.5.0",
+  "what": "Screenshot tool for Wayland (wlr-screencopy); Gate 4 checks the compositor's screen capture with it",
+  "license": "MIT",
+  "path": "graphics/grim"
+ },
+ {
+  "name": "font-noto-thai",
+  "version": "2.002",
+  "what": "Noto Sans Thai",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-thai"
+ },
+ {
+  "name": "font-noto-sans",
+  "version": "2.015",
+  "what": "Noto Sans: Latin, Greek and Cyrillic",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-sans"
+ },
+ {
+  "name": "font-noto-hebrew",
+  "version": "3.001",
+  "what": "Noto Sans Hebrew",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-hebrew"
+ },
+ {
+  "name": "font-noto-emoji",
+  "version": "2026.09.24",
+  "what": "Noto Color Emoji (Unicode 18)",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-emoji"
+ },
+ {
+  "name": "font-noto-devanagari",
+  "version": "2.007",
+  "what": "Noto Sans Devanagari: Hindi, Marathi, Sanskrit, Nepali",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-devanagari"
+ },
+ {
+  "name": "font-noto-cjk",
+  "version": "2.004",
+  "what": "Noto Sans CJK, regular and bold: Chinese, Japanese and Korean",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-cjk"
+ },
+ {
+  "name": "font-noto-arabic",
+  "version": "2.013",
+  "what": "Noto Sans Arabic: Arabic, Persian, Urdu",
+  "license": "OFL-1.1",
+  "path": "graphics/font-noto-arabic"
+ },
+ {
+  "name": "font-jetbrains-mono",
+  "version": "2.304",
+  "what": "JetBrains Mono: terminal and code typeface",
+  "license": "OFL-1.1",
+  "path": "graphics/font-jetbrains-mono"
+ },
+ {
+  "name": "font-inter",
+  "version": "4.1",
+  "what": "Inter: the interface typeface",
+  "license": "OFL-1.1",
+  "path": "graphics/font-inter"
+ },
+ {
+  "name": "font-geist",
+  "version": "1.10.0",
+  "what": "Geist and Geist Mono: Kalpa's interface and code typefaces",
+  "license": "OFL-1.1",
+  "path": "graphics/font-geist"
+ },
+ {
+  "name": "font-fraunces",
+  "version": "1.000",
+  "what": "Fraunces: the display typeface (desktop clock, headings)",
+  "license": "OFL-1.1",
+  "path": "graphics/font-fraunces"
+ },
+ {
+  "name": "fcft",
+  "version": "3.3.3",
+  "what": "fcft: font loading and glyph rasterisation with FreeType, fontconfig and HarfBuzz",
+  "license": "MIT",
+  "path": "graphics/fcft"
+ },
+ {
+  "name": "tllist",
+  "version": "1.1.0",
+  "what": "tllist: a typed linked list for C (header only; used by fcft and foot)",
+  "license": "MIT",
+  "path": "graphics/tllist"
+ },
+ {
+  "name": "sdl2",
+  "version": "2.32.10",
+  "what": "Controllers, sound and windows for games (SDL 2)",
+  "license": "Zlib",
+  "path": "libs/sdl2"
+ },
+ {
+  "name": "pipewire",
+  "version": "1.6.11",
+  "what": "Audio and video server (PulseAudio, JACK and ALSA clients included)",
+  "license": "MIT",
+  "path": "graphics/pipewire"
+ },
+ {
+  "name": "sbc",
+  "version": "2.2",
+  "what": "Bluetooth SBC audio codec",
+  "license": "GPL-2.0-or-later, LGPL-2.1-or-later",
+  "path": "graphics/sbc"
+ },
+ {
+  "name": "bluez",
+  "version": "5.88",
+  "what": "Bluetooth daemon and tools",
+  "license": "GPL-2.0-or-later, LGPL-2.1-or-later",
+  "path": "graphics/bluez"
+ },
+ {
+  "name": "libxrandr",
+  "version": "1.5.5",
+  "what": "X11 RandR extension library",
+  "license": "MIT",
+  "path": "compat/x11/libxrandr"
+ },
+ {
+  "name": "libxkbcommon",
+  "version": "1.13.2",
+  "what": "Keymap handling for Wayland compositors and clients",
+  "license": "MIT",
+  "path": "graphics/libxkbcommon"
+ },
+ {
+  "name": "xkeyboard-config",
+  "version": "2.48",
+  "what": "Keyboard layouts, models and options",
+  "license": "MIT",
+  "path": "graphics/xkeyboard-config"
+ },
+ {
+  "name": "libxi",
+  "version": "1.8.4",
+  "what": "X11 input extension library",
+  "license": "MIT",
+  "path": "compat/x11/libxi"
+ },
+ {
+  "name": "libxext",
+  "version": "1.3.7",
+  "what": "X11 extensions library",
+  "license": "MIT",
+  "path": "compat/x11/libxext"
+ },
+ {
+  "name": "libxcursor",
+  "version": "1.2.3",
+  "what": "X11 cursor library",
+  "license": "MIT",
+  "path": "compat/x11/libxcursor"
+ },
+ {
+  "name": "libxrender",
+  "version": "0.9.13",
+  "what": "X11 RENDER extension library",
+  "license": "MIT",
+  "path": "compat/x11/libxrender"
+ },
+ {
+  "name": "libxfixes",
+  "version": "6.0.2",
+  "what": "X11 XFIXES extension library",
+  "license": "MIT",
+  "path": "compat/x11/libxfixes"
+ },
+ {
+  "name": "libx11",
+  "version": "1.8.14",
+  "what": "X11 client library (Xlib)",
+  "license": "MIT",
+  "path": "compat/x11/libx11"
+ },
+ {
+  "name": "xtrans",
+  "version": "1.6.0",
+  "what": "X11 transport code (headers)",
+  "license": "MIT",
+  "path": "compat/x11/xtrans"
+ },
+ {
+  "name": "libxcb",
+  "version": "1.17.0",
+  "what": "X11 client library (XCB)",
+  "license": "MIT",
+  "path": "compat/x11/libxcb"
+ },
+ {
+  "name": "xcb-proto",
+  "version": "1.17.0",
+  "what": "X11 protocol descriptions for libxcb",
+  "license": "MIT",
+  "path": "compat/x11/xcb-proto"
+ },
+ {
+  "name": "libxau",
+  "version": "1.0.12",
+  "what": "X11 authorisation",
+  "license": "MIT",
+  "path": "compat/x11/libxau"
+ },
+ {
+  "name": "xorgproto",
+  "version": "2026.1",
+  "what": "X11 protocol headers",
+  "license": "MIT",
+  "path": "compat/x11/xorgproto"
+ },
+ {
+  "name": "libpulse",
+  "version": "17.0",
+  "what": "PulseAudio's client library only (no daemon): apps reach PipeWire through pipewire-pulse",
+  "license": "LGPL-2.1-or-later",
+  "path": "media/libpulse"
+ },
+ {
+  "name": "libsndfile",
+  "version": "1.2.2",
+  "what": "Sound file library (pw-play, pw-record)",
+  "license": "LGPL-2.1-or-later",
+  "path": "graphics/libsndfile"
+ },
+ {
+  "name": "alsa-lib",
+  "version": "1.2.16.1",
+  "what": "ALSA user-space library",
+  "license": "LGPL-2.1-or-later",
+  "path": "graphics/alsa-lib"
+ },
+ {
+  "name": "alsa-ucm-conf",
+  "version": "1.2.16.1",
+  "what": "ALSA use-case profiles for real sound hardware",
+  "license": "BSD-3-Clause",
+  "path": "graphics/alsa-ucm-conf"
+ },
+ {
+  "name": "pango",
+  "version": "1.58.3",
+  "what": "Text layout (GTK4)",
+  "license": "LGPL-2.0-or-later",
+  "path": "libs/pango"
+ },
+ {
+  "name": "harfbuzz",
+  "version": "15.2.0",
+  "what": "Text shaping engine (Devanagari and every other script)",
+  "license": "MIT",
+  "path": "graphics/harfbuzz"
+ },
+ {
+  "name": "cairo",
+  "version": "1.18.6",
+  "what": "2D graphics library (hb-view)",
+  "license": "LGPL-2.1-only, MPL-1.1",
+  "path": "graphics/cairo"
+ },
+ {
+  "name": "pixman",
+  "version": "0.46.4",
+  "what": "Pixel manipulation library (cairo; software rendering)",
+  "license": "MIT",
+  "path": "graphics/pixman"
+ },
+ {
+  "name": "fontconfig",
+  "version": "2.18.4",
+  "what": "Font discovery and configuration",
+  "license": "HPND",
+  "path": "graphics/fontconfig"
+ },
+ {
+  "name": "freetype",
+  "version": "2.15.0",
+  "what": "Font rasterizer",
+  "license": "FTL, GPL-2.0-or-later",
+  "path": "graphics/freetype"
+ },
+ {
+  "name": "libxslt",
+  "version": "1.1.45",
+  "what": "XSLT processor",
+  "license": "MIT",
+  "path": "libs/libxslt"
+ },
+ {
+  "name": "libxmlb",
+  "version": "0.3.30",
+  "what": "Fast lookups in XML (AppStream's catalogues)",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/libxmlb"
+ },
+ {
+  "name": "libwebp",
+  "version": "1.6.0",
+  "what": "WebP images",
+  "license": "BSD-3-Clause",
+  "path": "libs/libwebp"
+ },
+ {
+  "name": "libtiff",
+  "version": "4.7.2",
+  "what": "TIFF images (GTK4 textures)",
+  "license": "libtiff",
+  "path": "libs/libtiff"
+ },
+ {
+  "name": "libsoup",
+  "version": "3.8.2",
+  "what": "HTTP client library (WebKit's network stack)",
+  "license": "LGPL-2.0-or-later",
+  "path": "libs/libsoup"
+ },
+ {
+  "name": "libfyaml",
+  "version": "0.9.6",
+  "what": "YAML reader and writer (AppStream)",
+  "license": "MIT",
+  "path": "libs/libfyaml"
+ },
+ {
+  "name": "libepoxy",
+  "version": "1.5.10",
+  "what": "OpenGL and EGL function loader",
+  "license": "MIT",
+  "path": "libs/libepoxy"
+ },
+ {
+  "name": "mesa",
+  "version": "26.3.1",
+  "what": "OpenGL, EGL, GBM and Vulkan drivers",
+  "license": "MIT",
+  "path": "graphics/mesa"
+ },
+ {
+  "name": "wayland-protocols",
+  "version": "1.50",
+  "what": "Wayland protocol extensions (XML)",
+  "license": "MIT",
+  "path": "graphics/wayland-protocols"
+ },
+ {
+  "name": "vulkan-loader",
+  "version": "1.4.363.0",
+  "what": "Vulkan ICD loader (libvulkan)",
+  "license": "Apache-2.0",
+  "path": "graphics/vulkan-loader"
+ },
+ {
+  "name": "wayland",
+  "version": "1.26.0",
+  "what": "Wayland protocol libraries and wayland-scanner",
+  "license": "MIT",
+  "path": "graphics/wayland"
+ },
+ {
+  "name": "vulkan-headers",
+  "version": "1.4.363.0",
+  "what": "Vulkan API headers and registry",
+  "license": "Apache-2.0",
+  "path": "graphics/vulkan-headers"
+ },
+ {
+  "name": "libdrm",
+  "version": "2.4.134",
+  "what": "Kernel DRM interface library",
+  "license": "MIT",
+  "path": "graphics/libdrm"
+ },
+ {
+  "name": "libelf",
+  "version": "0.197",
+  "what": "Reading and writing ELF files, from elfutils (Mesa's AMD driver loads its shaders with it)",
+  "license": "LGPL-3.0-or-later, GPL-2.0-or-later",
+  "path": "libs/libelf"
+ },
+ {
+  "name": "libarchive",
+  "version": "3.8.12",
+  "what": "Reads and writes tar, zip and other archives",
+  "license": "BSD-2-Clause",
+  "path": "libs/libarchive"
+ },
+ {
+  "name": "lcms2",
+  "version": "2.20",
+  "what": "Colour management (ICC profiles)",
+  "license": "MIT",
+  "path": "libs/lcms2"
+ },
+ {
+  "name": "json-glib",
+  "version": "1.10.8",
+  "what": "JSON for GLib",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/json-glib"
+ },
+ {
+  "name": "graphene",
+  "version": "1.10.8",
+  "what": "Vector and matrix maths (GTK4)",
+  "license": "MIT",
+  "path": "libs/graphene"
+ },
+ {
+  "name": "gpgme",
+  "version": "2.3.1",
+  "what": "GnuPG for programs",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/gpgme"
+ },
+ {
+  "name": "gnutls",
+  "version": "3.8.14",
+  "what": "TLS library (secure connections in Windows programs)",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/gnutls"
+ },
+ {
+  "name": "nettle",
+  "version": "4.0",
+  "what": "Low-level cryptography (GnuTLS)",
+  "license": "LGPL-3.0-or-later, GPL-2.0-or-later",
+  "path": "libs/nettle"
+ },
+ {
+  "name": "libtasn1",
+  "version": "4.21.0",
+  "what": "ASN.1 parser (Web Crypto keys)",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/libtasn1"
+ },
+ {
+  "name": "gnupg",
+  "version": "2.5.25",
+  "what": "OpenPGP signatures: Flatpak checks what it downloads with it",
+  "license": "GPL-3.0-or-later",
+  "path": "libs/gnupg"
+ },
+ {
+  "name": "npth",
+  "version": "1.8",
+  "what": "GnuPG's threads",
+  "license": "LGPL-2.0-or-later",
+  "path": "libs/npth"
+ },
+ {
+  "name": "libksba",
+  "version": "1.9.2",
+  "what": "X.509 certificates for GnuPG",
+  "license": "LGPL-3.0-or-later, GPL-2.0-or-later",
+  "path": "libs/libksba"
+ },
+ {
+  "name": "libgcrypt",
+  "version": "1.12.5",
+  "what": "Cryptography library (Web Crypto)",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/libgcrypt"
+ },
+ {
+  "name": "libassuan",
+  "version": "3.0.2",
+  "what": "How GnuPG's programs talk to each other",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/libassuan"
+ },
+ {
+  "name": "libgpg-error",
+  "version": "1.62",
+  "what": "Error codes for libgcrypt",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/libgpg-error"
+ },
+ {
+  "name": "glib-networking",
+  "version": "2.90.1",
+  "what": "TLS for GLib's network code, through OpenSSL",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/glib-networking"
+ },
+ {
+  "name": "gdk-pixbuf",
+  "version": "2.44.8",
+  "what": "Image loading for GTK",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/gdk-pixbuf"
+ },
+ {
+  "name": "libpng",
+  "version": "1.6.59",
+  "what": "PNG image library",
+  "license": "Libpng",
+  "path": "graphics/libpng"
+ },
+ {
+  "name": "libjpeg-turbo",
+  "version": "3.2.1",
+  "what": "JPEG images",
+  "license": "IJG, BSD-3-Clause, Zlib",
+  "path": "libs/libjpeg-turbo"
+ },
+ {
+  "name": "fribidi",
+  "version": "1.0.18",
+  "what": "Unicode bidirectional text (Arabic, Hebrew)",
+  "license": "LGPL-2.1-or-later",
+  "path": "libs/fribidi"
+ },
+ {
+  "name": "curl",
+  "version": "8.24.0",
+  "what": "HTTP client library and command",
+  "license": "curl",
+  "path": "libs/curl"
+ },
+ {
+  "name": "nghttp2",
+  "version": "1.71.0",
+  "what": "HTTP/2 library",
+  "license": "MIT",
+  "path": "libs/nghttp2"
+ },
+ {
+  "name": "libpsl",
+  "version": "0.23.3",
+  "what": "Public Suffix List (cookie and site boundaries)",
+  "license": "MIT",
+  "path": "libs/libpsl"
+ },
+ {
+  "name": "icu",
+  "version": "79.1",
+  "what": "Unicode and locale support (ICU)",
+  "license": "Unicode-3.0",
+  "path": "libs/icu"
+ },
+ {
+  "name": "brotli",
+  "version": "1.2.1",
+  "what": "Brotli compression (HTTP and WOFF2 fonts)",
+  "license": "MIT",
+  "path": "libs/brotli"
+ },
+ {
+  "name": "xdg-dbus-proxy",
+  "version": "0.1.9",
+  "what": "Filtering D-Bus proxy for sandboxes",
+  "license": "LGPL-2.1-or-later",
+  "path": "core/system/xdg-dbus-proxy"
+ },
+ {
+  "name": "glib",
+  "version": "2.90.1",
+  "what": "GLib, GObject and GIO (BlueZ, WirePlumber, HarfBuzz tools)",
+  "license": "LGPL-2.1-or-later",
+  "path": "graphics/glib"
+ },
+ {
+  "name": "pcre2",
+  "version": "10.49",
+  "what": "Perl-compatible regular expressions (GLib)",
+  "license": "BSD-3-Clause",
+  "path": "graphics/pcre2"
+ },
+ {
+  "name": "wireless-regdb",
+  "version": "2026.09.03",
+  "what": "Wireless regulatory database",
+  "license": "ISC",
+  "path": "core/system/wireless-regdb"
+ },
+ {
+  "name": "unifdef",
+  "version": "2.12",
+  "what": "Removes chosen #if and #ifdef branches from C sources",
+  "license": "BSD-2-Clause",
+  "path": "core/devel/unifdef"
+ },
+ {
+  "name": "tzdata",
+  "version": "2026f",
+  "what": "Time zone database and tools",
+  "license": "Public-Domain",
+  "path": "core/system/tzdata"
+ },
+ {
+  "name": "tar",
+  "version": "1.35",
+  "what": "GNU tar",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/tar"
+ },
+ {
+  "name": "swift",
+  "version": "6.3.3",
+  "what": "The Swift compiler and its Linux standard library",
+  "license": "Apache-2.0 WITH Swift-exception, Apache-2.0 WITH LLVM-exception",
+  "path": "core/devel/swift"
+ },
+ {
+  "name": "sqlite",
+  "version": "3.55.0",
+  "what": "SQL database engine (browser storage)",
+  "license": "blessing",
+  "path": "libs/sqlite"
+ },
+ {
+  "name": "libxml2",
+  "version": "2.15.4",
+  "what": "XML parser",
+  "license": "MIT",
+  "path": "libs/libxml2"
+ },
+ {
+  "name": "spirv-llvm-translator",
+  "version": "23.1.2",
+  "what": "LLVM IR to SPIR-V translator (Mesa's OpenCL C kernels)",
+  "license": "NCSA",
+  "path": "core/devel/spirv-llvm-translator"
+ },
+ {
+  "name": "sed",
+  "version": "4.10",
+  "what": "GNU stream editor",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/sed"
+ },
+ {
+  "name": "ruby",
+  "version": "4.0.10",
+  "what": "Ruby interpreter (WebKit's code generators)",
+  "license": "Ruby, BSD-2-Clause",
+  "path": "core/devel/ruby"
+ },
+ {
+  "name": "libyaml",
+  "version": "0.2.5",
+  "what": "YAML parser (Ruby's psych, which WebKit's code generators read their tables with)",
+  "license": "MIT",
+  "path": "libs/libyaml"
+ },
+ {
+  "name": "python-pyyaml",
+  "version": "6.0.4",
+  "what": "YAML for Python, pure-Python build (Mesa build dependency)",
+  "license": "MIT",
+  "path": "core/devel/python-pyyaml"
+ },
+ {
+  "name": "python-pyparsing",
+  "version": "3.3.4",
+  "what": "Python parsing (Flatpak build dependency)",
+  "license": "MIT",
+  "path": "core/devel/python-pyparsing"
+ },
+ {
+  "name": "python-packaging",
+  "version": "26.3",
+  "what": "Python version parsing (Mesa and GLib build dependency)",
+  "license": "Apache-2.0, BSD-2-Clause",
+  "path": "core/devel/python-packaging"
+ },
+ {
+  "name": "python-mako",
+  "version": "1.4.3",
+  "what": "Mako templates (Mesa build dependency)",
+  "license": "MIT",
+  "path": "core/devel/python-mako"
+ },
+ {
+  "name": "patch",
+  "version": "2.8.1",
+  "what": "GNU patch",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/patch"
+ },
+ {
+  "name": "openssh",
+  "version": "10.6p2",
+  "what": "OpenSSH client and server",
+  "license": "BSD-2-Clause",
+  "path": "core/system/openssh"
+ },
+ {
+  "name": "nasm",
+  "version": "3.02",
+  "what": "x86 assembler (FFmpeg's and dav1d's x86 code)",
+  "license": "BSD-2-Clause",
+  "path": "core/devel/nasm"
+ },
+ {
+  "name": "mingw-w64",
+  "version": "14.0.0",
+  "what": "Windows headers and libraries, 32- and 64-bit, for building Windows programs with Kalpa's clang",
+  "license": "ZPL-2.1, LGPL-2.1-or-later, Apache-2.0 WITH LLVM-exception",
+  "path": "core/devel/mingw-w64"
+ },
+ {
+  "name": "lld",
+  "version": "23.1.6",
+  "what": "LLVM's linkers: ld.lld (ELF) and ld64.lld (Mach-O, for Anuvad's Mac libraries;",
+  "license": "Apache-2.0 WITH LLVM-exception",
+  "path": "core/devel/lld"
+ },
+ {
+  "name": "llvm",
+  "version": "23.1.6",
+  "what": "LLVM and clang as shared libraries (Mesa's llvmpipe, radeonsi and OpenCL C kernels)",
+  "license": "Apache-2.0 WITH LLVM-exception",
+  "path": "core/devel/llvm"
+ },
+ {
+  "name": "linux-rpi",
+  "version": "7.3.y.20261121",
+  "what": "Raspberry Pi kernel (raspberrypi/linux rpi-7.3.y) for the Pi 5, with device trees",
+  "license": "GPL-2.0-only",
+  "path": "core/kernel/linux-rpi"
+ },
+ {
+  "name": "linux-firmware",
+  "version": "20261019",
+  "what": "Firmware for network chips (Raspberry Pi, Realtek, Intel) and, on PCs, for graphics and the gaming handhelds",
+  "license": "linux-firmware",
+  "path": "core/system/linux-firmware"
+ },
+ {
+  "name": "linux",
+  "version": "7.3.5",
+  "what": "Linux kernel for PCs (x86_64) and generic ARM (UEFI)",
+  "license": "GPL-2.0-only",
+  "path": "core/kernel/linux"
+ },
+ {
+  "name": "libseccomp",
+  "version": "2.6.2",
+  "what": "System call filters (the browser's sandbox)",
+  "license": "LGPL-2.1-only",
+  "path": "core/system/libseccomp"
+ },
+ {
+  "name": "kalpad",
+  "version": "0.1.0",
+  "what": "Kalpa system daemon: A/B updates, boot health checks, problem reports, /etc merge",
+  "license": "MIT, Apache-2.0",
+  "path": "core/system/kalpad"
+ },
+ {
+  "name": "kalpa-base",
+  "version": "1",
+  "what": "Kalpa defaults: PAM, networkd, presets, first-boot repart, shell profile, update and report units",
+  "license": "MIT",
+  "path": "core/system/kalpa-base"
+ },
+ {
+  "name": "iwd",
+  "version": "3.12",
+  "what": "Wi-Fi daemon (iwctl, iwmon)",
+  "license": "LGPL-2.1-or-later",
+  "path": "core/system/iwd"
+ },
+ {
+  "name": "iputils",
+  "version": "20250605",
+  "what": "ping, tracepath and arping",
+  "license": "BSD-3-Clause, GPL-2.0-or-later",
+  "path": "core/system/iputils"
+ },
+ {
+  "name": "iproute2",
+  "version": "7.3.0",
+  "what": "ip, ss, tc and friends",
+  "license": "GPL-2.0-or-later",
+  "path": "core/system/iproute2"
+ },
+ {
+  "name": "gzip",
+  "version": "1.15",
+  "what": "GNU gzip",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/gzip"
+ },
+ {
+  "name": "grep",
+  "version": "3.12",
+  "what": "GNU grep",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/grep"
+ },
+ {
+  "name": "go",
+  "version": "1.27.5",
+  "what": "The Go programming language: compiler, tools and standard library",
+  "license": "BSD-3-Clause",
+  "path": "core/devel/go"
+ },
+ {
+  "name": "glslang",
+  "version": "16.6.0",
+  "what": "GLSL/HLSL to SPIR-V compiler (Mesa's internal shaders)",
+  "license": "BSD-3-Clause, Apache-2.0",
+  "path": "core/devel/glslang"
+ },
+ {
+  "name": "spirv-tools",
+  "version": "2026.4",
+  "what": "SPIR-V optimizer, validator and assembler",
+  "license": "Apache-2.0",
+  "path": "core/devel/spirv-tools"
+ },
+ {
+  "name": "spirv-headers",
+  "version": "1.4.363.0",
+  "what": "SPIR-V headers and grammar",
+  "license": "MIT",
+  "path": "core/devel/spirv-headers"
+ },
+ {
+  "name": "glibc-locales",
+  "version": "2.44",
+  "what": "Compiled C.UTF-8 and en_US.UTF-8 locales",
+  "license": "LGPL-2.1-or-later",
+  "path": "core/system/glibc-locales"
+ },
+ {
+  "name": "fuse3",
+  "version": "3.18.3",
+  "what": "FUSE's library and fusermount3, which lets a user mount a file system served by a program (Anuvad's Mac disk images",
+  "license": "LGPL-2.1-only, GPL-2.0-only",
+  "path": "core/system/fuse3"
+ },
+ {
+  "name": "findutils",
+  "version": "4.11.0",
+  "what": "GNU find and xargs",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/findutils"
+ },
+ {
+  "name": "filesystem",
+  "version": "1",
+  "what": "Build roots only: top-level symlinks into /usr and a minimal /etc",
+  "license": "CC0-1.0",
+  "path": "core/base/filesystem"
+ },
+ {
+  "name": "file",
+  "version": "5.48",
+  "what": "File type detection and libmagic",
+  "license": "BSD-2-Clause",
+  "path": "core/base/file"
+ },
+ {
+  "name": "erofs-utils",
+  "version": "1.9.4",
+  "what": "EROFS file system tools",
+  "license": "GPL-2.0-or-later",
+  "path": "core/system/erofs-utils"
+ },
+ {
+  "name": "libtool",
+  "version": "2.6.2",
+  "what": "GNU Libtool",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/libtool"
+ },
+ {
+  "name": "ed",
+  "version": "1.22.6",
+  "what": "GNU ed, the line editor",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/ed"
+ },
+ {
+  "name": "e2fsprogs",
+  "version": "1.47.4",
+  "what": "ext2/3/4 file system tools",
+  "license": "GPL-2.0-only",
+  "path": "core/system/e2fsprogs"
+ },
+ {
+  "name": "diffutils",
+  "version": "3.12",
+  "what": "GNU diff, cmp and friends",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/diffutils"
+ },
+ {
+  "name": "dbus",
+  "version": "1.16.4",
+  "what": "D-Bus message bus and libdbus",
+  "license": "AFL-2.1, GPL-2.0-or-later",
+  "path": "core/system/dbus"
+ },
+ {
+  "name": "systemd",
+  "version": "262.2",
+  "what": "System and service manager, udev, networkd, resolved, systemd-boot",
+  "license": "LGPL-2.1-or-later, GPL-2.0-or-later",
+  "path": "core/system/systemd"
+ },
+ {
+  "name": "python-pyelftools",
+  "version": "0.33",
+  "what": "ELF parsing in Python (systemd-boot build dependency)",
+  "license": "Unlicense",
+  "path": "core/devel/python-pyelftools"
+ },
+ {
+  "name": "python-jinja2",
+  "version": "3.1.6",
+  "what": "Jinja2 templates (systemd build dependency)",
+  "license": "BSD-3-Clause",
+  "path": "core/devel/python-jinja2"
+ },
+ {
+  "name": "python-markupsafe",
+  "version": "3.0.4",
+  "what": "MarkupSafe (pure-Python build)",
+  "license": "BSD-3-Clause",
+  "path": "core/devel/python-markupsafe"
+ },
+ {
+  "name": "lz4",
+  "version": "1.11.1",
+  "what": "LZ4 compression",
+  "license": "BSD-2-Clause, GPL-2.0-or-later",
+  "path": "core/system/lz4"
+ },
+ {
+  "name": "kmod",
+  "version": "34",
+  "what": "Kernel module tools and libkmod",
+  "license": "LGPL-2.1-or-later, GPL-2.0-or-later",
+  "path": "core/system/kmod"
+ },
+ {
+  "name": "gperf",
+  "version": "3.3",
+  "what": "Perfect hash function generator",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/gperf"
+ },
+ {
+  "name": "cryptsetup",
+  "version": "2.8.8",
+  "what": "libcryptsetup and the cryptsetup/veritysetup tools (dm-verity for /usr, later LUKS)",
+  "license": "GPL-2.0-or-later, LGPL-2.1-or-later",
+  "path": "core/system/cryptsetup"
+ },
+ {
+  "name": "popt",
+  "version": "1.19",
+  "what": "Command-line option parsing library (cryptsetup's tools)",
+  "license": "MIT",
+  "path": "core/system/popt"
+ },
+ {
+  "name": "lvm2",
+  "version": "2.03.44",
+  "what": "libdevmapper and dmsetup from LVM2 (device-mapper for dm-verity)",
+  "license": "GPL-2.0-only, LGPL-2.1-only",
+  "path": "core/system/lvm2"
+ },
+ {
+  "name": "json-c",
+  "version": "0.19",
+  "what": "JSON library in C (cryptsetup's LUKS2 and token metadata)",
+  "license": "MIT",
+  "path": "core/system/json-c"
+ },
+ {
+  "name": "coreutils",
+  "version": "9.12",
+  "what": "GNU core utilities",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/coreutils"
+ },
+ {
+  "name": "cbindgen",
+  "version": "0.29.4",
+  "what": "C headers from Rust code (Mesa's NVK)",
+  "license": "MPL-2.0",
+  "path": "core/devel/cbindgen"
+ },
+ {
+  "name": "ca-certificates",
+  "version": "2026.11.05",
+  "what": "Mozilla CA certificate bundle",
+  "license": "MPL-2.0",
+  "path": "core/system/ca-certificates"
+ },
+ {
+  "name": "bubblewrap",
+  "version": "0.13.1",
+  "what": "Unprivileged sandboxes (web content, Flatpak)",
+  "license": "LGPL-2.0-or-later",
+  "path": "core/system/bubblewrap"
+ },
+ {
+  "name": "pkgconf",
+  "version": "3.0.11",
+  "what": "Package compiler and linker metadata; also pkg-config",
+  "license": "ISC",
+  "path": "core/base/pkgconf"
+ },
+ {
+  "name": "libcap",
+  "version": "2.78",
+  "what": "POSIX capabilities library",
+  "license": "BSD-3-Clause, GPL-2.0-only",
+  "path": "core/system/libcap"
+ },
+ {
+  "name": "btrfs-progs",
+  "version": "7.3",
+  "what": "Btrfs file system tools",
+  "license": "GPL-2.0-only",
+  "path": "core/system/btrfs-progs"
+ },
+ {
+  "name": "zstd",
+  "version": "1.5.7",
+  "what": "Zstandard compression",
+  "license": "BSD-3-Clause, GPL-2.0-only",
+  "path": "core/base/zstd"
+ },
+ {
+  "name": "util-linux",
+  "version": "2.42.4",
+  "what": "Core system utilities and libmount/libblkid/libfdisk",
+  "license": "GPL-2.0-or-later",
+  "path": "core/system/util-linux"
+ },
+ {
+  "name": "linux-pam",
+  "version": "1.7.3",
+  "what": "Pluggable authentication modules",
+  "license": "BSD-3-Clause, GPL-2.0-or-later",
+  "path": "core/system/linux-pam"
+ },
+ {
+  "name": "meson",
+  "version": "1.12.1",
+  "what": "Meson build system (single-file zipapp)",
+  "license": "Apache-2.0",
+  "path": "core/devel/meson"
+ },
+ {
+  "name": "flex",
+  "version": "2.7.3",
+  "what": "Fast lexical analyser generator",
+  "license": "BSD-2-Clause",
+  "path": "core/devel/flex"
+ },
+ {
+  "name": "libxcrypt",
+  "version": "4.5.2",
+  "what": "Password hashing library (libcrypt)",
+  "license": "LGPL-2.1-or-later",
+  "path": "core/system/libxcrypt"
+ },
+ {
+  "name": "lzo",
+  "version": "2.10",
+  "what": "LZO compression library",
+  "license": "GPL-2.0-or-later",
+  "path": "core/system/lzo"
+ },
+ {
+  "name": "bindgen",
+  "version": "0.73.2",
+  "what": "Rust FFI bindings generator (Mesa's NVK and Panfrost compilers)",
+  "license": "BSD-3-Clause",
+  "path": "core/devel/bindgen"
+ },
+ {
+  "name": "rust",
+  "version": "1.100.0",
+  "what": "Rust compiler, standard library, cargo, clippy and rustfmt",
+  "license": "MIT, Apache-2.0",
+  "path": "core/devel/rust"
+ },
+ {
+  "name": "ninja",
+  "version": "1.13.2",
+  "what": "Small, fast build system",
+  "license": "Apache-2.0",
+  "path": "core/devel/ninja"
+ },
+ {
+  "name": "python",
+  "version": "3.15.2",
+  "what": "Python 3",
+  "license": "PSF-2.0",
+  "path": "core/devel/python"
+ },
+ {
+  "name": "xz",
+  "version": "5.8.4",
+  "what": "XZ/LZMA compression",
+  "license": "0BSD, GPL-2.0-or-later",
+  "path": "core/base/xz"
+ },
+ {
+  "name": "readline",
+  "version": "8.3",
+  "what": "GNU line-editing library",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/readline"
+ },
+ {
+  "name": "expat",
+  "version": "2.10.0",
+  "what": "XML parser library",
+  "license": "MIT",
+  "path": "core/devel/expat"
+ },
+ {
+  "name": "bzip2",
+  "version": "1.0.8",
+  "what": "Bzip2 compression",
+  "license": "bzip2-1.0.6",
+  "path": "core/base/bzip2"
+ },
+ {
+  "name": "libffi",
+  "version": "3.8.1",
+  "what": "Foreign function interface library",
+  "license": "MIT",
+  "path": "core/devel/libffi"
+ },
+ {
+  "name": "cmake",
+  "version": "4.5.1",
+  "what": "Cross-platform build system generator",
+  "license": "BSD-3-Clause",
+  "path": "core/devel/cmake"
+ },
+ {
+  "name": "openssl",
+  "version": "4.1.0",
+  "what": "TLS and cryptography library",
+  "license": "Apache-2.0",
+  "path": "core/devel/openssl"
+ },
+ {
+  "name": "zlib",
+  "version": "1.4",
+  "what": "Deflate compression library",
+  "license": "Zlib",
+  "path": "core/base/zlib"
+ },
+ {
+  "name": "bash",
+  "version": "5.3",
+  "what": "GNU Bourne-again shell; also /usr/bin/sh",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/bash"
+ },
+ {
+  "name": "ncurses",
+  "version": "6.6",
+  "what": "Terminal handling library (wide-character)",
+  "license": "X11",
+  "path": "core/base/ncurses"
+ },
+ {
+  "name": "automake",
+  "version": "1.20",
+  "what": "GNU Automake",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/automake"
+ },
+ {
+  "name": "autoconf",
+  "version": "2.73",
+  "what": "GNU Autoconf",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/autoconf"
+ },
+ {
+  "name": "gcc",
+  "version": "16.2.0",
+  "what": "Stage 1: native GNU C/C++ compiler",
+  "license": "GPL-3.0-or-later, GCC-exception-3.1",
+  "path": "core/toolchain/gcc"
+ },
+ {
+  "name": "mpc",
+  "version": "1.4.1",
+  "what": "Multiple-precision complex arithmetic library",
+  "license": "LGPL-3.0-or-later",
+  "path": "core/toolchain/mpc"
+ },
+ {
+  "name": "mpfr",
+  "version": "4.2.2",
+  "what": "Multiple-precision floating-point library",
+  "license": "LGPL-3.0-or-later",
+  "path": "core/toolchain/mpfr"
+ },
+ {
+  "name": "gmp",
+  "version": "6.3.0",
+  "what": "GNU multiple-precision arithmetic library",
+  "license": "LGPL-3.0-or-later, GPL-2.0-or-later",
+  "path": "core/toolchain/gmp"
+ },
+ {
+  "name": "binutils",
+  "version": "2.47",
+  "what": "Stage 1: native assembler, linker and binary tools",
+  "license": "GPL-3.0-or-later",
+  "path": "core/toolchain/binutils"
+ },
+ {
+  "name": "bison",
+  "version": "3.8.2",
+  "what": "GNU Bison parser generator",
+  "license": "GPL-3.0-or-later",
+  "path": "core/devel/bison"
+ },
+ {
+  "name": "perl",
+  "version": "5.44.0",
+  "what": "Perl 5",
+  "license": "Artistic-1.0-Perl, GPL-1.0-or-later",
+  "path": "core/devel/perl"
+ },
+ {
+  "name": "m4",
+  "version": "1.4.21",
+  "what": "GNU m4 macro processor",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/m4"
+ },
+ {
+  "name": "glibc",
+  "version": "2.44",
+  "what": "GNU C library",
+  "license": "LGPL-2.1-or-later, GPL-2.0-or-later",
+  "path": "core/toolchain/glibc"
+ },
+ {
+  "name": "gawk",
+  "version": "5.4.2",
+  "what": "GNU awk",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/gawk"
+ },
+ {
+  "name": "cross-gcc-pass1",
+  "version": "16.2.0",
+  "what": "Stage 0: C-only cross GCC without a libc, used once to build glibc",
+  "license": "GPL-3.0-or-later",
+  "path": "core/toolchain/stage0/cross-gcc-pass1"
+ },
+ {
+  "name": "cross-binutils",
+  "version": "2.47",
+  "what": "Stage 0: binutils for the target, running on the build host (/tools)",
+  "license": "GPL-3.0-or-later",
+  "path": "core/toolchain/stage0/cross-binutils"
+ },
+ {
+  "name": "make",
+  "version": "4.4.1",
+  "what": "GNU make",
+  "license": "GPL-3.0-or-later",
+  "path": "core/base/make"
+ },
+ {
+  "name": "cross-gcc",
+  "version": "16.2.0",
+  "what": "Stage 0: C/C++ cross GCC against our glibc, running on the build host (/tools)",
+  "license": "GPL-3.0-or-later",
+  "path": "core/toolchain/stage0/cross-gcc"
+ },
+ {
+  "name": "linux-headers",
+  "version": "6.18.64",
+  "what": "Linux kernel headers for userspace (/usr/include)",
+  "license": "GPL-2.0-only WITH Linux-syscall-note",
+  "path": "core/toolchain/linux-headers"
+ }
+]
