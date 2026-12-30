@@ -29,10 +29,12 @@ start needs right-click ▸ Open.
   file, with cherry-pick and revert. Changes side by side or in one column, Accept Current / Incoming / Both on conflicts, and
   who wrote a line (`Git: Show Line Authors`).
 - **Panel** with Problems, Output (Git, language servers and the app itself), Debug Console and Terminal.
-- **Debugger** for Rust, C, C++, Swift, Go and Python. F5 starts the open file, project or a `.vscode/launch.json` entry; F9 or
+- **Debugger** for Rust, C, C++, Swift, Go, Python, JavaScript and TypeScript. F5 starts the open file, project or a `.vscode/launch.json` entry; F9 or
   a click beside the line number sets a breakpoint, and a right-click there adds a condition or a log message. F10 steps over,
   F11 into and ⇧F11 out (macOS uses F11 for Show Desktop until that is turned off in its settings). Rust, C, C++ and Swift need
   Xcode's command line tools; for Go and Python the app offers to download a debugger.
+  JavaScript and TypeScript run in your own Node or Deno, and nothing more is needed. Web pages, Bun and worker
+  threads can't be debugged yet.
 - **Tasks** from `.vscode/tasks.json` or a `.code-workspace` file, and ones found in Cargo, Go, Swift, make and npm projects.
   ⇧⌘B builds. They run in the terminal, and errors from the usual compilers go to Problems. `dependsOn`, inputs, variables,
   background tasks and `preLaunchTask` work. Tasks set to run when a folder opens don't start by themselves, and task types

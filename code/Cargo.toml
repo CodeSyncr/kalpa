@@ -28,6 +28,7 @@ sha2 = "0.11"
 similar = "2"
 base64 = "0.22"
 unicode-segmentation = "1"
+libc = "0.2"
 
 [features]
 # Lets KALPA_CODE_SHOT save the window as a picture, for tests.

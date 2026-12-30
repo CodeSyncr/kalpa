@@ -1,5 +1,5 @@
-//! The Debug Adapter Protocol, and what to run for each language: Apple's lldb-dap, Delve and debugpy. None of them need Node.
-use crate::{config, tools::{self, Tool}, workspace::name_of};
+//! The Debug Adapter Protocol, and what to run for each language: Apple's lldb-dap, Delve, debugpy, and for JavaScript our own. None of them need Node.
+use crate::{cdp, config, tools::{self, Tool}, workspace::name_of};
 use futures::channel::oneshot;
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, io::{BufRead, BufReader, Write}, net::TcpStream, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicI64, Ordering}}, time::Duration};
@@ -7,15 +7,27 @@ use std::{collections::HashMap, io::{BufRead, BufReader, Write}, net::TcpStream,
 pub enum Said { Event(String, Value), /// The adapter wants something from the app.
     Ask(i64, String, Value), Text(String), Gone }
 type Answer = Result<Value, String>;
-type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Answer>>>>;
+pub type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Answer>>>>;
 /// A program being built, so that it can be called off.
 pub type Building = Arc<Mutex<Option<Child>>>;
 
-pub struct Client { tx: std::sync::mpsc::Sender<Value>, pending: Pending, next: AtomicI64, child: Mutex<Child> }
+pub struct Client { tx: Box<dyn Fn(Value) -> bool + Send + Sync>, pending: Pending, next: AtomicI64, end: Mutex<End> }
+/// What has to be gone before the client is: a program, or a thread of ours.
+enum End { Program(Child), Thread(std::sync::mpsc::Receiver<()>) }
 
 impl Client {
+    pub fn start(how: How, said: impl Fn(Said) + Clone + Send + Sync + 'static) -> anyhow::Result<Client> { match how { How::Adapter(cmd, tcp) => Self::adapter(cmd, tcp, said), How::Ours(plan) => Ok(Self::ours(plan, said)) } }
+    /// JavaScript, which needs no adapter but us.
+    fn ours(plan: cdp::Plan, said: impl Fn(Said) + Send + Sync + 'static) -> Client {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done, end) = std::sync::mpsc::channel();
+        let (pending, t): (Pending, _) = (Default::default(), tx.clone());
+        let p = pending.clone();
+        std::thread::spawn(move || { cdp::run(plan, t, rx, p, Arc::new(said)); let _ = done.send(()); });
+        Client { tx: Box::new(move |v| tx.send(cdp::In::Ask(v)).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Thread(end)) }
+    }
     /// Starts an adapter. With `tcp` it prints the port it listens on, which is how Delve does it.
-    pub fn start(mut cmd: Command, tcp: bool, said: impl Fn(Said) + Clone + Send + 'static) -> anyhow::Result<Client> {
+    fn adapter(mut cmd: Command, tcp: bool, said: impl Fn(Said) + Clone + Send + 'static) -> anyhow::Result<Client> {
         let mut child = cmd.stdin(if tcp { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let err = child.stderr.take().unwrap();
         let s = said.clone();
@@ -52,25 +64,26 @@ impl Client {
             p.lock().unwrap().clear();
             said(Said::Gone);
         });
-        Ok(Client { tx, pending, next: AtomicI64::new(1), child: Mutex::new(child) })
+        Ok(Client { tx: Box::new(move |v| tx.send(v).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Program(child)) })
     }
     pub fn ask(&self, command: &str, arguments: Value) -> impl Future<Output = Answer> + use<> {
         let seq = self.next.fetch_add(1, Ordering::Relaxed);
         let (s, r) = oneshot::channel();
         self.pending.lock().unwrap().insert(seq, s);
-        if self.tx.send(json!({"seq": seq, "type": "request", "command": command, "arguments": arguments})).is_err() { self.pending.lock().unwrap().remove(&seq); }
+        if !(self.tx)(json!({"seq": seq, "type": "request", "command": command, "arguments": arguments})) { self.pending.lock().unwrap().remove(&seq); }
         async move { r.await.unwrap_or_else(|_| Err("the debugger has stopped".into())) }
     }
     pub fn answer(&self, to: i64, command: &str, ok: bool) {
         let seq = self.next.fetch_add(1, Ordering::Relaxed);
-        let _ = self.tx.send(json!({"seq": seq, "type": "response", "request_seq": to, "command": command, "success": ok, "body": {}}));
+        let _ = (self.tx)(json!({"seq": seq, "type": "response", "request_seq": to, "command": command, "success": ok, "body": {}}));
     }
 }
 impl Drop for Client {
     fn drop(&mut self) {
         // The program being debugged must not outlive the app, so the adapter gets a moment to end it.
         drop(self.ask("disconnect", json!({"terminateDebuggee": true})));
-        let mut c = self.child.lock().unwrap();
+        let mut end = self.end.lock().unwrap();
+        let c = match &mut *end { End::Program(c) => c, End::Thread(r) => { let _ = r.recv_timeout(Duration::from_millis(900)); return; } };
         for _ in 0..40 { if !matches!(c.try_wait(), Ok(None)) { return; } std::thread::sleep(Duration::from_millis(20)); }
         let _ = c.kill();
         let _ = c.wait();
@@ -83,7 +96,7 @@ fn failure(m: &Value) -> String {
     t.trim().trim_start_matches("error: ").into()
 }
 /// Hands on text as it comes, in whole lines when they come that fast.
-fn pour(mut r: impl std::io::Read, f: impl Fn(String)) {
+pub fn pour(mut r: impl std::io::Read, f: impl Fn(String)) {
     let (mut b, mut rest) = ([0u8; 8192], vec![]);
     while let Ok(n) = r.read(&mut b) {
         if n == 0 { break; }
@@ -101,9 +114,11 @@ fn pour(mut r: impl std::io::Read, f: impl Fn(String)) {
 pub enum No { Need(&'static Tool), Because(String) }
 impl<E: std::fmt::Display> From<E> for No { fn from(e: E) -> Self { No::Because(e.to_string()) } }
 
-pub struct Ready { pub cmd: Command, pub tcp: bool, pub kind: Kind, pub attach: bool, pub args: Value, pub temp: Option<PathBuf> }
+/// A program that is the adapter, with whether it listens on a port, or our own.
+pub enum How { Adapter(Command, bool), Ours(cdp::Plan) }
+pub struct Ready { pub how: How, pub kind: Kind, pub attach: bool, pub args: Value, pub temp: Option<PathBuf> }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Native, Go, Python }
+pub enum Kind { Native, Go, Python, Js }
 
 /// Which debugger a `type` in launch.json means. VS Code has had several names for each.
 pub fn kind(t: &str) -> Result<Kind, String> {
@@ -111,9 +126,11 @@ pub fn kind(t: &str) -> Result<Kind, String> {
         "lldb" | "lldb-dap" | "lldb-vscode" | "cppdbg" | "swift" | "swift-lldb" | "codelldb" => Kind::Native,
         "go" | "delve" => Kind::Go,
         "python" | "debugpy" => Kind::Python,
-        "node" | "pwa-node" | "chrome" | "pwa-chrome" | "msedge" | "pwa-msedge" | "extensionHost" | "node-terminal" => return Err("Debugging JavaScript needs Node, which Kalpa Code doesn't use.".into()),
+        "node" | "pwa-node" | "node-terminal" | "deno" => Kind::Js,
+        "chrome" | "pwa-chrome" | "msedge" | "pwa-msedge" | "firefox" => return Err("Web pages can't be debugged here yet. Kalpa Code can debug JavaScript and TypeScript that run in Node or Deno.".into()),
+        "extensionHost" => return Err("VS Code extensions can't be debugged here.".into()),
         "" => return Err("This configuration has no \"type\".".into()),
-        t => return Err(format!("Kalpa Code can't debug \"{t}\". It can debug Rust, C, C++, Swift, Go and Python.")),
+        t => return Err(format!("Kalpa Code can't debug \"{t}\". It can debug Rust, C, C++, Swift, Go, Python, JavaScript and TypeScript.")),
     })
 }
 
@@ -129,7 +146,15 @@ pub fn guess(file: Option<&Path>, lang: &str, roots: &[PathBuf]) -> Result<Value
             "c" | "cpp" | "swift" if up(dir, "Package.swift").is_none() => return cfg(json!({"name": name_of(f), "type": "lldb", "request": "launch", "compile": s})),
             "python" => return cfg(json!({"name": name_of(f), "type": "debugpy", "request": "launch", "program": s})),
             "go" => return cfg(json!({"name": if s.ends_with("_test.go") { format!("Tests in {}", name_of(dir)) } else { name_of(dir) }, "type": "go", "request": "launch", "mode": if s.ends_with("_test.go") { "test" } else { "debug" }, "program": dir.display().to_string()})),
-            "javascript" | "typescript" | "javascriptreact" | "typescriptreact" => return Err(kind("node").unwrap_err()),
+            "javascript" | "typescript" | "javascriptreact" | "typescriptreact" => {
+                let (deno, node) = (up(dir, "deno.json").or(up(dir, "deno.jsonc")), up(dir, "package.json"));
+                // The nearer of the two says whose it is.
+                let ours = match (deno, node) { (Some(d), Some(n)) => d.starts_with(n), (Some(_), None) => true, _ => config::which("node").is_none() && config::which("deno").is_some() };
+                let mut c = json!({"name": name_of(f), "type": "node", "request": "launch", "program": s});
+                if ours { c["runtimeExecutable"] = json!("deno"); }
+                if let Some(d) = if ours { deno } else { node } { c["cwd"] = json!(d); }
+                return cfg(c);
+            }
             _ => {}
         }
     }
@@ -137,8 +162,12 @@ pub fn guess(file: Option<&Path>, lang: &str, roots: &[PathBuf]) -> Result<Value
         if r.join("Cargo.toml").is_file() { return cargo(r, None); }
         if r.join("go.mod").is_file() && r.join("main.go").is_file() { return cfg(json!({"name": name_of(r), "type": "go", "request": "launch", "mode": "debug", "program": r.display().to_string()})); }
         if let Some(p) = ["main.py", "app.py"].iter().map(|n| r.join(n)).find(|p| p.is_file()) { return cfg(json!({"name": name_of(&p), "type": "debugpy", "request": "launch", "program": p.display().to_string()})); }
+        if let Some(p) = config::read_jsonc(&r.join("package.json")) {
+            if let Some(n) = ["dev", "start"].iter().find(|n| p["scripts"][**n].is_string()) { return cfg(json!({"name": format!("npm run {n}"), "type": "node", "request": "launch", "runtimeExecutable": "npm", "runtimeArgs": ["run", n], "cwd": r})); }
+            if let Some(m) = p["main"].as_str().map(|m| r.join(m)).filter(|m| m.is_file()) { return cfg(json!({"name": name_of(&m), "type": "node", "request": "launch", "program": m, "cwd": r})); }
+        }
     }
-    Err("Open the file you want to debug, or add a launch.json. Kalpa Code can debug Rust, C, C++, Swift, Go and Python.".into())
+    Err("Open the file you want to debug, or add a launch.json. Kalpa Code can debug Rust, C, C++, Swift, Go, Python, JavaScript and TypeScript.".into())
 }
 
 /// Asks cargo what the package builds, and picks the program the file belongs to.
@@ -231,6 +260,7 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
     let env = vars(c);
     let own = |n: &str| tools::find(n).ok_or_else(|| No::Need(tools::TOOLS.iter().find(|t| t.name == n).unwrap()));
     match kind {
+        Kind::Js => script(c, root, &cwd, env, say),
         Kind::Native => {
             let dap = lldb()?;
             let mut temp = None;
@@ -255,7 +285,7 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
             if a.remove("console").is_some_and(|v| v == "integratedTerminal") || a.remove("terminal").is_some_and(|v| v == "integrated") { a.insert("runInTerminal".into(), json!(true)); }
             // With these, a Vec or a String shows what is in it instead of its pointers.
             if let Some(p) = rust_views() { let q = p.display().to_string(); let mut v = a.get("preRunCommands").and_then(Value::as_array).cloned().unwrap_or_default(); v.insert(0, json!(format!("command script import \"{q}\""))); a.insert("preRunCommands".into(), json!(v)); }
-            Ok(Ready { cmd: config::command(dap), tcp: false, kind, attach, args: Value::Object(a), temp })
+            Ok(Ready { how: How::Adapter(config::command(dap), false), kind, attach, args: Value::Object(a), temp })
         }
         Kind::Go => {
             if config::which("go").is_none() { return Err(No::Because("Debugging Go needs Go itself, which isn't installed.".into())); }
@@ -279,7 +309,7 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
             }
             if !env.is_empty() { a.insert("env".into(), Value::Object(env)); }
             a.remove("console");
-            Ok(Ready { cmd, tcp: true, kind, attach, args: Value::Object(a), temp })
+            Ok(Ready { how: How::Adapter(cmd, true), kind, attach, args: Value::Object(a), temp })
         }
         Kind::Python => {
             let init = own("debugpy")?;
@@ -295,9 +325,112 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
             let mut cmd = config::command(&py);
             // The folder that holds the adapter runs as a program.
             cmd.arg(init.parent().unwrap_or(&init)).env("PYTHONDONTWRITEBYTECODE", "1");
-            Ok(Ready { cmd, tcp: false, kind, attach, args: Value::Object(a), temp: None })
+            Ok(Ready { how: How::Adapter(cmd, false), kind, attach, args: Value::Object(a), temp: None })
         }
     }
+}
+
+/// A program in Node or Deno, started so that it waits for us.
+fn script(c: &Value, root: &Path, cwd: &Path, env: Map<String, Value>, say: &(impl Fn(String) + Sync)) -> Result<Ready, No> {
+    let text = |k: &str| c[k].as_str().filter(|s| !s.is_empty());
+    let list = |k: &str| -> Vec<String> { match &c[k] { Value::String(s) => s.split_whitespace().map(String::from).collect(), v => v.as_array().into_iter().flatten().map(|x| x.as_str().map_or_else(|| x.to_string(), String::from)).collect() } };
+    let mut plan = cdp::Plan { root: root.into(), maps: c["sourceMaps"] != false, skip: list("skipFiles").iter().filter(|s| !s.starts_with("<node_internals>")).map(|s| pattern(s)).collect(), ..Default::default() };
+    let done = |plan, temp, attach| Ok(Ready { how: How::Ours(plan), kind: Kind::Js, attach, args: json!({}), temp });
+    if c["request"] == "attach" {
+        if !c["processId"].is_null() { return Err(No::Because("Attaching by process isn't supported. Start the program with --inspect and give its \"port\", which is 9229 unless you chose another.".into())); }
+        let port = c["port"].as_u64().or_else(|| text("port")?.parse().ok()).unwrap_or(9229) as u16;
+        plan.port = Some((text("address").filter(|a| *a != "localhost").unwrap_or("127.0.0.1").into(), port));
+        return done(plan, None, true);
+    }
+    if !cwd.is_dir() { return Err(No::Because(format!("The folder {} doesn't exist.", cwd.display()))); }
+    let shell = c["type"] == "node-terminal";
+    let name = if shell { "/bin/zsh" } else { text("runtimeExecutable").unwrap_or(if c["type"] == "deno" { "deno" } else { "node" }) };
+    let base = name_of(Path::new(name));
+    let exe = if name.contains('/') { Some(cwd.join(name)).filter(|p| p.is_file()) } else { cwd.ancestors().map(|d| d.join("node_modules/.bin").join(name)).find(|p| p.is_file()).or_else(|| config::which(name)) };
+    let exe = exe.ok_or_else(|| No::Because(match &*base { "node" => "Running JavaScript needs Node or Deno, and Node isn't installed. Kalpa Code itself uses neither.".into(), b => format!("{b} isn't installed.") }))?;
+    if matches!(&*base, "bun" | "bunx") { return Err(No::Because("Programs that run in Bun can't be debugged here yet. Node and Deno can.".into())); }
+    let mut run = list("runtimeArgs");
+    let mut program = text("program").map(|p| cwd.join(p));
+    if let Some(p) = &mut program && !p.is_file() {
+        let s = p.display().to_string();
+        *p = ["js", "mjs", "cjs", "ts"].iter().map(|e| PathBuf::from(format!("{s}.{e}"))).chain([p.join("index.js")]).find(|p| p.is_file()).ok_or_else(|| No::Because(format!("{s} doesn't exist.")))?;
+    }
+    let mut set = Map::new();
+    for l in text("envFile").and_then(|f| std::fs::read_to_string(cwd.join(f)).ok()).unwrap_or_default().lines() { if let Some((k, v)) = l.trim().trim_start_matches("export ").split_once('=').filter(|_| !l.trim().starts_with('#')) { set.insert(k.trim().into(), json!(v.trim().trim_matches(['"', '\'']))); } }
+    set.extend(env);
+    let mut temp = None;
+    if base == "deno" {
+        run.retain(|a| !a.starts_with("--inspect"));
+        if run.is_empty() { run = vec!["run".into(), "-A".into()]; }
+        // It doesn't say which port it found for itself, so it gets one that is free.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let at = run.iter().position(|a| !a.starts_with('-')).map_or(0, |i| i + 1);
+        run.insert(at, format!("--inspect-brk=127.0.0.1:{port}"));
+        plan.port = Some(("127.0.0.1".into(), port));
+    } else {
+        run.retain(|a| !a.starts_with("--inspect"));
+        if let Some(p) = &mut program && base == "node" && !run.iter().any(|a| a.contains("import") || a.contains("loader") || a.contains("require") || a == "-r" || a.contains("strip-types") || a.contains("transform-types")) { run.extend(typescript(p, &exe, c, root)?); }
+        let d = scratch()?;
+        let (boot, dir) = (d.join("kalpa-debug-boot.cjs"), d.join("programs"));
+        std::fs::write(&boot, cdp::BOOT)?;
+        std::fs::create_dir_all(&dir)?;
+        let old = set.get("NODE_OPTIONS").and_then(Value::as_str).map(String::from).or_else(|| config::shell_env().get("NODE_OPTIONS").cloned()).unwrap_or_default();
+        set.insert("NODE_OPTIONS".into(), json!(format!("{old} --inspect-publish-uid=http --require \"{}\"", boot.display()).trim()));
+        set.insert("KALPA_DEBUG_DIR".into(), json!(dir));
+        plan.dir = Some(dir);
+        temp = Some(d);
+    }
+    if c["stopOnEntry"] == true { plan.entry = program.clone(); }
+    let mut args = if shell { vec!["-c".to_string(), text("command").ok_or("This configuration has no \"command\".")?.into()] } else { run };
+    if !shell { args.extend(program.map(|p| p.display().to_string())); args.extend(list("args")); }
+    say(format!("> {}\n", if shell { args[1].clone() } else { std::iter::once(base).chain(args.iter().map(|a| Path::new(a).strip_prefix(cwd).ok().map_or(a.clone(), |p| p.display().to_string()))).collect::<Vec<_>>().join(" ") }));
+    if matches!(text("console"), Some("integratedTerminal" | "externalTerminal")) || shell && text("console").is_none() {
+        plan.terminal = Some(json!({"args": std::iter::once(exe.display().to_string()).chain(args).collect::<Vec<_>>(), "cwd": cwd, "env": set}));
+    } else {
+        let mut cmd = config::command(&exe);
+        cmd.args(args).current_dir(cwd);
+        for (k, v) in &set { match v { Value::Null => { cmd.env_remove(k); } v => { cmd.env(k, v.as_str().map_or_else(|| v.to_string(), String::from)); } } }
+        plan.cmd = Some(cmd);
+    }
+    done(plan, temp, false)
+}
+/// What Node needs to run a TypeScript file, which may be to run the JavaScript made from it instead.
+fn typescript(p: &mut PathBuf, node: &Path, c: &Value, root: &Path) -> Result<Vec<String>, No> {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+    if !matches!(&*ext, "ts" | "mts" | "cts" | "tsx" | "jsx") { return Ok(vec![]); }
+    let built = |dirs: Vec<PathBuf>, p: &Path| { let p = crate::srcmap::tidy(p); dirs.into_iter().find_map(|d| made_from(&d, &p, root)) };
+    let outs: Vec<PathBuf> = c["outFiles"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.starts_with('!')).map(|s| root.join(s.split('*').next().unwrap_or(s))).collect();
+    if let Some(j) = built(outs, p) { *p = j; return Ok(vec![]); }
+    if let Some(l) = p.ancestors().skip(1).map(|d| d.join("node_modules/tsx/dist/loader.mjs")).find(|l| l.is_file()) { return Ok(vec!["--import".into(), format!("file://{}", l.display().to_string().replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F"))]); }
+    let v = config::command(node).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches('v').to_string()).unwrap_or_default();
+    let mut n = v.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+    let v2 = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    if !ext.ends_with('x') {
+        if v2 >= (22, 18) && v2.0 != 23 || v2 >= (23, 6) { return Ok(vec![]); }
+        if v2 >= (22, 6) { return Ok(vec!["--experimental-strip-types".into()]); }
+    }
+    let out = p.ancestors().skip(1).find(|d| d.join("tsconfig.json").is_file()).and_then(|d| Some(d.join(config::read_jsonc(&d.join("tsconfig.json"))?["compilerOptions"]["outDir"].as_str()?)));
+    if let Some(j) = built(out.into_iter().collect(), p) { *p = j; return Ok(vec![]); }
+    Err(No::Because(if ext.ends_with('x') { format!("Node can't run .{ext} files by itself. Add the tsx package to the project, or debug the program that loads this file.") } else { format!("Node {v} can't run TypeScript by itself. Use Node 22.18 or newer, add the tsx package to the project, or compile it first with source maps on.") }))
+}
+/// The JavaScript under a folder that was made from this file.
+fn made_from(dir: &Path, p: &Path, root: &Path) -> Option<PathBuf> {
+    ignore::WalkBuilder::new(dir).standard_filters(false).filter_entry(|e| e.file_name() != "node_modules").build().flatten().take(20_000).map(|e| e.into_path()).filter(|f| f.extension().is_some_and(|e| e == "js" || e == "mjs" || e == "cjs")).find(|f| {
+        let t = std::fs::read_to_string(f).unwrap_or_default();
+        t.rfind("sourceMappingURL=").and_then(|i| t[i + 17..].split_whitespace().next()).and_then(|u| crate::srcmap::Map::load(u, f, root)).is_some_and(|m| m.has(p))
+    })
+}
+/// `**/lib/*.js`, as the pattern the debugger wants.
+fn pattern(glob: &str) -> String {
+    let (mut out, mut it) = (String::new(), glob.chars().peekable());
+    while let Some(c) = it.next() { match c {
+        '*' if it.peek() == Some(&'*') => { it.next(); if it.peek() == Some(&'/') { it.next(); } out += ".*"; }
+        '*' => out += "[^/]*",
+        '?' => out += "[^/]",
+        c if c.is_alphanumeric() || "/_-".contains(c) => out.push(c),
+        c => { out.push('\\'); out.push(c); }
+    } }
+    out + "$"
 }
 
 fn scratch() -> anyhow::Result<PathBuf> {
@@ -387,7 +520,9 @@ mod tests {
     #[test]
     fn knows_its_languages() {
         assert_eq!((kind("lldb"), kind("go"), kind("debugpy")), (Ok(Kind::Native), Ok(Kind::Go), Ok(Kind::Python)));
-        assert!(kind("node").unwrap_err().contains("Node") && kind("java").is_err());
+        assert_eq!((kind("node"), kind("pwa-node")), (Ok(Kind::Js), Ok(Kind::Js)));
+        assert!(kind("chrome").unwrap_err().contains("Web pages") && kind("java").is_err());
+        assert_eq!((&*pattern("**/lib/*.js"), &*pattern("${x}/a?")), (".*lib/[^/]*\\.js$", "\\$\\{x\\}/a[^/]$"));
         assert_eq!(vars(&json!({"env": ["A=1=2"], "environment": [{"name": "B", "value": "3"}]})), json!({"B": "3", "A": "1=2"}).as_object().cloned().unwrap());
     }
     #[test]

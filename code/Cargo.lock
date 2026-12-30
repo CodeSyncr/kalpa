@@ -2832,6 +2832,7 @@ dependencies = [
  "ignore",
  "image",
  "irosashi",
+ "libc",
  "notify",
  "regex",
  "ropey",

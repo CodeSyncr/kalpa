@@ -244,7 +244,7 @@ impl Workspace {
             let cfg = match c { Some(c) => dap::expand(&c.1, &root, file.as_deref()), None => dap::guess(file.as_deref(), &lang, &roots)? };
             let r = dap::prepare(&cfg, &root, &building, &|t| { let _ = t2.unbounded_send(Said::Text(t)); })?;
             let t3 = t2.clone();
-            let client = Client::start(r.cmd, r.tcp, move |s| { let _ = t3.unbounded_send(s); })?;
+            let client = Client::start(r.how, move |s| { let _ = t3.unbounded_send(s); })?;
             Ok::<_, No>((root, cfg, client, r.kind, r.attach, r.args, r.temp))
         });
         drop(tx);
@@ -263,7 +263,7 @@ impl Workspace {
                         let name = cfg["name"].as_str().unwrap_or("Program").to_string();
                         w.debug.last = Some(json!({"root": root, "config": cfg}));
                         let client = Arc::new(client);
-                        let init = client.ask("initialize", json!({"clientID": "kalpa-code", "clientName": "Kalpa Code", "adapterID": match kind { dap::Kind::Native => "lldb-dap", dap::Kind::Go => "go", dap::Kind::Python => "debugpy" }, "locale": "en", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": true}));
+                        let init = client.ask("initialize", json!({"clientID": "kalpa-code", "clientName": "Kalpa Code", "adapterID": match kind { dap::Kind::Native => "lldb-dap", dap::Kind::Go => "go", dap::Kind::Python => "debugpy", dap::Kind::Js => "node" }, "locale": "en", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": true}));
                         w.debug.session = Some(Session { id: job, client: client.clone(), name, state: State::Starting, caps: Value::Null, thread: 0, threads: vec![], frames: vec![], frame: 0, scopes: vec![], vars: Default::default(), reason: String::new(), ids: Default::default(), temp, turn: 0, ended: false, shown: false });
                         cx.notify();
                         Some((client, init, attach, args, kind))
@@ -276,7 +276,7 @@ impl Workspace {
             let ask = client.ask(if attach { "attach" } else { "launch" }, args);
             let _ = this.update(cx, |w, _| if let (Some(s), Ok(c)) = (w.debug.session.as_mut().filter(|s| s.id == job), &caps) { s.caps = c.clone(); });
             drop(client);
-            if kind != dap::Kind::Python {
+            if matches!(kind, dap::Kind::Native | dap::Kind::Go) {
                 let _ = this.update(cx, |_, cx| cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(6)).await;
                     let _ = this.update(cx, |w, cx| if w.debug.session.as_ref().is_some_and(|s| s.id == job && s.state == State::Starting) { w.debug_say("Still starting. If macOS is asking for your password, that is to allow debugging. It asks less often after running this in the Terminal: sudo DevToolsSecurity -enable\n", cx) });

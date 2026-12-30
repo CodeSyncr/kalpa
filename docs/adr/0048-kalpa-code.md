@@ -31,7 +31,15 @@ No native server for CSS was found, so its suggestions come from data in the app
 **Debugging speaks the debug adapter protocol** to adapters that need no Node: Apple's `lldb-dap` from Xcode's
 tools for Rust, C, C++ and Swift, Delve for Go and debugpy for Python. The last two are downloaded on request,
 pinned like the language tools. `launch.json` is read as VS Code writes it, with
-`preLaunchTask` and `postDebugTask`. JavaScript can't be debugged: every debugger for it needs Node.
+`preLaunchTask` and `postDebugTask`.
+
+**JavaScript and TypeScript are debugged without an adapter.** The ones that exist need Node, but Node and Deno have
+a debugger built in, which speaks the Chrome DevTools Protocol. `code/src/cdp.rs` turns that into the debug adapter
+protocol, so the rest of the app sees one more adapter. Node loads a small file first (`code/assets/debug-boot.cjs`),
+which opens the debugger in the program and in each one it starts, and pauses before a module with a source map, so
+that breakpoints are there before it runs. `code/src/srcmap.rs` reads the maps. Deno waits to be told to go once it
+has loaded everything and forgets being told before, so it is told until it first stops. Not yet: web pages, Bun
+(another protocol), worker threads, and breakpoints in what Deno loads while running may come too late.
 
 **Git is the installed `git` program.** Nothing here writes to a repository in any other way.
 
@@ -77,7 +85,7 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   when the last Rust file closes.
 - Files over 20 MB or 300,000 lines are not coloured, the same limits VS Code uses, and lines over 10,000
   characters are plain and always wrap. Drawing must never copy a whole line: a single 11 MB line once took 700 MB.
-- ESLint, GitLens, Prettier and other JavaScript extensions, debuggers among them, don't work, and won't while
+- ESLint, GitLens, Prettier and other JavaScript extensions, their debuggers among them, don't work, and won't while
   this decision stands.
 - macOS asks for a password the first time a program is debugged with lldb or Delve, unless Developer mode is on
   (`sudo DevToolsSecurity -enable`). The app says so if starting takes long, and never turns it on itself.
