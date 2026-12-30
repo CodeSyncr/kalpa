@@ -119,7 +119,7 @@ an RK3588 board (optional, Phase 9), and QEMU for x86_64 + aarch64.
 - **Windows apps:** umu-launcher + Proton (PC only, x86_64), Bottles (Flatpak) integration. Double-clicking `.exe`/`.msi` offers "Open with Bottles".
   Steam via Flatpak.
 - **Android apps:** Waydroid with our kernel config (binder, ashmem/memfd), launcher integration (Android apps appear in the launcher and the dock), clipboard sync.
-- **macOS files:** `.dmg`/`.pkg` handling per ANUVAD.md Phase A0 (mount, store match first, "Run with Anuvad" second).
+- **macOS files:** `.dmg`/`.pkg` handling per Anuvad's Phase A0 (mount, store match first, "Run with Anuvad" second).
 - ARM: Box64/FEX for x86 Linux apps on RPi 5 / RK3588 (ADR: pick one); Proton is off by default on `micro`.
 
 **Gate 6**

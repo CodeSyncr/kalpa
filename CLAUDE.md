@@ -26,7 +26,7 @@ One codebase and one image builder. Each target gets its own **image flavour**, 
 1. **Built-in AI layer.** A system assistant with local models (on-device) and cloud fallback (Nimbus).
    Apps expose **intents** over D-Bus with the same schema as Megh OS. Spotlight-style bar = search + assistant.
 2. **Run everything.** Native Linux apps (GTK/Qt/Flatpak), Windows apps and games (Proton/umu, Bottles),
-   Android apps (Waydroid), and macOS apps through **Anuvad**, our own Mac compatibility layer (see `ANUVAD.md`; north star: Xcode). All in one OS, integrated into the launcher and the dock.
+   Android apps (Waydroid), and macOS apps through **Anuvad**, our own Mac compatibility layer (developed in a private repository; north star: Xcode). All in one OS, integrated into the launcher and the dock.
 3. **Continuity everywhere.** PC, Pi, phone and Megh-powered glasses share clipboard, notifications,
    files and app handoff over an end-to-end-encrypted mesh.
 4. **Unbreakable updates.** Image-based, signed, atomic A/B updates with automatic rollback.
@@ -51,6 +51,10 @@ One codebase and one image builder. Each target gets its own **image flavour**, 
   Bottles or Waydroid, never by mutating the base.
 - **Every phase ends at a verification gate.** Stop, show evidence, wait for my "go".
 - **Decisions** → `docs/adr/NNNN-title.md`. Anything not covered here → propose an ADR and ask.
+- **Anuvad is closed source.** Its files (`anuvad/`, `ANUVAD.md`, `recipes/compat/anuvad*`,
+  `docs/gates/anuvad-*`, ADR-0031 and `tools/kalpa/cmd/kalpa/anuvad*.go`) belong to the private
+  repository `CodeSyncr/anuvad` and are git-ignored here. Commit them only there, never in this
+  repository (no `git add -f`). A checkout without them builds and composes Kalpa without Anuvad.
 
 ## 4. Repository layout
 
@@ -77,7 +81,7 @@ kalpa/
 │   ├── aid/                   # AI daemon: model runtime manager, intent registry, assistant
 │   └── setu/                  # continuity mesh (सेतु, "bridge"): pairing, clipboard, notifications, handoff
 ├── gamemode/                # handheld Game Mode session, controller input, TDP/fan/power daemon (kalpa-hw), quick-settings overlay
-├── anuvad/                  # macOS compatibility layer, see ANUVAD.md
+├── anuvad/                  # macOS compatibility layer: a private repository, git-ignored here
 ├── store/                     # app store: Slint frontend + Go backend (Flatpak remotes + curated catalog)
 ├── installer/                 # graphical installer (Slint) + disk/partition logic (Rust)
 ├── server/                    # Go: update server, catalog, Nimbus provider for AI + mesh relay

@@ -52,8 +52,6 @@ Usage:
   kalpa gate4 IMAGE [--no-compose]  run the Phase 4 gate (session, apps at 150%, window management, hotplug, suspend);
                                     on a Mac, QEMU runs on the Mac's own CPU
   kalpa passkeytest IMAGE           Kalpa Browser's passkeys end to end in QEMU (a test site, the sheets typed into)
-  kalpa anuvadtest IMAGE DMG...     Mac disk images on Kalpa in QEMU: opened from Files, mounted, read, ejected (Anuvad A0)
-  kalpa anuvadrun IMAGE DIR         Mac programs on Kalpa in QEMU: each run as ./NAME, its output matched to the Mac's (Anuvad A1)
   kalpa flash IMAGE DEVICE          write a composed image to a USB stick or SD card
   kalpa export IMAGE FILE           copy a composed image out (for Raspberry Pi Imager, Etcher, UTM)
   kalpa shell [cmd...]              open a shell (or run cmd) in the build environment
@@ -83,9 +81,20 @@ func main() {
 	}
 }
 
+// extraCommands are commands that files kept outside this repository add
+// when they're in the checkout (Anuvad's, from its private repository), each
+// with its line for the help.
+var (
+	extraCommands = map[string]func(args []string, stdout, stderr io.Writer) error{}
+	extraUsage    []string
+)
+
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(stdout, usage)
+		if len(extraUsage) > 0 {
+			fmt.Fprintf(stdout, "\nIn this checkout, also:\n%s\n", strings.Join(extraUsage, "\n"))
+		}
 		return nil
 	}
 	cmd, rest := args[0], args[1:]
@@ -139,15 +148,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdGate4(rest, stdout, stderr)
 	case "passkeytest":
 		return cmdPasskeyTest(rest, stdout, stderr)
-	case "anuvadtest":
-		return cmdAnuvadTest(rest, stdout, stderr)
-	case "anuvadrun":
-		return cmdAnuvadRun(rest, stdout, stderr)
 	case "flash":
 		return cmdFlash(rest, stdout)
 	case "export":
 		return cmdExport(rest, stdout)
 	default:
+		if f, ok := extraCommands[cmd]; ok {
+			return f(rest, stdout, stderr)
+		}
 		return fmt.Errorf("unknown command %q (run kalpa --help)", cmd)
 	}
 }

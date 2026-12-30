@@ -357,7 +357,10 @@ func redact(cmdline string) string {
 }
 
 // resolve expands the image's package list, adds the kernel and runtime
-// deps, drops compose.never, and opens (and verifies) every package.
+// deps, drops compose.never, and opens (and verifies) every package. A
+// dependency that isn't built and that no recipe here builds (a part kept in
+// a private repository, such as Anuvad) is left out; anything the image
+// itself lists must be built.
 func (o *Options) resolve() ([]*repo.Package, error) {
 	have := map[string]*repo.Package{}
 	files, _ := filepath.Glob(filepath.Join(o.PkgDir, "*.kpk"))
@@ -395,13 +398,19 @@ func (o *Options) resolve() ([]*repo.Package, error) {
 		}
 	}
 	picked := map[string]bool{}
-	var visit func(string, string) error
-	visit = func(pkg, from string) error {
-		if picked[pkg] || never(pkg) {
+	left := map[string]bool{}
+	var visit func(pkg, from string, dep bool) error
+	visit = func(pkg, from string, dep bool) error {
+		if picked[pkg] || left[pkg] || never(pkg) {
 			return nil
 		}
 		p, ok := have[pkg]
 		if !ok {
+			if _, buildable := o.Set.Provider(pkg); dep && !buildable {
+				left[pkg] = true
+				o.logf("    leaving out %s, which %s depends on: no recipe here builds it", pkg, from)
+				return nil
+			}
 			return fmt.Errorf("%s needs package %q, which isn't built for %s (run kalpa build --arch %s %s)", from, pkg, o.Image.Arch, o.Image.Arch, pkg)
 		}
 		if err := p.Verify(o.Verifier); err != nil {
@@ -409,14 +418,14 @@ func (o *Options) resolve() ([]*repo.Package, error) {
 		}
 		picked[pkg] = true
 		for _, d := range p.Meta.Depends {
-			if err := visit(d, pkg); err != nil {
+			if err := visit(d, pkg, true); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	for _, w := range want {
-		if err := visit(w, o.Image.Name); err != nil {
+		if err := visit(w, o.Image.Name, false); err != nil {
 			return nil, err
 		}
 	}
