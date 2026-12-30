@@ -1,0 +1,7 @@
+[Unit]
+Description=Look for a Kalpa update
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=6h
+RandomizedDelaySec=30min

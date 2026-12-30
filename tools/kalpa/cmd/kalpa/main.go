@@ -46,6 +46,7 @@ Usage:
                   --screen WxH    with --native: the virtual screen's size (default 1680x1050)
                   --fullscreen    with --native: the Mac window starts full screen
   kalpa publish IMAGE [--channel C] make a composed image the channel's latest update
+  kalpa reports [ID]               what devices report is wrong with them, the most common first
   kalpa gate2 IMAGE [--secure-boot] run the Phase 2 gate (updates, rollback, power cut, tampering) in QEMU
   kalpa gate3 IMAGE [--venus]       run the Phase 3 gate (kmscube, vkcube, audio, Bluetooth, Devanagari) in QEMU
   kalpa gate4 IMAGE [--no-compose]  run the Phase 4 gate (session, apps at 150%, window management, hotplug, suspend);
@@ -128,6 +129,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdQemu(rest, stdout, stderr)
 	case "publish":
 		return cmdPublish(rest, stdout, stderr)
+	case "reports":
+		return cmdReports(rest, stdout, stderr)
 	case "gate2":
 		return cmdGate2(rest, stdout, stderr)
 	case "gate3":

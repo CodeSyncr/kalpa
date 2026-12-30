@@ -5,6 +5,7 @@ mod etcmerge;
 mod fastcdc;
 mod health;
 mod manifest;
+mod report;
 mod system;
 mod update;
 
@@ -14,6 +15,10 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   kalpad status                 running version and slot, pending update
   kalpad update [--check]       fetch the channel's latest release into the other slot
+  kalpad update --auto          the same for kalpa-update.timer: not twice, nor one that failed to start
+  kalpad report                 show what a report from this device would say
+  kalpad report --on | --off    let kalpa-report.timer send reports, or not
+  kalpad report --send          send what is new, if that is on
   kalpad health                 run the boot health checks (kalpa-health.service)
   kalpad etc-merge [--root DIR] merge /etc with the defaults in /usr/share/factory/etc
 ";
@@ -22,7 +27,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("status") => status(),
-        Some("update") => cmd_update(args.iter().any(|a| a == "--check")),
+        Some("update") => cmd_update(args.iter().any(|a| a == "--check"), args.iter().any(|a| a == "--auto")),
+        Some("report") => cmd_report(args.get(1).map(String::as_str)),
         Some("health") => cmd_health(),
         Some("etc-merge") => {
             let root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map_or("/", String::as_str);
@@ -54,7 +60,7 @@ fn status() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_update(check_only: bool) -> Result<(), String> {
+fn cmd_update(check_only: bool, auto: bool) -> Result<(), String> {
     let cfg = update::load_config(Path::new("/"))?;
     let cur = update::current()?;
     let m = update::check(&cfg, &cur)?;
@@ -69,7 +75,43 @@ fn cmd_update(check_only: bool) -> Result<(), String> {
     if check_only {
         return Ok(());
     }
+    match update::tried(&cur, &m.version) {
+        Some(update::Fate::Waiting) if auto => {
+            println!("kalpad: {} is ready; it starts at the next restart", m.version);
+            return Ok(());
+        }
+        Some(update::Fate::Failed) if auto => {
+            println!("kalpad: {} didn't start on this device; waiting for a newer one", m.version);
+            return Ok(());
+        }
+        _ => {}
+    }
     update::apply(&cfg, &cur, &m).map(|_| ())
+}
+
+fn cmd_report(what: Option<&str>) -> Result<(), String> {
+    let root = Path::new("/");
+    match what {
+        Some("--on") => report::want(root, true),
+        Some("--off") => report::want(root, false),
+        Some("--send") if !report::wanted(root) => {
+            println!("kalpad: reports are off (kalpad report --on)");
+            Ok(())
+        }
+        Some("--send") => {
+            let cfg = update::load_config(root)?;
+            let n = report::send(&cfg.server, &report::collect(&update::current()?))?;
+            println!("kalpad: sent {n} new report(s)");
+            Ok(())
+        }
+        None => {
+            let all = report::collect(&update::current()?);
+            println!("{}", serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?);
+            eprintln!("kalpad: {} report(s). Sending is {}.", all.len(), if report::wanted(root) { "on" } else { "off" });
+            Ok(())
+        }
+        Some(other) => Err(format!("report {other}: not --on, --off or --send")),
+    }
 }
 
 fn cmd_health() -> Result<(), String> {

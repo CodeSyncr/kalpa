@@ -57,3 +57,5 @@ A decision that changes is superseded by a new ADR, which links back.
 | [0050](0050-wine-mono-and-gecko.md) | .NET and web pages in Windows programs | Accepted |
 | [0051](0051-frame-pacing-explicit-sync-and-tearing.md) | Frame pacing, explicit sync and tearing | Accepted |
 | [0052](0052-wifi-in-game-mode.md) | Wi-Fi in Game Mode, and an on-screen keyboard | Accepted |
+| [0053](0053-kernel-crashes.md) | Kernel crashes: shown, saved and restarted | Proposed |
+| [0054](0054-reports-and-automatic-updates.md) | Problem reports, and updates that install themselves | Proposed |

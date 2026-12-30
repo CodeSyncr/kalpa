@@ -1,0 +1,7 @@
+[Unit]
+Description=Send Kalpa problem reports
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=6h
+RandomizedDelaySec=2min

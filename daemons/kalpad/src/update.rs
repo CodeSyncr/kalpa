@@ -150,6 +150,43 @@ pub fn current() -> Result<Current, String> {
     })
 }
 
+/// The release last written to a slot: its version and that slot's letter.
+fn pending() -> Option<(String, String)> {
+    let text = fs::read_to_string("/var/lib/kalpa/pending").ok()?;
+    let of = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::to_string);
+    Some((of("version=")?, of("slot=")?))
+}
+
+/// What became of it, by its boot entry: systemd-boot counts the tries down in
+/// the name, "kalpa-b+0-3.efi" being out of them.
+#[derive(Debug, PartialEq)]
+pub enum Fate {
+    /// Starts at the next restart, or is being tried
+    Waiting,
+    Failed,
+}
+
+fn fate(entries: &[PathBuf]) -> Option<Fate> {
+    let name = entries.first()?.file_name()?.to_str()?;
+    Some(if name.contains("+0-") || name.contains("+0.") { Fate::Failed } else { Fate::Waiting })
+}
+
+/// What became of `version`, if it is the one last written and isn't running.
+pub fn tried(cur: &Current, version: &str) -> Option<Fate> {
+    let (v, slot) = pending()?;
+    let slot = [Slot::A, Slot::B].into_iter().find(|s| s.letter() == slot)?;
+    if v != version || cur.version == v || cur.slot == slot {
+        return None;
+    }
+    fate(&system::slot_entries(&system::esp_linux_dir().ok()?, slot).ok()?)
+}
+
+/// The version of an update that didn't start, and was given up.
+pub fn failed() -> Option<String> {
+    let (v, _) = pending()?;
+    (tried(&current().ok()?, &v) == Some(Fate::Failed)).then_some(v)
+}
+
 /// Fetches and verifies the channel's latest manifest.
 pub fn check(cfg: &Config, cur: &Current) -> Result<Manifest, String> {
     let key_text = fs::read_to_string("/usr/lib/kalpa/keys/release.pub").map_err(|e| format!("release key: {e}"))?;
@@ -212,4 +249,19 @@ pub fn apply(cfg: &Config, cur: &Current, m: &Manifest) -> Result<PathBuf, Strin
         stats.downloaded >> 20
     );
     Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_boot_entry_says_what_became_of_it() {
+        let of = |n: &str| fate(&[PathBuf::from("/efi/EFI/Linux").join(n)]);
+        assert_eq!(of("kalpa-b+3.efi"), Some(Fate::Waiting));
+        assert_eq!(of("kalpa-b+1-2.efi"), Some(Fate::Waiting));
+        assert_eq!(of("kalpa-b+0-3.efi"), Some(Fate::Failed));
+        assert_eq!(of("kalpa-b.efi"), Some(Fate::Waiting));
+        assert_eq!(fate(&[]), None);
+    }
 }

@@ -1,13 +1,20 @@
 // kalpa-server: Kalpa's update server, a Nimbus app. Serves the store that
-// `kalpa publish` writes. KALPA_UPDATES names the store folder; PORT the port.
+// `kalpa publish` writes, and takes in devices' reports. KALPA_UPDATES names the
+// store folder; PORT the port. KALPA_REPORTS names a folder for reports (none
+// are taken without it) and KALPA_REPORTS_TOKEN what reading them takes.
+// Behind proxies, KALPA_PROXIES lists their networks (10.0.0.0/8,172.16.0.0/12):
+// without it, everyone they pass on shares one sender's limit.
 package main
 
 import (
 	"log"
 	"os"
+	"strings"
 
 	"github.com/CodeSyncr/nimbus"
+	"github.com/CodeSyncr/nimbus/middleware"
 
+	"github.com/CodeSyncr/kalpa/server/reports"
 	"github.com/CodeSyncr/kalpa/server/updates"
 )
 
@@ -17,7 +24,17 @@ func main() {
 		log.Fatal("set KALPA_UPDATES to the update store folder")
 	}
 	app := nimbus.New()
+	if p := os.Getenv("KALPA_PROXIES"); p != "" {
+		app.Router.Use(middleware.TrustedProxies(strings.Split(p, ",")...))
+	}
 	app.Register(&updates.Provider{Dir: dir})
+	if dir := os.Getenv("KALPA_REPORTS"); dir != "" {
+		token := os.Getenv("KALPA_REPORTS_TOKEN")
+		if len(token) < 32 {
+			log.Fatal("set KALPA_REPORTS_TOKEN to at least 32 characters (openssl rand -hex 32)")
+		}
+		app.Register(&reports.Provider{Store: &reports.Store{Dir: dir}, Token: token})
+	}
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

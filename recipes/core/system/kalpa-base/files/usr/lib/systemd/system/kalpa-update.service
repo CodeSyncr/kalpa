@@ -1,0 +1,16 @@
+# Puts the channel's latest release in the other slot (ADR-0054). It starts at
+# the next restart, and the running one comes back if it doesn't work (ADR-0011).
+[Unit]
+Description=Kalpa update
+ConditionPathExists=|/usr/lib/kalpa/update.conf
+ConditionPathExists=|/etc/kalpa/update.conf
+After=network-online.target boot-complete.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kalpad update --auto
+# Being offline is nothing wrong with the device.
+SuccessExitStatus=1
+Nice=10
+IOSchedulingClass=idle

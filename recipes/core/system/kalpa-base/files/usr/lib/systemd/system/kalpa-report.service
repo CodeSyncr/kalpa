@@ -1,0 +1,14 @@
+# Sends what went wrong on this device, if its owner turned that on
+# (kalpad report --on; ADR-0054).
+[Unit]
+Description=Kalpa problem reports
+ConditionPathExists=|/usr/lib/kalpa/update.conf
+ConditionPathExists=|/etc/kalpa/update.conf
+After=network-online.target systemd-pstore.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kalpad report --send
+SuccessExitStatus=1
+Nice=10
