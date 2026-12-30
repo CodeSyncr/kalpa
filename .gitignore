@@ -6,11 +6,3 @@
 # Cargo output from local checks (rust-analyzer, cargo build); packages build in the container.
 target/
 .vscode/
-# Anuvad, the macOS compatibility layer, is developed in a private repository.
-# In a checkout that has it, its files sit at these paths.
-/anuvad/
-/ANUVAD.md
-/recipes/compat/anuvad*/
-/docs/gates/anuvad-*
-/docs/adr/0031-anuvad-disk-images.md
-/tools/kalpa/cmd/kalpa/anuvad*.go

@@ -53,8 +53,9 @@ One codebase and one image builder. Each target gets its own **image flavour**, 
 - **Decisions** → `docs/adr/NNNN-title.md`. Anything not covered here → propose an ADR and ask.
 - **Anuvad is closed source.** Its files (`anuvad/`, `ANUVAD.md`, `recipes/compat/anuvad*`,
   `docs/gates/anuvad-*`, ADR-0031 and `tools/kalpa/cmd/kalpa/anuvad*.go`) belong to the private
-  repository `CodeSyncr/anuvad` and are git-ignored here. Commit them only there, never in this
-  repository (no `git add -f`). A checkout without them builds and composes Kalpa without Anuvad.
+  repository `CodeSyncr/anuvad`. A checkout that has them excludes them in `.git/info/exclude`
+  (not `.gitignore`, which Anuvad's repository would read too). Commit them only there, never in
+  this repository (no `git add -f`). A checkout without them builds and composes Kalpa without Anuvad.
 
 ## 4. Repository layout
 
