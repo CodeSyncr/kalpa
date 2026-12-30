@@ -5,12 +5,18 @@
 // KALPA_REPORTS_TOKEN_FILE, what reading them takes. / is the page for people.
 // Behind proxies, KALPA_PROXIES lists their networks (10.0.0.0/8,172.16.0.0/12):
 // without it, everyone they pass on shares one sender's limit.
+//
+// `kalpa-server health` asks the one that is running whether it answers.
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"log"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/CodeSyncr/nimbus"
 	"github.com/CodeSyncr/nimbus/middleware"
@@ -21,9 +27,26 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "health" {
+		r, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://127.0.0.1:" + os.Getenv("PORT") + "/v1/channels")
+		if err != nil {
+			log.Fatal(err)
+		}
+		if r.StatusCode != http.StatusOK {
+			log.Fatal(r.Status)
+		}
+		return
+	}
 	dir := os.Getenv("KALPA_UPDATES")
 	if dir == "" {
 		log.Fatal("set KALPA_UPDATES to the update store folder")
+	}
+	// Nimbus asks for a key to sign with in production. Nothing here is signed, so
+	// a new one at every start will do.
+	if os.Getenv("APP_KEY") == "" {
+		key := make([]byte, 32)
+		rand.Read(key)
+		os.Setenv("APP_KEY", hex.EncodeToString(key))
 	}
 	app := nimbus.New()
 	if p := os.Getenv("KALPA_PROXIES"); p != "" {

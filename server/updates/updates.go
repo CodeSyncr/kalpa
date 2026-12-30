@@ -39,7 +39,7 @@ func (p *Provider) Boot(app *nimbus.App) error {
 
 func (p *Provider) channels(c *nhttp.Context) error {
 	ents, _ := os.ReadDir(p.Dir)
-	var out []string
+	out := []string{}
 	for _, e := range ents {
 		if e.IsDir() && e.Name() != "chunks" && e.Name() != "releases" && nameRe.MatchString(e.Name()) {
 			out = append(out, e.Name())
