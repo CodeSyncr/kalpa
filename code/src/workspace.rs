@@ -725,6 +725,7 @@ impl Workspace {
             Out::Busy => { let on = w.claudes().iter().any(|c| c.read(cx).busy); if on != w.claude_busy { w.claude_busy = on; w.feel(if on { Mood::Thinking } else { Mood::Happy }, cx); } cx.notify(); }
             Out::Install => w.new_terminal(Some(("/bin/zsh".into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec zsh -l".into()])), window, cx),
             Out::SignIn => if let Some(b) = config::which("claude") { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
+            Out::Terminal(what) => if let Some(b) = config::which("claude") { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
             Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
             Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
             Out::Undo(v) => w.undo_claude(c.clone(), v.clone(), window, cx),

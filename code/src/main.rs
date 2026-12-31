@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod listen; mod lsp; mod markdown; mod menu; mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod shortcuts; mod srcmap; mod side; mod talks; mod tasks; mod terminal; mod theme; mod tools; mod watch; mod workspace;
+mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod listen; mod lsp; mod markdown; mod menu; mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod shortcuts; mod srcmap; mod side; mod talks; mod tasks; mod terminal; mod theme; mod tools; mod voice; mod watch; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};

@@ -37,6 +37,12 @@ base64 = "0.22"
 unicode-segmentation = "1"
 libc = "0.2"
 
+# For the microphone and the voices of the Mac. The window toolkit uses the same.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSBundle", "NSDictionary", "NSObject"] }
+
 [features]
 # Lets KALPA_CODE_SHOT save the window as a picture, for tests.
 shot = ["gpui/test-support", "gpui_platform/test-support"]

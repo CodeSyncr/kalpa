@@ -24,6 +24,10 @@
 	<string>13.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Kalpa Code listens while you dictate a message or talk with Claude.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Kalpa Code turns what you say into text for Claude.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

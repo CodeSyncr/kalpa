@@ -210,14 +210,52 @@ impl Claude {
             .into_any_element()
     }
 
+    /// A thin bar: how much of something is gone.
+    fn bar(part: u64, wide: Option<f32>, u: &Ui) -> Div {
+        let color = if part >= 85 { u.warn } else { clay() };
+        div().h(px(4.)).rounded_full().bg(u.text.opacity(0.13)).overflow_hidden().map(|d| match wide { Some(w) => d.flex_none().w(px(w)), None => d.w_full() }).child(div().h_full().rounded_full().bg(color).w(relative(part.min(100) as f32 / 100.)))
+    }
+    /// What fills the conversation, how long it is kept at hand, and what is left of the plan.
+    fn figures_view(&self, u: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let (used, max) = self.room();
+        let line = |a: String, b: String| div().flex().justify_between().gap(px(10.)).child(div().min_w_0().truncate().child(SharedString::from(a))).child(div().flex_none().text_color(u.dim).child(SharedString::from(b)));
+        let title = |t: &'static str| div().text_size(px(11.)).text_color(u.dim).child(t);
+        let f = &self.figures;
+        let part = percent(used, max);
+        let usage = usage();
+        let cache = f.cache.map(|c| if c.left().is_zero() { ("Expired".to_string(), format!("Your next message reads all {} tokens anew.", short(c.tokens))) } else { (format!("{} left", left_name(c.left())), format!("Until then, {} tokens are quick and cheap to read again.", short(c.tokens))) });
+        div().absolute().left(px(10.)).right(px(10.)).bottom(relative(1.)).mb(px(-4.)).occlude().rounded(px(8.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().text_size(px(12.5)).p(px(12.)).flex().flex_col().gap(px(7.)).on_mouse_down_out(cx.listener(|c, _, _, cx| { c.pop = None; cx.notify(); }))
+            .child(title("Context")).child(line(if max > 0 { format!("{part}% used") } else { "Used".into() }, if max > 0 { format!("{} of {} tokens", short(used), short(max)) } else { format!("{} tokens", short(used)) })).child(Self::bar(part, None, u))
+            .children(f.parts.iter().map(|(n, t)| line(n.clone(), short(*t)).text_size(px(11.5))))
+            .when(f.limit > 0, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child(format!("Claude compacts it by itself at {}.", short(f.limit)))))
+            .when(!self.msgs.is_empty(), |d| d.child(div().flex().child(text_button("compact", "Compact now", false, u).on_click(cx.listener(|c, _, window, cx| c.act(Do::Compact, window, cx))))))
+            .children(cache.map(|(a, b)| div().flex().flex_col().gap(px(3.)).pt(px(4.)).child(title("Prompt cache")).child(a).child(div().text_size(px(11.5)).line_height(px(16.)).text_color(u.dim).child(b))))
+            .when(!usage.is_empty(), |d| d.child(div().pt(px(4.)).child(title("Your plan"))).children(usage.into_iter().map(|(n, p, t)| div().flex().flex_col().gap(px(4.)).child(line(n.into(), match t.and_then(|t| t.duration_since(std::time::SystemTime::now()).ok()) { Some(t) => format!("{p}% · resets in {}", span(t.as_secs())), None => format!("{p}%") })).child(Self::bar(p, None, u)))))
+            .into_any_element()
+    }
+    /// Who has the word in a voice chat, or that it listens.
+    fn talk_strip(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (k, doing) = (self.talk.as_ref()?, self.doing()?);
+        let level = if doing == Doing::Listening { k.level } else { 0. };
+        let words = match doing { Doing::Asking => "Asking for the microphone…", Doing::Listening if k.chat => "Listening. Pause to send", Doing::Listening => "Listening…", Doing::Thinking => "Claude is at work", Doing::Speaking => "Claude is speaking", Doing::Waiting => "Claude needs an answer below" };
+        Some(div().flex().items_center().gap(px(8.)).px(px(10.)).h(px(32.)).mb(px(6.)).rounded(px(8.)).bg(clay().opacity(0.13)).text_size(px(12.5))
+            .child(div().flex().flex_none().items_center().gap(px(2.)).h(px(18.)).children([0.5, 0.8, 1., 0.7, 0.4].map(|w: f32| div().w(px(3.)).rounded_full().bg(clay()).h(px(3. + 15. * level * w)))))
+            .child(div().flex_1().min_w_0().truncate().child(words))
+            .when(doing == Doing::Speaking, |d| d.child(text_button("hush", "Skip", false, u).on_click(cx.listener(|c, _, _, cx| c.stop(cx)))))
+            .child(text_button("hang", if k.chat { "End" } else { "Done" }, false, u).on_click(cx.listener(|c, _, window, cx| { c.talk = None; c.focus(window, cx); }))).into_any_element())
+    }
     fn pop_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.pop?;
         if p == Pop::Name { return Some(self.name_view(u, cx)); }
-        let v = self.entries(cx);
+        if p == Pop::Figures { return Some(self.figures_view(u, cx)); }
+        let mut v = self.entries(cx);
+        // The efforts are short words, and go beside each other.
+        let efforts = v.split_off(v.iter().position(|e| matches!(e.act, Do::Effort(_))).unwrap_or(v.len()));
+        let before = v.len();
         let none = v.is_empty().then(|| match p { Pop::Sessions if self.history.is_none() => "Loading…", Pop::Sessions => "No conversations here", Pop::Files => "No file matches", _ if offers().0.is_empty() => "Asking Claude Code…", _ => "Nothing matches" });
-        let card = div().absolute().left(px(10.)).right(px(10.)).occlude().rounded(px(8.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().overflow_hidden().text_size(px(12.5)).on_mouse_down_out(cx.listener(|c, _, _, cx| { c.pop = None; cx.notify(); }))
+        let card = div().absolute().left(px(10.)).map(|d| if matches!(p, Pop::Modes | Pop::Models) { d.w(px(310.)).max_w(relative(0.94)) } else { d.right(px(10.)) }).occlude().rounded(px(8.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().overflow_hidden().text_size(px(12.5)).on_mouse_down_out(cx.listener(|c, _, _, cx| { c.pop = None; cx.notify(); }))
             .map(|d| if matches!(p, Pop::Sessions | Pop::Name) { d.top(px(38.)) } else { d.bottom(relative(1.)).mb(px(-4.)) })
-            .when(p == Pop::Sessions, |d| d.child(div().px(px(10.)).py(px(7.)).border_b_1().border_color(u.widget_border).child(self.find.clone())))
+            .when(p == Pop::Sessions || p == Pop::Slash && self.menu, |d| d.child(div().px(px(10.)).py(px(7.)).border_b_1().border_color(u.widget_border).child(self.find.clone())))
             .child(div().id("pop").max_h(px(330.)).overflow_y_scroll().track_scroll(&self.pop_scroll).p(px(4.)).children(none.map(|t| div().p(px(8.)).text_color(u.dim).child(t))).children(v.into_iter().enumerate().map(|(i, e)| {
                 let sel = i == self.at;
                 let wide = matches!(p, Pop::Modes | Pop::Models);
@@ -230,6 +268,7 @@ impl Claude {
                         .child(if p == Pop::Files && e.icon == "file" { crate::icons::file_icon(cx, &e.label, None).into_any_element() } else { icon(e.icon, 14., u.dim).into_any_element() })
                         .map(|d| if wide { d.child(div().flex_1().min_w_0().child(SharedString::from(e.label)).when(!e.detail.is_empty(), |d| d.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(u.dim).child(SharedString::from(e.detail))))) }
                             else if p == Pop::Sessions { d.child(div().flex_1().min_w_0().truncate().child(SharedString::from(e.label))).child(div().flex_none().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(e.detail))) }
+                            else if p == Pop::Slash && !matches!(e.act, Do::Command(_)) { d.child(div().flex_1().min_w_0().truncate().child(SharedString::from(e.label))).child(div().flex_none().max_w(relative(0.5)).truncate().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(e.detail))) }
                             else { d.child(div().flex_none().max_w(relative(0.6)).truncate().child(SharedString::from(e.label))).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(e.detail))) })
                         .when_some(own.clone(), |d, (id, t)| { let away = self.past(&id).is_some_and(|p| p.away); let (a, b, n) = (id.clone(), id.clone(), t.clone());
                             let small = |k: &'static str, ic: &'static str, tx: &'static str| div().id(k).p(px(2.)).rounded(px(4.)).opacity(0.).group_hover("pe", |s| s.opacity(1.)).hover(|s| s.bg(u.hover)).child(icon(ic, 13., u.dim)).tooltip(tip(tx));
@@ -239,8 +278,11 @@ impl Claude {
                                 .child(div().id("beside").p(px(2.)).rounded(px(4.)).opacity(0.).group_hover("pe", |s| s.opacity(1.)).hover(|s| s.bg(u.hover)).child(icon("open-in-window", 13., u.dim)).tooltip(tip("Open in a tab")).on_click(cx.listener(move |c, _, _, cx| { cx.stop_propagation(); c.pop = None; cx.emit(Out::Tab(Some((id.clone(), t.clone())))); cx.notify(); }))) })
                         .when(e.on, |d| d.child(icon("check", 14., clay())))
                         .on_click(cx.listener(move |c, _, window, cx| c.act(act.clone(), window, cx))))
-            })));
-        Some(card.into_any_element())
+            }))).when(!efforts.is_empty(), |d| d.child(div().mt(px(4.)).pt(px(5.)).px(px(8.)).pb(px(5.)).border_t_1().border_color(u.widget_border)
+                .child(div().text_size(px(11.)).text_color(u.dim).pb(px(4.)).child("Effort"))
+                .child(div().flex().flex_wrap().gap(px(3.)).children(efforts.into_iter().enumerate().map(|(i, e)| { let (sel, act) = (before + i == self.at, e.act.clone());
+                    div().id(("eff", i)).px(px(7.)).h(px(22.)).flex().items_center().rounded(px(5.)).border_1().cursor_pointer().text_size(px(12.)).border_color(if sel { u.accent } else if e.on { clay() } else { u.widget_border }).map(|d| if e.on { d.bg(clay().opacity(0.18)).text_color(u.text) } else { d.hover(|s| s.bg(u.hover)) })
+                        .child(SharedString::from(e.label)).on_click(cx.listener(move |c, _, window, cx| c.act(act.clone(), window, cx))) })))));        Some(card.into_any_element())
     }
 }
 
@@ -277,11 +319,16 @@ impl Render for Claude {
         let lit = self.input.read(cx).focus.is_focused(window);
         let busy = self.busy;
         let secs = self.since.elapsed().as_secs();
-        let full = if self.used.1 > 0 { (self.used.0 * 100 / self.used.1).min(100) } else { 0 };
-        let model = self.model_name();
+        if !self.looked && self.installed == Some(true) { let me = cx.weak_entity(); window.defer(cx, move |_, cx| { let _ = me.update(cx, |c, cx| c.look_once(cx)); }); }
+        let ((used, max), cache) = (self.room(), self.figures.cache);
+        let full = percent(used, max);
+        let model = Some(self.model_name()).filter(|m| !m.is_empty()).unwrap_or_else(|| "Model".into());
+        let model = if self.effort.is_empty() { model } else { format!("{model} · {}", effort_name(&self.effort)) };
+        let (chat, dictates) = (self.talk.as_ref().is_some_and(|t| t.chat), self.talk.as_ref().is_some_and(|t| !t.chat));
         // The box's edge tells what Claude may do.
         let edge = match self.mode { 1 => u.text, 2 => u.info, 3 => u.warn, _ => clay() };
         let small = |id: &'static str| div().id(id).flex().flex_none().items_center().gap(px(5.)).px(px(6.)).h(px(24.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover));
+        let low = |id: &'static str| small(id).h(px(20.)).px(px(5.));
         let pops = self.pop.is_some();
         let on_pop = self.pop_view(&u, cx);
         let (top, over) = if matches!(self.pop, Some(Pop::Sessions | Pop::Name)) { (on_pop, None) } else { (None, on_pop) };
@@ -298,7 +345,7 @@ impl Render for Claude {
                 .child(head("beside", "split-horizontal", "New conversation in a tab beside (⇧⌘Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(Out::Tab(None))))).child(head("new", "add", "New conversation").on_click(cx.listener(|c, _, w, cx| c.fresh(w, cx)))))
             .child(middle)
             .when(busy && !asking, |d| d.child(div().flex_none().w_full().max_w(px(860.)).mx_auto().flex().items_center().gap(px(7.)).px(px(13.)).h(px(28.)).text_color(clay()).when(!empty, |d| d.child(div().size(px(20.)).child(self.tiny.clone()))).child(format!("{}…", VERBS[(self.msgs.len() + secs as usize / 20) % VERBS.len()])).when(secs > 4, |d| d.child(div().text_size(px(12.)).text_color(u.dim).child(format!("{secs}s · esc to stop"))))))
-            .child(div().flex_none().w_full().max_w(px(860.)).mx_auto().children(self.review_strip(&u, cx)).children(self.ask_card(&u, cx)).when(!asking, |d| d.child(div().relative().px(px(12.)).pb(px(12.)).children(over).child(div().rounded(px(9.)).border_1().border_color(if lit { edge.opacity(0.7) } else { u.input_border }).bg(u.input_bg)
+            .child(div().flex_none().w_full().max_w(px(860.)).mx_auto().children(self.review_strip(&u, cx)).children(self.ask_card(&u, cx)).when(!asking, |d| d.child(div().relative().px(px(12.)).pb(px(6.)).children(over).children(self.talk_strip(&u, cx)).child(div().rounded(px(9.)).border_1().border_color(if lit { edge.opacity(0.7) } else { u.input_border }).bg(u.input_bg)
                 .when(!self.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.)).px(px(10.)).pt(px(9.)).children(self.images.iter().enumerate().map(|(i, p)| div().id(("pic", i)).group("pic").relative().rounded(px(5.)).border_1().border_color(u.input_border).overflow_hidden().child(img(p.clone()).h(px(48.)).max_w(px(120.)).object_fit(ObjectFit::ScaleDown)).child(div().id("x").absolute().top(px(2.)).right(px(2.)).rounded_full().bg(u.widget).opacity(0.).group_hover("pic", |s| s.opacity(1.)).child(icon("close", 12., u.text)).on_click(cx.listener(move |c, _, _, cx| { c.images.remove(i); cx.notify(); })))))))
                 .child(div().px(px(11.)).pt(px(9.)).pb(px(6.)).child(self.input.clone()))
                 .child(div().flex().items_center().gap(px(2.)).px(px(5.)).py(px(4.)).border_t_1().border_color(u.input_border.opacity(0.6)).text_size(px(12.)).text_color(u.dim)
@@ -306,11 +353,19 @@ impl Render for Claude {
                     .child(small("sl").child(div().w(px(14.)).text_center().font_weight(FontWeight::SEMIBOLD).child("/")).tooltip(tip("Commands and options")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Slash, window, cx))))
                     .when_some(chip, |d, c| d.child(div().id("ctx").flex().min_w(px(25.)).overflow_hidden().items_center().gap(px(5.)).px(px(6.)).h(px(24.)).rounded(px(5.)).cursor_pointer().hover(|s| s.bg(u.hover)).when(!self.share, |d| d.opacity(0.5)).child(icon(if self.share { "eye" } else { "eye-closed" }, 13., u.dim)).child(div().truncate().child(SharedString::from(c))).tooltip(tip("Tell Claude what you have open")).on_click(cx.listener(|c, _, _, cx| { c.share = !c.share; cx.notify(); }))))
                     .child(div().flex_1())
-                    .when(full >= 50, |d| d.child(div().flex_none().px(px(4.)).text_color(if full >= 85 { u.warn } else { u.dim }).child(format!("{full}% full"))))
-                    .when(!model.is_empty(), |d| d.child(small("model").flex_shrink(1.).min_w_0().child(div().truncate().child(SharedString::from(model))).tooltip(tip("Model and effort")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Models, window, cx)))))
-                    .child(small("mode").flex_shrink(1.).min_w(px(25.)).overflow_hidden().child(icon(mode.2, 13., u.dim)).child(div().min_w_0().truncate().child(mode.1)).tooltip(tip("What Claude may do (⇧Tab)")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Modes, window, cx))))
+                    .child(small("mic").px(px(5.)).when(dictates, |d| d.bg(clay().opacity(0.2))).child(icon(if dictates { "mic-filled" } else { "mic" }, 14., if dictates { clay() } else { u.dim })).tooltip(tip(if dictates { "Stop dictating (esc)" } else { "Dictate" })).on_click(cx.listener(|c, _, window, cx| c.act(Do::Talk(false), window, cx))))
+                    .child(small("chat").px(px(5.)).when(chat, |d| d.bg(clay().opacity(0.2))).child(icon("pulse", 14., if chat { clay() } else { u.dim })).tooltip(tip(if chat { "End the voice chat (esc)" } else { "Talk with Claude" })).on_click(cx.listener(|c, _, window, cx| c.act(Do::Talk(true), window, cx))))
                     .child(div().id("go").flex_none().ml(px(3.)).size(px(25.)).rounded(px(6.)).flex().items_center().justify_center().cursor_pointer().map(|d| if busy && !has { d.bg(clay()).child(div().size(px(9.)).rounded(px(1.5)).bg(white())).tooltip(tip("Stop (esc)")).on_click(cx.listener(|c, _, _, cx| c.stop(cx))) }
-                        else { d.bg(if has { clay() } else { clay().opacity(0.4) }).child(icon("arrow-up", 14., white())).tooltip(tip("Send (↩)")).on_click(cx.listener(|c, _, _, cx| c.send(cx))) })))))))
+                        else { d.bg(if has { clay() } else { clay().opacity(0.4) }).child(icon("arrow-up", 14., white())).tooltip(tip("Send (↩)")).on_click(cx.listener(|c, _, _, cx| c.send(cx))) }))))
+                // Always there: the model, what Claude may do, how full the conversation is, and how long it stays quick to go on with.
+                .child(div().flex().items_center().gap(px(1.)).h(px(24.)).pt(px(4.)).text_size(px(11.5)).text_color(u.dim)
+                    .child(low("model").flex_shrink(1.).min_w(px(56.)).overflow_hidden().gap(px(3.)).child(div().min_w_0().truncate().child(SharedString::from(model))).child(icon("chevron-down", 11., u.dim)).tooltip(tip("Switch model or effort")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Models, window, cx))))
+                    .child(low("mode").flex_shrink(2.).min_w(px(25.)).overflow_hidden().child(icon(mode.2, 12., u.dim)).child(div().min_w_0().truncate().child(mode.1)).tooltip(tip("What Claude may do (⇧Tab)")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Modes, window, cx))))
+                    .child(div().flex_1())
+                    .child(low("room").child(Self::bar(full, Some(if self.tab { 70. } else { 34. }), &u)).child(if max > 0 { if self.tab { format!("{full}% of {}", short(max)) } else { format!("{full}%") } } else if used > 0 { format!("{} tokens", short(used)) } else { "Context".into() }).tooltip(tip("Context and usage")).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Figures, window, cx))))
+                    .children(cache.map(|c| { let left = c.left(); let gone = left.is_zero(); low("cache").gap(px(3.)).when(!gone && left.as_secs() <= 60, |d| d.text_color(u.warn)).child(icon("clockface", 12., if !gone && left.as_secs() <= 60 { u.warn } else { u.dim })).child(if gone { "Expired".into() } else { left_name(left) }).tooltip(tip(if gone { "The prompt cache expired. Your next message takes longer and uses more of your plan" } else { "Until the prompt cache expires" })).on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Figures, window, cx))) }))))))
             .children(top)
     }
 }
+/// `3h 20m` or `5d 2h`.
+fn span(s: u64) -> String { match s { 0..3600 => format!("{}m", s.div_ceil(60)), 3600..86400 => format!("{}h {}m", s / 3600, s % 3600 / 60), _ => format!("{}d {}h", s / 86400, s % 86400 / 3600) } }

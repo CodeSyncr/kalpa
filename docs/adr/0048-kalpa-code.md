@@ -92,6 +92,16 @@ A conversation's new name is written as Claude Code writes it, at the end of the
 terminal shows it too. Groups and the archive are ours alone, in `conversations.json`; archiving deletes nothing.
 A terminal that has the conversation open writes back the name it started with, so the name chosen here is kept
 there too, with the names it replaced: those lose to it, and any other name counts as a newer rename.
+The figures below the message box come from the program itself: what fills the conversation and what is left of the plan
+cost nothing to ask for, so it runs for half a minute when the panel first shows. The prompt cache lasts as long as each reply says it was
+made for, five minutes or an hour, counted from the last reply. The model and effort chosen last hold for new conversations, before
+those in the settings of Claude Code.
+
+**Voice uses what macOS has**, through `code/src/voice.rs`: its speech recognition, on this Mac wherever the language allows
+that, and its voices. The dictation in Anthropic's extension goes to a service of theirs that isn't open to other programs.
+None of it is set up before it is first used. In a voice chat only one side has the word: the
+microphone is closed while Claude works or speaks, so he never hears himself. Permissions and questions are announced,
+but answered on the screen.
 
 **One conversation in several windows** runs one `claude`, not one in each: two would write to the same saved
 conversation and split it. The window that runs it sends the others what changed, and they pass on what is said,

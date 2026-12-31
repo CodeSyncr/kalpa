@@ -8,7 +8,7 @@ struct Open(Vec<WeakEntity<Claude>>);
 impl Global for Open {}
 
 /// What a window needs to show the same. Without `from`, the messages stay as they are.
-pub(super) struct State { from: Option<usize>, msgs: Vec<Msg>, changed: Option<Vec<Touched>>, busy: bool, since: Instant, title: String, mode: usize, model: String, want: String, effort: String, used: (u64, u64) }
+pub(super) struct State { from: Option<usize>, msgs: Vec<Msg>, changed: Option<Vec<Touched>>, busy: bool, since: Instant, title: String, mode: usize, model: String, want: String, effort: String, used: (u64, u64), figures: Figures }
 
 /// New messages in the place of old ones. What was opened or picked here stays so.
 fn merge(old: Vec<Msg>, mut new: Vec<Msg>) -> Vec<Msg> {
@@ -36,6 +36,11 @@ impl Claude {
         let (Some(id), Some(open)) = (&self.session, cx.try_global::<Open>()) else { return vec![] };
         open.0.iter().filter(|c| c.entity_id() != self.me).filter_map(|c| c.upgrade()).filter(|c| c.read(cx).session.as_ref() == Some(id)).collect()
     }
+    /// Only one conversation has the microphone.
+    pub(super) fn quiet_others(&self, cx: &mut App) {
+        let all: Vec<_> = cx.try_global::<Open>().into_iter().flat_map(|o| &o.0).filter(|c| c.entity_id() != self.me).filter_map(|c| c.upgrade()).collect();
+        for c in all { c.update(cx, |c, cx| if c.talk.take().is_some() { cx.notify(); }); }
+    }
     /// The one that runs the program, if that isn't this one.
     pub(super) fn leader(&self, cx: &App) -> Option<Entity<Claude>> { if self.proc.is_some() { return None; } self.others(cx).into_iter().find(|c| c.read(cx).proc.is_some()) }
     /// Closing this one would stop Claude: he is at work, and nobody else shows it.
@@ -61,7 +66,7 @@ impl Claude {
         }
     }
     fn state(&self, from: Option<usize>, files: bool) -> State {
-        State { from, msgs: from.map(|f| self.msgs[f.min(self.msgs.len())..].to_vec()).unwrap_or_default(), changed: files.then(|| self.changed.clone()), busy: self.busy, since: self.since, title: self.title.clone(), mode: self.mode, model: self.model.clone(), want: self.want.clone(), effort: self.effort.clone(), used: self.used }
+        State { from, msgs: from.map(|f| self.msgs[f.min(self.msgs.len())..].to_vec()).unwrap_or_default(), changed: files.then(|| self.changed.clone()), busy: self.busy, since: self.since, title: self.title.clone(), mode: self.mode, model: self.model.clone(), want: self.want.clone(), effort: self.effort.clone(), used: self.used, figures: self.figures.clone() }
     }
     fn waiting(&self) -> Option<String> { self.asking().and_then(|i| if let Msg::Ask(a) = &self.msgs[i] { Some(a.req.clone()) } else { None }) }
     fn take(&mut self, s: State, lead: Option<EntityId>, cx: &mut Context<Self>) {
@@ -87,6 +92,7 @@ impl Claude {
         (self.title, self.mode, self.model, self.want, self.effort, self.used) = (s.title, s.mode, s.model, s.want, s.effort, s.used);
         if self.busy != s.busy { self.set_busy(s.busy, cx); }
         self.since = s.since;
+        self.take_figures(s.figures, cx);
         cx.notify();
     }
     /// Another question is up, or none any more.
