@@ -724,8 +724,8 @@ impl Workspace {
             Out::Open(p, l) => { w.beside_claude(c, window, cx); w.open(p, Some((*l, 0)), true, window, cx); }
             Out::Busy => { let on = w.claudes().iter().any(|c| c.read(cx).busy); if on != w.claude_busy { w.claude_busy = on; w.feel(if on { Mood::Thinking } else { Mood::Happy }, cx); } cx.notify(); }
             Out::Install => w.new_terminal(Some(("/bin/zsh".into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec zsh -l".into()])), window, cx),
-            Out::SignIn => if let Some(b) = config::which("claude") { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
-            Out::Terminal(what) => if let Some(b) = config::which("claude") { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
+            Out::SignIn => if let Some(b) = crate::claude::program() { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
+            Out::Terminal(what) => if let Some(b) = crate::claude::program() { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
             Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
             Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
             Out::Undo(v) => w.undo_claude(c.clone(), v.clone(), window, cx),
@@ -853,7 +853,7 @@ if all.is_empty() { return; }
                     .when(s == Side::Git && n > 0, |d| d.child(badge(n, u).absolute().right(px(6.)).bottom(px(8.)))).tooltip(tip(t)).on_click(cx.listener(move |w, _, window, cx| w.show_side(s, window, cx)))
             }))
             .child(div().flex_1())
-            .child(div().id("claude").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("comment-discussion-sparkle", 22., if self.right_open { u.accent } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Claude Code (⌥⌘B)")).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on && let Some(c) = &w.claude { c.clone().update(cx, |c, cx| c.focus(window, cx)); } })))
+            .child(div().id("claude").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("claude", 22., if self.right_open { u.accent } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Claude Code (⌥⌘B)")).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on && let Some(c) = &w.claude { c.clone().update(cx, |c, cx| c.focus(window, cx)); } })))
             .child(div().id("gear").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("settings-gear", 22., u.act_dim).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Settings (⌘,)")).on_click(cx.listener(|w, _, window, cx| w.show(Tab::Settings, window, cx))))
     }
     fn tab_menu(&mut self, g: usize, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -927,7 +927,7 @@ if all.is_empty() { return; }
                 let errs = path.as_ref().is_some_and(|p| self.diags.get(p).is_some_and(|d| d.iter().any(|d| d.severity == 1)));
                 let preview = matches!(t, Tab::Editor(e) if e.read(cx).preview);
                 let color = if errs { u.error } else { match state { Some('U' | 'A') => u.added, Some('M' | 'R') => u.modified, _ if on => u.tab_fg, _ => u.tab_dim } };
-                let ic = match t { Tab::Claude(c) => icon(if c.read(cx).asking().is_some() { "bell-dot" } else if c.read(cx).busy { "loading" } else { "comment-discussion-sparkle" }, 14., rgb(0xd97757).into()).into_any_element(), Tab::Welcome => icon("home", 14., u.dim).into_any_element(), Tab::Settings => icon("settings-gear", 14., u.dim).into_any_element(), Tab::Keys => icon("keyboard", 14., u.dim).into_any_element(), Tab::Extension(_) => icon("extensions", 14., u.dim).into_any_element(), Tab::Diff(..) => icon("diff", 14., u.dim).into_any_element(), Tab::Image(_) => icon("file-media", 14., u.dim).into_any_element(), Tab::Editor(_) => file_icon(cx, &name, None) };
+                let ic = match t { Tab::Claude(c) => icon(if c.read(cx).asking().is_some() { "bell-dot" } else if c.read(cx).busy { "loading" } else { "claude" }, 14., rgb(0xd97757).into()).into_any_element(), Tab::Welcome => icon("home", 14., u.dim).into_any_element(), Tab::Settings => icon("settings-gear", 14., u.dim).into_any_element(), Tab::Keys => icon("keyboard", 14., u.dim).into_any_element(), Tab::Extension(_) => icon("extensions", 14., u.dim).into_any_element(), Tab::Diff(..) => icon("diff", 14., u.dim).into_any_element(), Tab::Image(_) => icon("file-media", 14., u.dim).into_any_element(), Tab::Editor(_) => file_icon(cx, &name, None) };
                 let drag = DragTab { group: g, at: i, name: name.clone().into() };
                 div().id(("tab", i)).group("tab").relative().flex().flex_none().items_center().gap(px(6.)).h_full().pl(px(11.)).pr(px(6.)).border_r_1().border_color(u.border).text_size(px(12.5)).text_color(if live || on { color } else { color.opacity(0.75) }).when(preview, |d| d.italic())
                     .map(|d| if on { d.bg(u.tab_on).child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(if live { u.accent } else { u.border })) } else { d.border_b_1().hover(|s| s.bg(u.hover)) })
@@ -981,7 +981,7 @@ if all.is_empty() { return; }
                     .child(row("w2", "new-file", "New file").on_click(cx.listener(|w, _, window, cx| w.new_file(&NewFile, window, cx))))
                     .child(row("w3", "go-to-file", "Open a file").on_click(cx.listener(|w, _, window, cx| w.pick_paths(false, window, cx, |w, v, window, cx| for p in v { w.open(&p, None, false, window, cx); }))))
                     .child(row("w7", "repo-clone", "Clone a repository").on_click(cx.listener(|w, _, window, cx| w.ask_clone(window, cx))))
-                    .child(row("w4", "comment-discussion-sparkle", "Talk to Claude").on_click(cx.listener(|w, _, window, cx| w.focus_claude(&FocusClaude, window, cx))))
+                    .child(row("w4", "claude", "Talk to Claude").on_click(cx.listener(|w, _, window, cx| w.focus_claude(&FocusClaude, window, cx))))
                     .child(row("w5", "color-mode", "Choose a theme").on_click(cx.listener(|w, _, window, cx| Palette::open(w, "theme ", window, cx))))
                     .child(row("w6", "cloud-download", "Bring settings from VS Code").on_click(cx.listener(|w, _, window, cx| w.import(&ImportVsCode, window, cx)))))
                 .child(div().flex_1().min_w_0().flex().flex_col().child(head("Recent")).when(recent.is_empty(), |d| d.child(div().text_color(u.dim).child("Folders you open will be listed here"))).children(recent.into_iter().take(7).enumerate().map(|(i, v)| {

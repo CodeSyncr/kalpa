@@ -84,7 +84,10 @@ Claude and other editors change files all the time.
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
 after five idle minutes; the conversation resumes by its id.
 It follows the layout and behaviour of Anthropic's own extension, but none of that extension's code, styles or
-artwork is used: it is all rights reserved, and it needs a JavaScript engine and a web view. Allowing only part of
+artwork is used: it is all rights reserved, and it needs a JavaScript engine and a web view. Sizes and shades were
+measured from its pictures and mixed from the theme; the spark is Codicons' and the serif is one macOS has. Kalpa Code's own
+character stays out of the panel. Of the `claude` programs on the Mac, its own and those inside the extensions of VS Code and
+its relatives, the newest runs, because only a new one knows the new models; nothing is updated or changed. Allowing only part of
 an edit sends the program a smaller edit, and a hook then tells Claude what was left out, or it would believe
 all of it was made. A conversation's changes can be reviewed and undone from what each file held before its first
 edit; what a shell command changed isn't known to it. Each open conversation is a `claude` process of its own.

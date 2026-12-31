@@ -61,7 +61,7 @@ impl FileIcons {
 }
 
 /// VS Code's language id for a file name, for icon themes that go by language.
-fn language_id(name: &str) -> &'static str {
+pub fn language_id(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("") {
         "rs" => "rust", "go" => "go", "py" => "python", "js" | "mjs" | "cjs" => "javascript", "ts" | "mts" => "typescript",
         "tsx" => "typescriptreact", "jsx" => "javascriptreact", "json" => "json", "jsonc" => "jsonc", "md" => "markdown",

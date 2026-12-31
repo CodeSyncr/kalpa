@@ -1,6 +1,6 @@
 //! Claude Code, built in: a native panel or tab that drives the `claude` program over its JSON stream.
 //! The program starts when it is needed and stops when left alone, so a conversation costs no memory at rest.
-use crate::{comet::{Comet, Mood}, config, editor::{Editor, Event as EdEvent, Mode}, hunks::{self, Lines}, markdown::{self, Block}};
+use crate::{config, editor::{Editor, Event as EdEvent, Mode}, hunks::{self, Lines}, markdown::{self, Block}};
 use base64::Engine;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
@@ -11,13 +11,46 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, io::{BufRead, BufReader, 
 const LINGER: Duration = Duration::from_secs(300);
 /// What Claude may do without asking: its name to the program, ours, an icon and what it means.
 pub const MODES: [(&str, &str, &str, &str); 4] = [
-    ("default", "Ask before edits", "shield", "Claude asks before each edit"),
-    ("acceptEdits", "Edit automatically", "edit", "Claude edits files without asking"),
-    ("plan", "Plan mode", "checklist", "Claude looks around and makes a plan before editing"),
-    ("auto", "Auto mode", "zap", "Claude decides by itself which steps are safe to take"),
+    ("default", "Manual", "hand", "Asks before edits and most commands"),
+    ("acceptEdits", "Accept edits", "code", "Edits and deletes project files without asking"),
+    ("plan", "Plan", "checklist", "Explores and presents a plan before editing"),
+    ("auto", "Auto", "zap", "Decides by itself which steps are safe to take"),
 ];
+/// "2.1.358" as numbers, so that 2.1.40 comes before 2.1.309.
+fn version(s: &str) -> Option<[u32; 3]> { let mut n = s.trim().split(['.', '-', ' ']).map(|p| p.parse::<u32>().ok()); Some([n.next()??, n.next()??, n.next()??]) }
+/// Claude Code as it is installed: by itself, and inside its extensions for VS Code and its relatives. The newest one, as it knows the newest models.
+pub fn program() -> Option<PathBuf> {
+    // A program doesn't change its version while it stays the same file.
+    static KNOWN: Mutex<Vec<(PathBuf, Option<SystemTime>, [u32; 3])>> = Mutex::new(vec![]);
+    let own = config::which("claude").map(|p| {
+        let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        let when = std::fs::metadata(&real).and_then(|m| m.modified()).ok();
+        let known = KNOWN.lock().unwrap().iter().find(|k| k.0 == real && k.1 == when).map(|k| k.2);
+        let v = known.unwrap_or_else(|| {
+            let v = real.file_name().and_then(|n| version(&n.to_string_lossy())).or_else(|| version(&String::from_utf8_lossy(&config::command(&real).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?.stdout))).unwrap_or_default();
+            KNOWN.lock().unwrap().push((real, when, v));
+            v
+        });
+        (v, p)
+    });
+    newest(own, &[".vscode", ".vscode-insiders", ".cursor", ".windsurf"].map(|d| config::home().join(d).join("extensions")))
+}
+fn newest(own: Option<([u32; 3], PathBuf)>, extensions: &[PathBuf]) -> Option<PathBuf> {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let theirs = extensions.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().filter_map(|f| {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let v = name.strip_prefix("anthropic.claude-code-")?;
+        // Without a word on the kind of Mac it is for, it is for any.
+        if v.contains("-darwin-") && !v.ends_with(arch) { return None; }
+        Some((version(v)?, f.path().join("resources/native-binary/claude")))
+    }).filter(|(_, p)| p.is_file());
+    // The one of its own wins a tie: it is the one the terminal uses.
+    theirs.chain(own).max_by_key(|x| x.0).map(|x| x.1)
+}
 /// The models and commands the program offers. The same for every conversation.
 static OFFERS: Mutex<(Vec<Value>, Vec<Value>)> = Mutex::new((vec![], vec![]));
+/// The model that is used when none is chosen, as far as it is known.
+static USUAL: Mutex<String> = Mutex::new(String::new());
 pub fn offers() -> (Vec<Value>, Vec<Value>) { OFFERS.lock().unwrap().clone() }
 
 #[path = "claude_sync.rs"]
@@ -69,7 +102,7 @@ pub enum Was { New, Text(String), Unknown }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pop { Sessions, Name, Modes, Models, Slash, Files, Figures }
 #[derive(Clone)]
-pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Away, Rename, Attach, Mention, Fresh, Compact, Terminal(&'static str), SignIn, Talk(bool), Show(Pop) }
+pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Away, Rename, Attach, Mention, Fresh, Compact, Terminal(&'static str), SignIn, Talk(bool), Show(Pop), More, Copy }
 #[derive(Clone)]
 pub struct Entry { pub head: Option<String>, /// The head is a group's name.
     pub grouped: bool, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
@@ -78,10 +111,13 @@ pub struct Claude {
     pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
     pub mode: usize, mode_was: usize, pub model: String, pub want: String, pub effort: String, stale: bool, pub used: (u64, u64), pub figures: Figures, spoke: bool,
     pub input: Entity<Editor>, pub find: Entity<Editor>, pub instead: Entity<Editor>, pub ask_focus: FocusHandle, pub choice: usize, pub grab: bool,
-    pub list: ListState, pub comet: Entity<Comet>, pub tiny: Entity<Comet>, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
+    pub list: ListState, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
     pub pop: Option<Pop>, /// The commands are up because of the button, and have a field of their own to filter them.
     pub menu: bool, pub looked: bool, pub talk: Option<talk::Talk>, _cache: Option<Task<()>>, pub at: usize, pub pop_scroll: ScrollHandle, pub history: Option<Vec<Past>>, files: Option<Rc<Vec<String>>>, /// Whether the ones put away are listed.
-    pub away: bool, pub naming: Option<Naming>, pub name: Entity<Editor>, name_later: Option<String>,
+    pub away: bool, /// The older models are listed too.
+    pub more: bool, /// The question that is folded to its title.
+    pub folded: Option<usize>, /// Edits that are shown in full.
+    pub whole: std::collections::HashSet<String>, pub naming: Option<Naming>, pub name: Entity<Editor>, name_later: Option<String>,
     pub changed: Vec<Touched>, pub reviewing: bool, sent: Vec<String>, recall: usize, pub title: String, pub installed: Option<bool>, /// In a tab of its own rather than the panel.
     pub tab: bool, me: EntityId, /// Whose messages these are, when another window leads.
     follows: Option<EntityId>, /// The first message the others don't have as it is now.
@@ -130,6 +166,25 @@ pub fn edit_lines(name: &str, i: &Value) -> Lines {
     for (a, b) in hunks::pairs(name, i, None) { for c in similar::TextDiff::from_lines(&a, &b).iter_all_changes() { v.push((match c.tag() { similar::ChangeTag::Delete => '-', similar::ChangeTag::Insert => '+', _ => ' ' }, c.value().trim_end_matches('\n').to_string())); } }
     v
 }
+/// Where the lines that an edit really changed are kept, among what it was given.
+const PATCH: &str = "_patch";
+/// The same with line numbers, once it is made. A gap between two places has no line.
+pub fn numbered(name: &str, i: &Value) -> Vec<(char, Option<u64>, String)> {
+    let Some(p) = i[PATCH].as_array() else {
+        let new = name == "Write";
+        return edit_lines(name, i).into_iter().enumerate().map(|(n, (k, t))| (k, new.then_some(n as u64 + 1), t)).collect();
+    };
+    let mut v = vec![];
+    for (n, h) in p.iter().enumerate() {
+        if n > 0 { v.push(('…', None, String::new())); }
+        let (mut a, mut b) = (h["oldStart"].as_u64().unwrap_or(1), h["newStart"].as_u64().unwrap_or(1));
+        for l in h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let (k, t) = (l.chars().next().unwrap_or(' '), l.get(1..).unwrap_or("").to_string());
+            match k { '-' => { v.push((k, Some(a), t)); a += 1; } '+' => { v.push((k, Some(b), t)); b += 1; } ' ' => { v.push((k, Some(b), t)); a += 1; b += 1; } _ => {} }
+        }
+    }
+    v
+}
 fn plain(c: &Value) -> String { c.as_str().map(String::from).unwrap_or_else(|| c.as_array().into_iter().flatten().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")) }
 fn projects(cwd: &Path) -> PathBuf { let n: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect(); config::home().join(".claude/projects").join(n) }
 /// What a person typed, without the notes an editor puts around it.
@@ -152,28 +207,26 @@ fn mode_at(name: &str) -> Option<usize> { MODES.iter().position(|m| m.0 == name)
 
 impl Claude {
     pub fn new(cwd: PathBuf, extra: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| Editor::field(Mode::Auto, "Ask Claude to build, fix or explain", window, cx));
-        let find = cx.new(|cx| Editor::field(Mode::Line, "Search conversations", window, cx));
+        let input = cx.new(|cx| Editor::field(Mode::Auto, "Ask Claude", window, cx));
+        let find = cx.new(|cx| Editor::field(Mode::Line, "Search sessions", window, cx));
         let instead = cx.new(|cx| Editor::field(Mode::Line, "Tell Claude what to do instead", window, cx));
-        let comet = cx.new(|cx| Comet::new(92., cx));
-        let tiny = cx.new(|cx| Comet::new(20., cx));
         let name = cx.new(|cx| Editor::field(Mode::Line, "", window, cx));
         let subs = vec![cx.subscribe(&input, |c: &mut Self, _, e, cx| match e {
             EdEvent::Submit => c.send(cx),
-            EdEvent::Changed => { c.comet.update(cx, |k, cx| k.feel(Mood::Typing, cx)); c.typed_in(cx); }
+            EdEvent::Changed => c.typed_in(cx),
             EdEvent::Moved => c.typed_in(cx),
             EdEvent::Cancel => c.stop(cx),
             EdEvent::Up => c.old(1, cx), EdEvent::Down => c.old(-1, cx),
             _ => {}
         }), cx.subscribe(&find, |c: &mut Self, _, e, cx| if let EdEvent::Changed = e { c.at = 0; cx.notify(); }),
         cx.subscribe(&instead, |c: &mut Self, _, e, cx| match e { EdEvent::Submit => c.say_instead(cx), EdEvent::Cancel => c.reply(Reply::No, cx), EdEvent::Changed => cx.notify(), _ => {} }), Self::enlist(cx)];
-        let look = cx.background_spawn(async { config::which("claude").is_some() });
+        let look = cx.background_spawn(async { program().is_some() });
         cx.spawn(async move |this, cx| { let ok = look.await; let _ = this.update(cx, |c, cx| { c.installed = Some(ok); cx.notify(); }); }).detach();
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let (want, effort) = { let s = config::load_state(); let of = |k: &str| s["claude"][k].as_str().unwrap_or("").to_string(); (of("model"), of("effort")) };
-        Claude { cwd, extra, proc: None, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: String::new(), want, effort, stale: false, used: (0, 0), figures: figures::base(), spoke: false, menu: false, looked: false, talk: None, _cache: None,
-            away: false, naming: None, name, name_later: None, input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, comet, tiny, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
+        Claude { cwd, extra, proc: None, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: USUAL.lock().unwrap().clone(), want, effort, stale: false, used: (0, 0), figures: figures::base(), spoke: false, menu: false, looked: false, talk: None, _cache: None,
+            away: false, more: false, folded: None, whole: Default::default(), naming: None, name, name_later: None, input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
             changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, me: cx.entity_id(), follows: None, dirty: Cell::new(usize::MAX), refiled: false, due: false, jump: false, _idle: None, _tick: None, _subs: subs }
     }
     fn old(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -195,7 +248,7 @@ impl Claude {
     // ---- the program ----
 
     fn start(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let bin = config::which("claude").ok_or_else(|| anyhow::anyhow!("Claude Code isn't installed"))?;
+        let bin = program().ok_or_else(|| anyhow::anyhow!("Claude Code isn't installed"))?;
         // The program goes on with the name it finds.
         if let Some(id) = &self.session { crate::talks::mend(&self.file_of(id), id, crate::talks::marks().get(id)); }
         let mut c = config::command(bin);
@@ -252,7 +305,7 @@ impl Claude {
 
     pub fn send(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_string();
-        if text.is_empty() && self.images.is_empty() || self.asking().is_some() { return; }
+        if text.is_empty() && self.images.is_empty() { return; }
         self.talk_sent();
         self.input.update(cx, |i, cx| i.set_text("", cx));
         self.say(text, cx);
@@ -300,11 +353,13 @@ impl Claude {
     fn set_busy(&mut self, on: bool, cx: &mut Context<Self>) {
         if on != self.busy { self.since = Instant::now(); }
         self.busy = on;
-        for k in [&self.comet, &self.tiny] { k.update(cx, |k, cx| k.feel(if on { Mood::Thinking } else { Mood::Happy }, cx)); }
+        // What Claude is at, or the button to copy his answer, stands below the last message.
+        if !self.msgs.is_empty() { self.touch(self.msgs.len() - 1); }
+        if self.input.read(cx).placeholder != if on { "Queue another message…" } else { "Ask Claude" } { self.input.update(cx, |e, cx| { e.placeholder = if on { "Queue another message…" } else { "Ask Claude" }.into(); cx.notify(); }); }
         cx.emit(Out::Busy);
         if on {
-            // The clock beside what it is doing.
-            self._tick = Some(cx.spawn(async move |this, cx| loop { cx.background_executor().timer(Duration::from_secs(1)).await; if this.update(cx, |_, cx| cx.notify()).is_err() { return; } }));
+            // The dots beside what it is doing, and after a while a clock.
+            self._tick = Some(cx.spawn(async move |this, cx| loop { cx.background_executor().timer(Duration::from_millis(350)).await; if this.update(cx, |_, cx| cx.notify()).is_err() { return; } }));
         } else {
             self._tick = None;
             if self.stale { self.let_go(); }
@@ -342,7 +397,7 @@ impl Claude {
         (self.used, self.figures, self._cache, self.talk, self.reviewing) = ((0, 0), figures::base(), None, None, false);
         self.list.reset(0);
         if self.busy { self.set_busy(false, cx); self._idle = None; }
-        self.comet.update(cx, |k, cx| k.feel(Mood::Rest, cx));
+        self.load_history(cx);
         self.focus(window, cx);
     }
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { let f = if self.asking().is_some() { self.ask_focus.clone() } else { self.input.read(cx).focus.clone() }; window.focus(&f, cx); cx.notify(); }
@@ -365,7 +420,7 @@ impl Claude {
         self.share(cx);
         cx.notify();
     }
-    fn set_effort(&mut self, l: String, cx: &mut Context<Self>) {
+    pub fn set_effort(&mut self, l: String, cx: &mut Context<Self>) {
         if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.set_effort(l, cx)); }
         self.effort = l;
         self.remember();
@@ -377,6 +432,8 @@ impl Claude {
     fn remember(&self) { let mut s = config::load_state(); s["claude"] = json!({"model": self.want, "effort": self.effort}); config::save_state(&s); }
     pub fn cycle_mode(&mut self, cx: &mut Context<Self>) { let n = if self.can_auto() { 4 } else { 3 }; self.set_mode((self.mode + 1) % n, cx); }
     fn row_of(&self) -> Option<Value> { let m = offers().0; m.iter().find(|m| m["value"] == *self.want).or_else(|| m.iter().find(|m| !self.model.is_empty() && self.want.is_empty() && m["resolvedModel"].as_str().is_some_and(|r| self.model.starts_with(r)))).or(m.first()).cloned() }
+    /// How hard the model can be asked to think, from the least on.
+    pub fn efforts(&self) -> Vec<String> { self.row_of().iter().flat_map(|m| m["supportedEffortLevels"].as_array().cloned().unwrap_or_default()).filter_map(|l| l.as_str().map(String::from)).collect() }
     fn can_auto(&self) -> bool { self.row_of().is_some_and(|m| m["supportsAutoMode"] == true) }
     /// The model's name as people say it.
     pub fn model_name(&self) -> String {
@@ -388,13 +445,14 @@ impl Claude {
     fn hear(&mut self, v: Value, cx: &mut Context<Self>) {
         // What an agent of Claude's does shows only as that agent's one line, but the files it changes count.
         let nested = v["parent_tool_use_id"].is_string();
-        if v["type"] == "user" { self.note_change(&v["tool_use_result"], true, cx); }
+        if v["type"] == "user" { self.note_change(&v["tool_use_result"], true, cx); self.patched(&v["tool_use_result"], &v["message"]["content"]); }
         match v["type"].as_str().unwrap_or("") {
             "system" => {
                 if let Some(m) = v["permissionMode"].as_str().and_then(mode_at) { self.mode = m; }
                 if v["subtype"] == "init" {
                     if let Some(s) = v["session_id"].as_str() { self.known_as(s, cx); }
                     self.model = v["model"].as_str().unwrap_or("").into();
+                    if self.want.is_empty() { *USUAL.lock().unwrap() = self.model.clone(); }
                 }
                 if v["subtype"] == "compact_boundary" { self.compacted(cx); }
             }
@@ -505,6 +563,11 @@ impl Claude {
         let (Some(new), Some(of)) = (v["toolUseResult"]["newString"].as_str(), v["message"]["content"][0]["tool_use_id"].as_str()) else { return };
         if let Some(Msg::Tool { input, .. }) = self.msgs.iter_mut().rev().find(|m| matches!(m, Msg::Tool { id, name, .. } if id == of && name == "Edit")) { input["new_string"] = json!(new); }
     }
+    /// The lines an edit changed, with their numbers and those around them.
+    fn patched(&mut self, r: &Value, content: &Value) {
+        let (Some(p), Some(of)) = (r["structuredPatch"].as_array().filter(|p| !p.is_empty()), content[0]["tool_use_id"].as_str()) else { return };
+        if let Some(Msg::Tool { input, .. }) = self.msgs.iter_mut().rev().find(|m| matches!(m, Msg::Tool { id, .. } if id == of)) && input.is_object() { input[PATCH] = json!(p); }
+    }
     fn result(&mut self, c: &Value) {
         if c["type"] != "tool_result" { return; }
         let of = c["tool_use_id"].as_str().unwrap_or("");
@@ -524,7 +587,7 @@ impl Claude {
         // Allowing everything from now on doesn't go with leaving some of this out.
         if let Some(s) = a.suggest.as_array().filter(|s| !s.is_empty() && kept == n) {
             let rule = s.iter().find_map(|r| r["rules"].as_array()?.iter().find_map(|r| r["ruleContent"].as_str()));
-            v.push((Reply::Always, if s.iter().any(|r| r["mode"] == "acceptEdits") { "Yes, and allow all edits this session".into() } else if let Some(r) = rule { format!("Yes, and don't ask again for {r}") } else { "Yes, and don't ask again".into() }));
+            v.push((Reply::Always, if s.iter().any(|r| r["mode"] == "acceptEdits") { "Yes, allow all edits this session".into() } else if let Some(r) = rule { format!("Yes, allow {r} from now on") } else { "Yes, and don't ask again".into() }));
         }
         v.push((Reply::No, "No".into()));
         v
@@ -578,11 +641,21 @@ impl Claude {
     /// Every question of Claude's has an answer.
     pub fn ready(&self) -> bool { matches!(self.asking().map(|i| &self.msgs[i]), Some(Msg::Ask(a)) if a.input["questions"].as_array().is_none_or(|q| q.iter().all(|q| a.picks.get(q["question"].as_str().unwrap_or("")).is_some_and(|p| !p.is_empty())))) }
     /// Keys while a question is open: a number answers at once.
+    /// Takes the answer with this number, while there is just one question.
+    fn pick(&mut self, n: usize, cx: &mut Context<Self>) {
+        let i = self.asking();
+        let Some(Msg::Ask(a)) = i.and_then(|i| self.msgs.get_mut(i)) else { return };
+        let Some([q]) = a.input["questions"].as_array().map(Vec::as_slice) else { return };
+        let (Some(t), Some(o)) = (q["question"].as_str(), n.checked_sub(1).and_then(|n| q["options"][n]["label"].as_str())) else { return };
+        let (many, p) = (q["multiSelect"] == true, a.picks.entry(t.into()).or_default());
+        if let Some(x) = p.iter().position(|x| x == o) { p.remove(x); } else { if !many { p.clear(); } p.push(o.into()); }
+        cx.notify();
+    }
     pub fn ask_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Msg::Ask(a)) = self.asking().map(|i| &self.msgs[i]) else { return };
         if k.modifiers.platform || k.modifiers.control || k.modifiers.alt { return; }
         cx.stop_propagation();
-        if a.tool == "AskUserQuestion" { match &*k.key { "enter" if self.ready() => self.reply(Reply::Yes, cx), "escape" => self.reply(Reply::No, cx), _ => {} } return; }
+        if a.tool == "AskUserQuestion" { match &*k.key { "enter" if self.ready() => self.reply(Reply::Yes, cx), "escape" => self.reply(Reply::No, cx), n => if let Ok(n) = n.parse::<usize>() { self.pick(n, cx) } } return; }
         let v = Self::replies(a);
         match &*k.key {
             "up" => self.choice = self.choice.saturating_sub(1),
@@ -700,7 +773,7 @@ impl Claude {
                 for v in v {
                     match v["type"].as_str() {
                         Some("assistant") => { if let Some(m) = v["message"]["model"].as_str().filter(|m| m.starts_with("claude")) { c.model = m.into(); let u = &v["message"]["usage"]; c.was_used(u, v["timestamp"].as_str().and_then(figures::when), cx); } for b in v["message"]["content"].as_array().into_iter().flatten() { c.block(b); } }
-                        Some("user") => { if v["isCompactSummary"] == true { c.compacted(cx); } else if let Some(t) = typed(&v) { c.push(Msg::User(t, vec![])); } c.note_change(&v["toolUseResult"], false, cx); c.as_made(&v); for b in v["message"]["content"].as_array().into_iter().flatten() { c.result(b); } }
+                        Some("user") => { if v["isCompactSummary"] == true { c.compacted(cx); } else if let Some(t) = typed(&v) { c.push(Msg::User(t, vec![])); } c.note_change(&v["toolUseResult"], false, cx); c.as_made(&v); c.patched(&v["toolUseResult"], &v["message"]["content"]); for b in v["message"]["content"].as_array().into_iter().flatten() { c.result(b); } }
                         _ => {}
                     }
                 }
@@ -772,11 +845,11 @@ impl Claude {
         (self.pop, self.at) = (Some(p), 0);
         self.pop_scroll.scroll_to_item(0);
         match p {
-            Pop::Sessions => { self.find.update(cx, |e, cx| { e.placeholder = "Search conversations".into(); e.set_text("", cx) }); self.load_history(cx); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
+            Pop::Sessions => { self.find.update(cx, |e, cx| { e.placeholder = "Search sessions".into(); e.set_text("", cx) }); self.load_history(cx); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
             // From the button. Typing a slash keeps the keyboard where it is.
-            Pop::Slash => { self.menu = true; self.know(cx); self.find.update(cx, |e, cx| { e.placeholder = "Filter actions".into(); e.set_text("", cx) }); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
+            Pop::Slash => { self.menu = true; self.know(cx); self.find.update(cx, |e, cx| { e.placeholder = "Filter commands…".into(); e.set_text("", cx) }); let f = self.find.read(cx).focus.clone(); window.focus(&f, cx); }
             Pop::Figures => { self.look_up(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); }
-            Pop::Modes | Pop::Models => { self.know(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); if p == Pop::Modes { self.at = self.mode; } }
+            Pop::Modes | Pop::Models => { self.more = false;  self.know(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); if p == Pop::Modes { self.at = self.mode; } }
             Pop::Files => self.load_files(cx),
             Pop::Name => { let f = self.name.read(cx).focus.clone(); window.focus(&f, cx); }
         }
@@ -806,11 +879,14 @@ impl Claude {
             Some(Pop::Modes) => MODES.iter().enumerate().filter(|(i, _)| *i < 3 || self.can_auto()).map(|(i, m)| e(m.2, m.1, m.3, i == self.mode, Do::Mode(i))).collect(),
             Some(Pop::Models) => {
                 let on = self.row_of().map(|m| m["value"].clone());
-                let mut v: Vec<Entry> = offers().0.iter().map(|m| { let val = m["value"].as_str().unwrap_or(""); e("sparkle", m["displayName"].as_str().unwrap_or(val), m["description"].as_str().unwrap_or(""), on.as_ref().is_some_and(|o| o == val), Do::Model(val.into())) }).collect();
+                let all = offers().0;
+                let row = |m: &Value| { let val = m["value"].as_str().unwrap_or(""); e("", m["displayName"].as_str().unwrap_or(val), m["description"].as_str().unwrap_or(""), on.as_ref().is_some_and(|o| o == val), Do::Model(val.into())) };
+                // The older ones come out when asked for, or when one of them is in use.
+                let old = |m: &&Value| m["overflow"] == true && on.as_ref() != Some(&m["value"]);
+                let mut v: Vec<Entry> = all.iter().filter(|m| !old(m)).map(row).collect();
+                if self.more { v.extend(all.iter().filter(old).map(row)); } else if all.iter().any(|m| old(&m)) { v.push(e("chevron-down", "More models", "", false, Do::More)); }
                 if let Some(x) = v.first_mut() { x.head = Some("Model".into()); }
-                let n = v.len();
-                for l in self.row_of().iter().flat_map(|m| m["supportedEffortLevels"].as_array().cloned().unwrap_or_default()) { let l = l.as_str().unwrap_or("").to_string(); let name = effort_name(&l); v.push(e("dashboard", &name, "", self.effort == l, Do::Effort(l))); }
-                if let Some(x) = v.get_mut(n) { x.head = Some("Effort".into()); }
+                for l in self.efforts() { let name = effort_name(&l); v.push(e("", &name, "", self.effort == l, Do::Effort(l))); }
                 v
             }
             Some(Pop::Slash) => {
@@ -821,32 +897,33 @@ impl Claude {
                 let effort = effort_name(&self.effort);
                 // Options are found by typing too, by the names Claude Code gives them.
                 let all = [
-                    ("Context", "attach file image", e("attach", "Attach file…", "", false, Do::Attach)),
-                    ("Context", "mention file", e("mention", "Mention a file from this project…", "", false, Do::Mention)),
-                    ("Context", "new conversation clear", e("add", "New conversation", "", false, Do::Fresh)),
-                    ("Context", "compact conversation", e("fold", "Compact the conversation", "", false, Do::Compact)),
-                    ("Model", "switch model", e("sparkle", "Switch model…", &self.model_name(), false, Do::Show(Pop::Models))),
-                    ("Model", "effort thinking", e("dashboard", "Effort…", &effort, false, Do::Show(Pop::Models))),
-                    ("Model", "context usage limits account cost", e("graph", "Context and usage…", &full, false, Do::Show(Pop::Figures))),
-                    ("Options", "permissions mode plan", e("shield", "Change what Claude may do…", MODES[self.mode].1, false, Do::Show(Pop::Modes))),
-                    ("Options", "past conversations resume history", e("history", "Past conversations…", "", false, Do::Show(Pop::Sessions))),
-                    ("Options", "rename title", e("edit", "Rename this conversation…", "", false, Do::Rename)),
-                    ("Options", "dictate microphone voice", e("mic", "Dictate", "", false, Do::Talk(false))),
-                    ("Options", "voice chat talk speak", e("pulse", "Talk with Claude", "", false, Do::Talk(true))),
-                    ("Customize in the terminal", "mcp servers", e("server", "MCP servers", "/mcp", false, Do::Terminal("/mcp"))),
-                    ("Customize in the terminal", "memory claude.md", e("book", "Memory", "/memory", false, Do::Terminal("/memory"))),
-                    ("Customize in the terminal", "agents", e("person", "Agents", "/agents", false, Do::Terminal("/agents"))),
-                    ("Customize in the terminal", "hooks", e("git-commit", "Hooks", "/hooks", false, Do::Terminal("/hooks"))),
-                    ("Customize in the terminal", "plugins", e("extensions", "Plugins", "/plugin", false, Do::Terminal("/plugin"))),
-                    ("Customize in the terminal", "sign login account logout", e("account", "Sign in or switch account", "/login", false, Do::SignIn)),
+                    ("Context", "attach file image", e("", "Attach file…", "", false, Do::Attach)),
+                    ("Context", "mention file", e("", "Mention file from this project…", "", false, Do::Mention)),
+                    ("Session", "resume past conversations sessions history", e("", "Resume session", "Past conversations", false, Do::Show(Pop::Sessions))),
+                    ("Session", "rename title", e("", "Rename session", "Give it another name", false, Do::Rename)),
+                    ("Session", "compact conversation", e("", "Compact session", "Make room in the context", false, Do::Compact)),
+                    ("Session", "export copy session text", e("", "Export session", "Copy as text", false, Do::Copy)),
+                    ("Session", "clear new conversation", e("", "Clear session", "Start a new session", false, Do::Fresh)),
+                    ("Model", "switch model", e("right", "Switch model", &self.model_name(), false, Do::Show(Pop::Models))),
+                    ("Model", "effort thinking", e("effort", "Effort", &effort, false, Do::Show(Pop::Models))),
+                    ("Model", "context usage limits account cost cache", e("right", "Context and usage", &full, false, Do::Show(Pop::Figures))),
+                    ("Customize", "mcp servers", e("", "MCP servers", "Connected tools", false, Do::Terminal("/mcp"))),
+                    ("Customize", "plugins", e("", "Plugins", "Skills and more", false, Do::Terminal("/plugin"))),
+                    ("Customize", "memory claude.md", e("", "Memory", "What Claude remembers", false, Do::Terminal("/memory"))),
+                    ("Customize", "agents", e("", "Agents", "Helpers of Claude's", false, Do::Terminal("/agents"))),
+                    ("Customize", "hooks", e("", "Hooks", "Run your own commands", false, Do::Terminal("/hooks"))),
+                    ("Settings", "permissions mode plan", e("right", "Mode", MODES[self.mode].1, false, Do::Show(Pop::Modes))),
+                    ("Settings", "dictate microphone voice", e("", "Dictate", "Type by speaking", false, Do::Talk(false))),
+                    ("Settings", "voice chat talk speak", e("", "Voice chat", "Talk with Claude", false, Do::Talk(true))),
+                    ("Settings", "sign login account logout", e("", "Sign in", "Or switch account", false, Do::SignIn)),
                 ];
                 let mut head = "";
                 let mut v: Vec<Entry> = all.into_iter().filter(|(_, n, _)| q.is_empty() || n.split(' ').any(|w| w.starts_with(&q)) || n.contains(&q)).map(|(h, _, mut e)| { if h != std::mem::replace(&mut head, h) { e.head = Some(h.into()); } e }).collect();
-                let mut c: Vec<(i32, Entry)> = offers().1.iter().filter_map(|c| { let n = c["name"].as_str()?; if n.starts_with("__") { return None; } let s = if q.is_empty() { 0 } else { crate::editor::fuzzy(&q, &n.to_lowercase())? }; Some((s, e("terminal", &format!("/{n}"), c["description"].as_str().unwrap_or(""), false, Do::Command(n.into())))) }).collect();
+                let mut c: Vec<(i32, Entry)> = offers().1.iter().filter_map(|c| { let n = c["name"].as_str()?; if n.starts_with("__") { return None; } let s = if q.is_empty() { 0 } else { crate::editor::fuzzy(&q, &n.to_lowercase())? }; Some((s, e("", &format!("/{n}"), c["description"].as_str().unwrap_or(""), false, Do::Command(n.into())))) }).collect();
                 c.sort_by_key(|c| -c.0);
                 let n = v.len();
                 v.extend(c.into_iter().map(|c| c.1));
-                if let Some(x) = v.get_mut(n) { x.head = Some("Slash commands".into()); }
+                if let Some(x) = v.get_mut(n) { x.head = Some("Slash Commands".into()); }
                 v
             }
             Some(Pop::Files) => {
@@ -861,7 +938,7 @@ impl Claude {
             Some(Pop::Sessions) => {
                 let q = self.find.read(cx).text().to_lowercase();
                 let hit = |p: &&Past| q.is_empty() || p.title.to_lowercase().contains(q.trim()) || p.group.as_ref().is_some_and(|g| g.to_lowercase().contains(q.trim()));
-                let row = |p: &Past, head: Option<String>, grouped| Entry { head, grouped, icon: "comment-discussion", label: p.title.clone(), detail: ago(p.when), on: self.session.as_deref() == Some(&p.id), act: Do::Session(p.id.clone(), p.title.clone()) };
+                let row = |p: &Past, head: Option<String>, grouped| Entry { head, grouped, icon: "comment-discussion", label: p.title.clone(), detail: ago_short(p.when), on: self.session.as_deref() == Some(&p.id), act: Do::Session(p.id.clone(), p.title.clone()) };
                 let all: Vec<&Past> = self.history.iter().flatten().filter(hit).collect();
                 // Groups first, by name, then the rest by age, and what was put away at the end.
                 let mut v = vec![];
@@ -889,6 +966,9 @@ impl Claude {
         if self.pop == Some(Pop::Name) { return self.named(window, cx); }
         match self.entries(cx).get(self.at).cloned() { Some(e) => self.act(e.act, window, cx), None => { let t = self.input.read(cx).text(); if self.pop == Some(Pop::Slash) && t.len() > 1 { self.send(cx) } } }
     }
+    fn as_text(&self) -> String {
+        self.msgs.iter().filter_map(|m| match m { Msg::User(t, _) => Some(format!("You: {t}")), Msg::Text(_, t) => Some(format!("Claude: {t}")), Msg::Tool { name, input, .. } => { let (a, b) = gist(name, input, &self.cwd); Some(format!("[{a} {b}]")) } _ => None }).collect::<Vec<_>>().join("\n\n")
+    }
     pub fn act(&mut self, d: Do, window: &mut Window, cx: &mut Context<Self>) {
         // What was typed to find this isn't part of a message.
         let slash = self.pop.take() == Some(Pop::Slash) && !self.menu;
@@ -900,6 +980,8 @@ impl Claude {
             Do::Command(c) => self.put_text(format!("/{c} "), usize::MAX, cx),
             Do::File(f) => { let (t, at) = self.text_at(cx); let i = mention(&t, at).map_or(at, |m| m.0); let c: Vec<char> = t.chars().collect(); let word = format!("@{f} "); let to = i + word.chars().count(); self.put_text(c[..i].iter().collect::<String>() + &word + &c[at..].iter().collect::<String>(), to, cx); }
             Do::Session(id, title) => return self.resume(id, title, window, cx),
+            Do::More => { self.more = true; self.pop = Some(Pop::Models); return cx.notify(); }
+            Do::Copy => { let t = self.as_text(); cx.emit(Out::Say(if t.is_empty() { "There is nothing to copy yet" } else { "Copied the session as text" }.into())); if !t.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(t)); } }
             Do::Away => { self.away = !self.away; self.pop = Some(Pop::Sessions); return cx.notify(); }
             Do::Rename => { if let Some(id) = self.session.clone() { let t = self.title.clone(); return self.ask_name(Naming::Talk(id), &t, window, cx); } cx.emit(Out::Say("Say something first, then the conversation can have a name".into())); }
             Do::Attach => self.pick_files(cx),
@@ -955,9 +1037,10 @@ impl Touched {
         if let Some(t) = self.later.iter().rev().try_fold(now, |t, p| hunks::unpatch(&t, p)) { self.was = Was::Text(t); self.later.clear(); }
     }
 }
-pub fn ago(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..60 => "now".into(), 60..3600 => format!("{} min", s / 60), 3600..86400 => format!("{} h", s / 3600), _ => format!("{} d", s / 86400) } }
 impl Drop for Claude { fn drop(&mut self) { self.proc = None; } }
 
+/// The same in as few letters as there are: "3m", "1h", "1d".
+pub fn ago_short(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..60 => "now".into(), 60..3600 => format!("{}m", s / 60), 3600..86400 => format!("{}h", s / 3600), _ => format!("{}d", s / 86400) } }
 /// "claude-haiku-5-5-20260101" as people say it.
 /// Never 100 while something is left, and never 0 once something is used.
 pub fn percent(n: u64, of: u64) -> u64 { if of == 0 || n == 0 { return 0; } if n >= of { return 100; } (n * 100 / of).clamp(1, 99) }
@@ -983,6 +1066,33 @@ mod tests {
     use std::prelude::v1::test;
     #[test]
     fn model_names_read_well() { assert_eq!((&*plain_model("claude-haiku-5-5"), &*plain_model("claude-sonnet-5-20260101"), &*plain_model("")), ("Haiku 5.5", "Sonnet 5", "")); }
+    #[test]
+    fn the_newest_program_is_used() {
+        let d = std::env::temp_dir().join(format!("kalpa-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let arch = if cfg!(target_arch = "aarch64") { ("arm64", "x64") } else { ("x64", "arm64") };
+        let make = |n: String, whole: bool| { let p = d.join(n).join("resources/native-binary/claude"); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); if whole { std::fs::write(&p, "").unwrap(); } p };
+        let own = |v| Some((v, PathBuf::from("/own")));
+        make(format!("anthropic.claude-code-2.1.40-darwin-{}", arch.0), true);
+        let want = make(format!("anthropic.claude-code-2.1.358-darwin-{}", arch.0), true);
+        make(format!("anthropic.claude-code-2.1.400-darwin-{}", arch.1), true);
+        make(format!("anthropic.claude-code-2.1.500-darwin-{}", arch.0), false);
+        make("someone.claude-code-9.9.9".into(), true);
+        let at = [d.clone(), d.join("missing")];
+        assert_eq!(newest(own([2, 1, 309]), &at), Some(want.clone()));
+        assert_eq!(newest(None, &at), Some(want));
+        assert_eq!(newest(own([2, 1, 358]), &at), Some("/own".into()));
+        assert_eq!(newest(own([3, 0, 0]), &at), Some("/own".into()));
+        assert_eq!((newest(None, &[]), version("2.1.309 (Claude Code)"), version("claude")), (None, Some([2, 1, 309]), None));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn edits_have_line_numbers() {
+        let i = json!({"_patch": [{"oldStart": 11, "newStart": 11, "lines": [" a", "-b", "+c", "+d", " e"]}, {"oldStart": 30, "newStart": 31, "lines": ["-x", "\\ No newline at end of file"]}]});
+        let v: Vec<(char, Option<u64>)> = numbered("Edit", &i).into_iter().map(|l| (l.0, l.1)).collect();
+        assert_eq!(v, [(' ', Some(11)), ('-', Some(12)), ('+', Some(12)), ('+', Some(13)), (' ', Some(14)), ('…', None), ('-', Some(30))]);
+        assert_eq!(numbered("Edit", &json!({"old_string": "a", "new_string": "b"})), [('-', None, "a".into()), ('+', None, "b".into())]);
+    }
     #[test]
     fn tiff_becomes_png() {
         let mut i = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 200, 30, 255]));
@@ -1011,9 +1121,9 @@ mod tests {
     #[test]
     fn answers_say_what_they_do() {
         let t = |a: &Ask| Claude::replies(a).into_iter().map(|r| r.1).collect::<Vec<_>>();
-        assert_eq!(t(&ask("Edit", json!([{"type":"setMode","mode":"acceptEdits"}]), vec![true, true])), ["Yes", "Yes, and allow all edits this session", "No"]);
+        assert_eq!(t(&ask("Edit", json!([{"type":"setMode","mode":"acceptEdits"}]), vec![true, true])), ["Yes", "Yes, allow all edits this session", "No"]);
         assert_eq!(t(&ask("Edit", json!([{"type":"setMode","mode":"acceptEdits"}]), vec![true, false])), ["Yes, make 1 of the 2 changes", "No"]);
-        assert_eq!(t(&ask("Bash", json!([{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git *"}]}]), vec![]))[1], "Yes, and don't ask again for git *");
+        assert_eq!(t(&ask("Bash", json!([{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git *"}]}]), vec![]))[1], "Yes, allow git * from now on");
         assert_eq!(Claude::replies(&ask("ExitPlanMode", json!([]), vec![]))[0].0, Reply::AutoEdits);
     }
 }
