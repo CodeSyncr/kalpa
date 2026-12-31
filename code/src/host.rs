@@ -1,11 +1,17 @@
 //! The helper process that runs extensions which have code: this same program, started again with a hidden argument.
 //! QuickJS runs their JavaScript, and `assets/vscode.js` is the `vscode` they talk to. It speaks with the app in lines of
-//! JSON. The process can read files, but not write any, start programs or use the network.
-use crate::{buffer::cpu, config};
+//! JSON. There are two of them. The usual one can read files, but not write any, start programs or use the network. Extensions that
+//! someone allowed to do all that run in the other, which also has what Node has (`assets/node.js`). A program that such an
+//! extension starts in Node's place is this one too, and runs a script.
+use crate::{buffer::cpu, config, node};
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Object, Persistent, Runtime, Value, context::EvalOptions, function::IntoArgs, qjs};
-use std::{cell::{Cell, RefCell}, io::Write, path::{Path, PathBuf}, rc::Rc, sync::mpsc::{RecvTimeoutError, channel}, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, io::Write, path::{Path, PathBuf}, rc::Rc, sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel}, time::{Duration, Instant}};
 
 pub const ARG: &str = "--extensions";
+/// After the version: these extensions may do what programs may.
+pub const OPEN: &str = "open";
+/// Runs a script the way Node would.
+pub const NODE: &str = "--node";
 /// How the process ends when an extension took too much time or memory.
 pub const ENDED: i32 = 3;
 /// How it ends when the app that started it is another version.
@@ -16,22 +22,35 @@ pub fn version() -> String { format!("{}-{}", env!("CARGO_PKG_VERSION"), MODULE.
 /// The largest text that extensions get to see.
 pub const LARGEST: usize = 5 << 20;
 const MEMORY: usize = 256 << 20;
+/// A bundle of a large extension alone can take a hundred.
+const MORE: usize = 768 << 20;
 /// Processor time for one thing. Longer than this and it won't come to an end.
 const ENOUGH: Duration = Duration::from_secs(10);
+
+/// What comes in: a line from the app, or something that happened outside.
+pub enum In { Line(String), Event(u32, &'static str, Val), End }
+pub enum Val { None, Text(String), Bytes(Vec<u8>) }
+/// What a helper is for.
+pub enum Kind<'a> { Closed, Open(SyncSender<In>), Script(SyncSender<In>, &'a [String]) }
+/// The number of the open line to the program that started this one with `fork`.
+pub fn line() -> Option<i32> { std::env::var("NODE_CHANNEL_FD").ok()?.parse().ok() }
 
 type Kept = Persistent<Value<'static>>;
 pub struct Host {
     module: Persistent<Object<'static>>,
     lost: Rc<RefCell<Vec<(Kept, Kept)>>>,
     ended: Rc<Cell<bool>>, over: Rc<Cell<bool>>, until: Rc<Cell<Duration>>, enough: Duration,
-    cx: Context, rt: Runtime,
+    things: node::Things, cx: Context, rt: Runtime,
 }
 
 impl Host {
-    pub fn new(enough: Duration, out: impl Fn(String) + 'static) -> rquickjs::Result<Host> {
+    pub fn new(enough: Duration, kind: Kind, out: impl Fn(String) + 'static) -> rquickjs::Result<Host> {
         let (rt, lost) = (Runtime::new()?, Rc::new(RefCell::new(Vec::<(Kept, Kept)>::new())));
         let (ended, over, until) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(Duration::MAX)));
-        rt.set_memory_limit(MEMORY);
+        let (free, most) = (!matches!(kind, Kind::Closed), if matches!(kind, Kind::Closed) { MEMORY } else { MORE });
+        rt.set_memory_limit(most);
+        // Compilers and the like call themselves deeply. Threads of tests have less room than the main one.
+        if free { rt.set_max_stack_size(if cfg!(test) { 1 << 20 } else { 6 << 20 }); }
         rt.set_interrupt_handler(Some(Box::new({ let (over, until) = (over.clone(), until.clone()); move || { let o = cpu() > until.get(); if o { over.set(true); } o } })));
         // A promise that fails is lost if nobody has looked after it by the time all is quiet.
         rt.set_host_promise_rejection_tracker(Some(Box::new({ let lost = lost.clone(); move |cx, promise, why, handled| {
@@ -39,29 +58,36 @@ impl Host {
             if handled { l.retain(|(p, _)| p.clone().restore(&cx).is_ok_and(|p| p != promise)); } else { l.push((Persistent::save(&cx, promise), Persistent::save(&cx, why))); }
         } })));
         let cx = Context::full(&rt)?;
+        let things = node::Things::default();
         let module = cx.with(|cx| {
             let host = Object::new(cx.clone())?;
             let may: Rc<RefCell<Vec<PathBuf>>> = Default::default();
+            if free { may.borrow_mut().push("/".into()); }
+            host.set("script", matches!(kind, Kind::Script(..)))?;
+            match kind { Kind::Closed => {} Kind::Open(tx) => node::set(&cx, &host, tx, None, things.clone())?, Kind::Script(tx, argv) => node::set(&cx, &host, tx, Some(argv), things.clone())? }
             let born = Instant::now();
             host.set("send", Function::new(cx.clone(), out)?)?;
             host.set("now", Function::new(cx.clone(), move || born.elapsed().as_secs_f64() * 1000.)?)?;
             host.set("end", Function::new(cx.clone(), { let e = ended.clone(); move || e.set(true) })?)?;
-            host.set("full", Function::new(cx.clone(), full)?)?;
-            host.set("allow", Function::new(cx.clone(), { let may = may.clone(); move |p: Vec<String>| *may.borrow_mut() = p.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect() })?)?;
+            host.set("full", Function::new(cx.clone(), move |cx| full(cx, most))?)?;
+            host.set("allow", Function::new(cx.clone(), { let may = may.clone(); move |p: Vec<String>| if !free { *may.borrow_mut() = p.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect() } })?)?;
             host.set("kind", Function::new(cx.clone(), { let may = may.clone(); move |p: String| real(&may.borrow(), &p).map(|p| if p.is_dir() { "folder" } else { "file" }) })?)?;
             host.set("read", Function::new(cx.clone(), { let may = may.clone(); move |cx: Ctx<'_>, p: String| read(&may.borrow(), &p).map_err(|e| Exception::throw_message(&cx, &format!("{p}: {e}"))) })?)?;
+            // The code itself may be larger than any text that is worked on.
+            host.set("source", Function::new(cx.clone(), { let may = may.clone(); move |cx: Ctx<'_>, p: String| code(&may.borrow(), &p, free).map_err(|e| Exception::throw_message(&cx, &format!("{p}: {e}"))) })?)?;
             host.set("find", Function::new(cx.clone(), move |cx: Ctx<'_>, roots: Vec<String>, want: String, not: Vec<String>, most: f64| {
                 let may = may.borrow();
                 let roots: Vec<PathBuf> = roots.iter().filter_map(|r| real(&may, r).map(|_| r.into())).collect();
                 find(&roots, &want, &not, most as usize).map_err(|e| Exception::throw_message(&cx, &e.to_string()))
             })?)?;
+            host.set("fits", Function::new(cx.clone(), |g: String, p: String| globset::GlobBuilder::new(&g).literal_separator(true).build().is_ok_and(|g| g.compile_matcher().is_match(p)))?)?;
             host.set("compile", Function::new(cx.clone(), compile)?)?;
             let mut o = EvalOptions::default();
             o.filename = Some("vscode.js".into());
             let made = cx.eval_with_options::<Function, _>(MODULE, o).and_then(|f| f.call::<_, Object>((host,)));
             match made.catch(&cx) { Ok(m) => Ok(Persistent::save(&cx, m)), Err(e) => { eprintln!("{e}"); Err(rquickjs::Error::Exception) } }
         })?;
-        Ok(Host { module, lost, ended, over, until, enough, cx, rt })
+        Ok(Host { module, lost, ended, over, until, enough, things, cx, rt })
     }
     /// Runs one of the module's functions, and then the promises that follow from it.
     fn step<A: for<'a> IntoArgs<'a>>(&self, name: &str, args: A) -> f64 {
@@ -86,9 +112,13 @@ impl Host {
     }
     pub fn tell(&self, line: &str) { self.step("tell", (line,)); }
     pub fn turn(&self) { self.step("turn", ()); }
+    pub fn event(&self, n: u32, kind: &str, v: Val) { self.step("event", (n, kind, v)); }
     /// Sends what piled up. Gives the time until something is due.
-    pub fn rest(&self) -> Option<Duration> { let ms = self.step("rest", ()); (ms >= 0.).then(|| Duration::from_secs_f64(ms / 1000.)) }
-    pub fn stop(&self) { self.step("stop", ()); }
+    #[cfg(test)]
+    pub fn rest(&self) -> Option<Duration> { self.next().flatten() }
+    /// The same, or nothing at all if a script is at its end.
+    fn next(&self) -> Option<Option<Duration>> { let ms = self.step("rest", ()); (ms != -2.).then(|| (ms >= 0.).then(|| Duration::from_secs_f64((ms / 1000.).min(1e9)))) }
+    pub fn stop(&self) { self.step("stop", ()); self.things.end(); }
     pub fn ended(&self) -> bool { self.ended.get() }
 }
 
@@ -102,13 +132,13 @@ fn compile<'js>(cx: Ctx<'js>, file: String, code: String) -> rquickjs::Result<Va
     cx.eval_with_options(format!("(function (console, setTimeout, setInterval, setImmediate) {{ return function (exports, require, module, __filename, __dirname) {{ {code}\n}}}})"), o)
 }
 /// Whether the memory has run out. If so, there is room again for the last words.
-fn full(cx: Ctx<'_>) -> bool {
+fn full(cx: Ctx<'_>, most: usize) -> bool {
     let mut u = std::mem::MaybeUninit::uninit();
     // Safety: the context, and so its runtime, is in use here, and the call fills in all of `u`.
     unsafe {
         let rt = qjs::JS_GetRuntime(cx.as_raw().as_ptr());
         qjs::JS_ComputeMemoryUsage(rt, u.as_mut_ptr());
-        let full = u.assume_init().malloc_size as usize > MEMORY / 4 * 3;
+        let full = u.assume_init().malloc_size as usize > most / 4 * 3;
         if full { qjs::JS_SetMemoryLimit(rt, 0); }
         full
     }
@@ -121,6 +151,12 @@ fn read(may: &[PathBuf], p: &str) -> Result<String, String> {
     let b = std::fs::read(f).map_err(|e| e.to_string())?;
     if b[..b.len().min(8000)].contains(&0) { return Err("The file isn't text".into()); }
     Ok(match String::from_utf8(b) { Ok(s) => s, Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned() })
+}
+fn code(may: &[PathBuf], p: &str, free: bool) -> Result<String, String> {
+    if !free { return read(may, p); }
+    let s = std::fs::read(p).map_err(|e| e.to_string())?;
+    if p.ends_with(".node") { return Err("It is compiled for Node, which isn't here".into()); }
+    Ok(match String::from_utf8(s) { Ok(s) => s, Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned() })
 }
 /// The files that match, in order. The patterns are those of VS Code, and count from each folder.
 fn find(roots: &[PathBuf], want: &str, not: &[String], most: usize) -> Result<Vec<String>, globset::Error> {
@@ -164,31 +200,54 @@ fn shut() -> Result<(), String> { Ok(()) }
 
 pub fn run() -> ! {
     if std::env::args().nth(2) != Some(version()) { std::process::exit(OTHER); }
-    if let Err(e) = shut() { eprintln!("The helper couldn't be closed off, so no extension runs: {e}"); std::process::exit(1); }
-    let (tx, rx) = channel::<String>();
-    std::thread::spawn(move || for l in std::io::stdin().lines() { let Ok(l) = l else { break }; if tx.send(l).is_err() { break; } });
+    let free = std::env::args().nth(3).as_deref() == Some(OPEN);
+    if !free && let Err(e) = shut() { eprintln!("The helper couldn't be closed off, so no extension runs: {e}"); std::process::exit(1); }
+    // There is room for some hundreds. Whoever sends more than that waits.
+    let (tx, rx) = sync_channel::<In>(256);
+    let kind = if free { Kind::Open(tx.clone()) } else { Kind::Closed };
+    std::thread::spawn(move || { for l in std::io::stdin().lines() { let Ok(l) = l else { break }; if tx.send(In::Line(l)).is_err() { return; } } let _ = tx.send(In::End); });
     let out = Rc::new(RefCell::new(std::io::BufWriter::new(std::io::stdout())));
-    let host = Host::new(ENOUGH, { let out = out.clone(); move |l| { let _ = writeln!(out.borrow_mut(), "{l}"); } });
+    let host = Host::new(ENOUGH, kind, { let out = out.clone(); move |l| { let _ = writeln!(out.borrow_mut(), "{l}"); } });
     let host = host.unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
-    let (mut due, mut tidy) = (None::<Instant>, true);
+    turns(&host, rx, true, || out.borrow_mut().flush().is_ok());
+    // The app is done with it.
+    host.stop();
+    std::process::exit(if host.ended() { ENDED } else { 0 })
+}
+/// Runs the script that comes after the version, until nothing goes on any more.
+pub fn script() -> ! {
+    if std::env::args().nth(2) != Some(version()) { std::process::exit(OTHER); }
+    let argv: Vec<String> = std::env::args_os().skip(3).map(|a| a.to_string_lossy().into_owned()).collect();
+    let (tx, rx) = sync_channel::<In>(256);
+    // A language server can have a lot to do at its start.
+    let host = Host::new(ENOUGH * 12, Kind::Script(tx.clone(), &argv), |l| eprintln!("{l}")).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+    host.step("script", (argv.clone(),));
+    turns(&host, rx, false, || true);
+    host.step("leave", ());
+    std::process::exit(if host.ended() { ENDED } else { 0 })
+}
+/// Does one thing after another, until the app is gone or a script has nothing left to do.
+fn turns(host: &Host, rx: Receiver<In>, helper: bool, flush: impl Fn() -> bool) {
+    let (mut due, mut tidy) = (None::<Instant>, false);
+    if !helper { match host.next() { Some(d) => due = d.map(|d| Instant::now() + d), None => return } }
     loop {
         // After a moment of quiet the memory goes back to the system, and then nothing happens until there is something to do.
         let calm = (!tidy).then(|| Instant::now() + Duration::from_secs(2));
         let got = match due.into_iter().chain(calm).min() { Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())), None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match got {
-            Ok(l) => host.tell(&l),
+            Ok(In::Line(l)) => host.tell(&l),
+            Ok(In::Event(n, kind, v)) => host.event(n, kind, v),
+            Ok(In::End) => break,
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) if due.is_some_and(|d| d <= Instant::now()) => host.turn(),
             Err(RecvTimeoutError::Timeout) => { host.rt.run_gc(); config::release_memory(); tidy = true; continue; }
         }
         tidy = false;
-        due = host.rest().map(|d| Instant::now() + d);
-        if out.borrow_mut().flush().is_err() { break; }
-        if host.ended() { std::process::exit(ENDED); }
+        let next = host.next();
+        if !flush() || host.ended() { break; }
+        let Some(d) = next else { break };
+        due = d.map(|d| Instant::now() + d);
     }
-    // The app is done with it.
-    host.stop();
-    std::process::exit(0)
 }
 
 #[cfg(test)]
@@ -207,7 +266,7 @@ mod tests {
             let ids: Vec<char> = ('a'..).take(code.len()).collect();
             for (i, s) in ids.iter().zip(code) { put(dir.join(format!("ext/{i}/out/main.js")), s); }
             let out: Rc<RefCell<Vec<Json>>> = Default::default();
-            let host = Host::new(Duration::from_millis(300), { let o = out.clone(); move |l| o.borrow_mut().push(serde_json::from_str(&l).unwrap()) }).unwrap();
+            let host = Host::new(Duration::from_millis(300), Kind::Closed, { let o = out.clone(); move |l| o.borrow_mut().push(serde_json::from_str(&l).unwrap()) }).unwrap();
             let l = Lab { host, out, dir };
             l.tell(json!({"t":"start","dark":true,"langs":{".ts":"typescript"},"folders":[l.dir.join("p")],
                 "defaults":{"files.exclude":{"**/.git":true},"test.words":["a","b"],"test.look":{"color":"red","width":1},"editor.tabSize":4},"settings":{"test.look":{"color":"blue"},"[rust]":{"editor.tabSize":2}},
@@ -229,6 +288,72 @@ mod tests {
     }
     fn of<'a>(all: &'a [Json], kind: &str) -> Vec<&'a Json> { all.iter().filter(|m| m["t"] == kind).collect() }
     fn said(all: &[Json]) -> String { of(all, "out").iter().filter_map(|m| m["text"].as_str()).collect() }
+
+    /// Runs a script in Node's place. What it hands to `done` comes back.
+    fn node(name: &str, code: &str) -> Json {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kalpa-code-node-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.js");
+        std::fs::write(&file, format!("const done = v => require('fs').writeFileSync(__dirname + '/done.json', JSON.stringify(v));\n{code}")).unwrap();
+        let argv = [file.to_string_lossy().into_owned()];
+        let (tx, rx) = sync_channel::<In>(256);
+        let host = Host::new(Duration::from_secs(5), Kind::Script(tx, &argv), |l| eprintln!("{l}")).unwrap();
+        host.step("script", (argv.to_vec(),));
+        turns(&host, rx, false, || true);
+        let done = std::fs::read_to_string(dir.join("done.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+        serde_json::from_str(&done.expect("the script never called done")).unwrap()
+    }
+
+    #[test]
+    fn files_and_programs_work_as_in_node() {
+        let v = node("files", r##"
+            const fs = require('node:fs'), cp = require('child_process'), path = require('path'), d = path.join(__dirname, 'sub/deep');
+            fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + '/a.txt', 'h\u00e9llo');
+            const out = { read: fs.readFileSync(d + '/a.txt', 'utf8'), size: fs.statSync(d + '/a.txt').size, names: fs.readdirSync(path.dirname(d)) };
+            try { fs.readFileSync(d + '/none'); } catch (e) { out.none = [e.code, e.syscall]; }
+            out.sync = cp.execFileSync('/bin/cat', { input: 'through' }).toString();
+            const p = cp.spawn('/bin/sh', ['-c', 'read l; echo "got $l"; echo bad >&2; exit 3']); let o = '', e = '';
+            p.stdout.on('data', b => o += b); p.stderr.on('data', b => e += b); p.stdin.end('line\n');
+            p.on('close', async code => {
+                out.spawn = [o, e, code];
+                out.missing = await new Promise(r => cp.spawn('/no/such/program').on('error', e => r(e.code)));
+                await fs.promises.rm(path.join(__dirname, 'sub'), { recursive: true }); out.left = fs.existsSync(d);
+                done(out);
+            });
+        "##);
+        assert_eq!(v, json!({"read":"héllo","size":6,"names":["deep"],"none":["ENOENT","open"],"sync":"through","spawn":["got line\n","bad\n",3],"missing":"ENOENT","left":false}));
+    }
+    #[test]
+    fn sockets_streams_and_hashes_work_as_in_node() {
+        let v = node("net", r##"
+            const net = require('net'), zlib = require('zlib'), crypto = require('crypto'), { Transform, pipeline, Readable } = require('stream');
+            const out = { sha: crypto.createHash('sha256').update('abc').digest('hex').slice(0, 16), zip: zlib.gunzipSync(zlib.gzipSync('squeeze')).toString(), b64: Buffer.from('h\u00e9').toString('base64') };
+            const up = new Transform({ transform(b, _, next) { next(null, b.toString().toUpperCase()); } }), got = [];
+            up.on('data', b => got.push(b.toString()));
+            pipeline(Readable.from(['one', 'two']), up, () => {
+                out.up = got.join('');
+                const s = net.createServer(c => c.on('data', b => c.end('echo ' + b))).listen(0, '127.0.0.1', () => {
+                    let r = ''; const c = net.connect(s.address().port, '127.0.0.1', () => c.write('hi'));
+                    c.on('data', b => r += b).on('close', () => { out.echo = r; s.close(() => done(out)); });
+                });
+            });
+        "##);
+        assert_eq!(v, json!({"sha":"ba7816bf8f01cfea","zip":"squeeze","b64":"aMOp","up":"ONETWO","echo":"echo hi"}));
+    }
+    #[test]
+    fn a_closed_helper_has_no_way_out() {
+        let l = Lab::new("shut", &[r##"
+            const out = require('vscode').window.createOutputChannel('x');
+            exports.activate = () => {
+                for (const m of ['child_process', 'net', 'http', 'https', 'worker_threads']) try { require(m); out.appendLine(m + ' is there'); } catch (e) { out.appendLine(m + ' no'); }
+                try { require('fs').writeFileSync(__dirname + '/w', 'x'); out.appendLine('wrote'); } catch (e) { out.appendLine('write no'); }
+            };
+        "##], &[]);
+        let all = l.tell(json!({"t":"wake","id":"a"}));
+        assert_eq!(said(&all), "child_process no\nnet no\nhttp no\nhttps no\nworker_threads no\nwrite no\n", "{all:?}");
+        assert!(!l.dir.join("ext/a/out/w").exists());
+    }
 
     #[test]
     fn an_extension_sees_the_editor() {
@@ -329,6 +454,10 @@ mod tests {
             assert!(l.host.ended() && f.len() == 1, "{name}: {m:?}");
             assert_eq!((&f[0]["id"], &f[0]["text"]), (&json!("b"), &json!(if name == "memory" { "It needed too much memory" } else { "It kept running without a break" })), "{name}");
         }
+        // What it took is free again once it fails to start, so the others go on.
+        let l = Lab::new("much", &["exports.activate = () => { const a = []; for (;;) a.push(new Array(1e5).fill(1)); }", good], &[]);
+        let (m, n) = (l.tell(json!({"t":"wake","id":"a"})), l.tell(json!({"t":"wake","id":"b"})));
+        assert!(!l.host.ended() && of(&m, "failed").iter().map(|f| &f["text"]).eq(["It needed too much memory"]) && of(&n, "failed").is_empty(), "{m:?} {n:?}");
         // One that can't start, or fails later, leaves the others alone.
         let l = Lab::new("fails", &["require('fs')", "exports.activate = async () => { setTimeout(async () => { await null; nothing.here; }, 1); (async () => { throw new Error('late') })(); Promise.reject(1).catch(() => {}); setTimeout(() => null.x, 2); }", good], &[("secret", "x")]);
         let mut m = vec![];

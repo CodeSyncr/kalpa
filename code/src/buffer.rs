@@ -252,6 +252,14 @@ impl Buffer {
         }
         ends
     }
+    /// Makes the last change part of the one before, so that both are undone at once.
+    pub fn join_last(&mut self) {
+        if self.undo.len() < 2 || self.undo[self.undo.len() - 2].to != self.undo[self.undo.len() - 1].from { return; }
+        let s = self.undo.pop().unwrap();
+        let last = self.undo.last_mut().unwrap();
+        last.changes.extend(s.changes);
+        (last.after, last.to, last.time) = (s.after, s.to, s.time);
+    }
     /// Records where the cursors ended up, when that isn't the end of the inserted text.
     pub fn set_after(&mut self, sels: &[Sel]) { if let Some(s) = self.undo.last_mut() { s.after = sels.to_vec(); } }
 
@@ -724,6 +732,26 @@ mod tests {
         assert!(s.limit < LONG, "{} bytes", line.len());
         s.ensure(&b.rope, usize::MAX - 1, far);
         assert!(s.line(0).is_some() && s.line(1).is_none() && s.line(2).is_some_and(|x| x.len() > 1));
+    }
+    #[test]
+    fn a_joined_change_is_undone_with_the_one_before() {
+        let mut b = Buffer::new("<b>x</b>");
+        b.join_last();
+        b.edit(&[(2..2, "i".into())], &[], Kind::Other);
+        b.edit(&[(7..8, "bi".into())], &[], Kind::Other);
+        b.join_last();
+        assert_eq!(b.rope.to_string(), "<bi>x</bi>");
+        b.undo();
+        assert_eq!(b.rope.to_string(), "<b>x</b>");
+        assert!(!b.dirty());
+        b.redo();
+        assert_eq!(b.rope.to_string(), "<bi>x</bi>");
+        // The first change has none before it to join.
+        b.undo();
+        b.edit(&[(0..0, "a".into())], &[], Kind::Other);
+        b.join_last();
+        b.undo();
+        assert_eq!(b.rope.to_string(), "<b>x</b>");
     }
     #[test]
     fn long_lines_stay_plain() {

@@ -27,13 +27,24 @@ argument (`code/src/host.rs`), once for each window, and only if an installed ex
 module that extensions ask for was written for this (`code/assets/vscode.js`). It has what the ones tried so far need, and
 most of what is near to that. Whether it is enough can't be told from outside, so an extension is tried first and then added
 to the list in `code/src/extensions.rs`. In it now: indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler.
-Before any of their code runs, the process closes itself off with macOS's sandbox. It can read files, but not write any, start
+Before any of the code of these three runs, the process closes itself off with macOS's sandbox. It can read files, but not write any, start
 programs or use the network, and extensions only get at files in the open folders. The rest the app does for them, such as
 changing a setting it knows.
 Typing never waits for an extension. The helper is sent what changed in a text, and only if some extension listens. What it
 wants marked is meant for the text it knew, so the marks are first moved along with what was typed since. An extension that
 takes ten seconds of processor time in one go, or fills 256 MB, is stopped and named, and the helper starts again without it.
 Marks show over a selection and under what was searched for, as in VS Code.
+
+**Extensions that need files, programs or the network run in a second process, once the user allows them.** VS Code gives all
+that to every extension without a word. Here each such extension asks once, by name, and nothing of it runs before the answer.
+The answer is kept in `state.json`, can be changed on the extension's page for all windows at once, and is forgotten when the
+extension is uninstalled. The ones that need no leave stay in the closed process, so allowing one doesn't open the others.
+Node's own modules were written for this, in JavaScript (`code/assets/node.js`) with the outside work in Rust
+(`code/src/node.rs`): files, programs, sockets, web requests, streams, hashes, compression and so on. AWS's LLRT has many of them for
+QuickJS, but in a beta that needs an older engine and an async runtime. Where an extension starts Node itself, as those with a language
+server do, it gets this program in Node's place, with the same line for messages. Each module was compared with the real Node on
+the same scripts. In this list now: Auto Rename Tag, language server included. There may be 768 MB for these, as large
+extensions need it.
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
@@ -118,10 +129,15 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 - The helper for JavaScript extensions holds about 7 MB with an ordinary file open and 19 MB with one of 10,000 lines
   (three extensions running). Typing a letter there costs the app itself about 0.6 ms more. Without such an extension
   no helper runs.
-- ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. Many need Node's own
-  modules, which aren't here. Others only need more of the `vscode` module, and to be tried.
+- The process for allowed extensions holds 23 MB with Auto Rename Tag, and its language server 21 MB more, for each window.
+- ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
+  `vscode` module (side panels, suggestions, language servers, web pages), and to be tried.
+- Missing from Node's modules: web servers, Brotli, encryption, worker threads and native add-ons. A program that an allowed extension starts
+  on purpose to outlive it (`detached`) goes on after the app ends, as with Node.
+- Auto Rename Tag can miss a letter when they come about 60 ms apart or closer: its server waits 20 ms, and it ignores
+  what is typed meanwhile. That is in its own code.
 - Settings of extensions are changed in `settings.json` only. Extensions that wait for a language or a file before they start
-  (`onLanguage:`, `workspaceContains:`) aren't started for it yet; none of the three does.
+  (`onLanguage:`, `workspaceContains:`) aren't started for it yet; none of those that run here does.
 - macOS asks for a password the first time a program is debugged with lldb or Delve, unless Developer mode is on
   (`sudo DevToolsSecurity -enable`). The app says so if starting takes long, and never turns it on itself.
 - Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see

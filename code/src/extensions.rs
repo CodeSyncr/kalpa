@@ -47,6 +47,18 @@ fn id_of(m: &Value) -> String { format!("{}.{}", m["publisher"].as_str().unwrap_
 
 /// Extensions whose code has been tried here, and runs.
 const TRIED: &[&str] = &["oderwat.indent-rainbow", "wayou.vscode-todo-highlight", "dzhavat.bracket-pair-toggler"];
+/// The same for those that change files, start programs or use the network. They only run once someone allowed it.
+const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag"];
+/// Whether an extension needs to be allowed before it runs.
+pub fn needs_leave(id: &str) -> bool { TRIED_OPEN.iter().any(|t| t.eq_ignore_ascii_case(id)) }
+/// What was answered for each extension that asked, by its name.
+pub fn leave(id: &str) -> Option<bool> { crate::config::load_state()["allowed"][id.to_lowercase()].as_bool() }
+pub fn set_leave(id: &str, yes: Option<bool>) {
+    let (mut s, id) = (crate::config::load_state(), id.to_lowercase());
+    if s["allowed"][&id].as_bool() == yes { return; }
+    match yes { Some(y) => s["allowed"][&id] = json!(y), None => { if let Some(m) = s["allowed"].as_object_mut() { m.remove(&id); } } }
+    crate::config::save_state(&s);
+}
 /// Language servers that run as their own programs, by the extension people know them by.
 const SERVERS: &[(&str, &str)] = &[
     ("rust-lang.rust-analyzer", "rust-analyzer"), ("golang.go", "gopls"), ("llvm-vs-code-extensions.vscode-clangd", "clangd"),
@@ -58,7 +70,7 @@ pub fn support(id: &str, manifest: &Value) -> Support {
     if let Some((_, bin)) = SERVERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(id)) {
         return Support::Server(bin, crate::tools::find(bin).is_some());
     }
-    if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) { return Support::Runs; }
+    if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) || needs_leave(id) { return Support::Runs; }
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match (code, data) { (false, _) => Support::Data, (true, true) => Support::Partly, _ => Support::Code }
@@ -244,6 +256,8 @@ fn safe_id(id: &str) -> bool { !id.starts_with('.') && !id.contains("..") && id.
 
 pub fn uninstall(e: &Extension) -> std::io::Result<()> {
     if e.builtin || !e.dir.starts_with(dir()) { return Ok(()); }
+    // Put in again, it asks again.
+    set_leave(&e.id(), None);
     std::fs::remove_dir_all(&e.dir)
 }
 

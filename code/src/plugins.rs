@@ -1,7 +1,7 @@
 //! Extensions that have code, as a window sees them. They run in a helper process (see `host`), which starts when the first
-//! one is needed and ends with the window. It hears what the window shows. Marks on the text, items in the status bar,
+//! one is needed and ends with the window. Extensions that someone allowed to do what programs may have a second one. It hears what the window shows. Marks on the text, items in the status bar,
 //! output and questions come back.
-use crate::{buffer::{Buffer, Cut}, config::{self, Settings}, css, extensions::{Extension, Installed, Support}, host, icons::icon, lsp, output, palette::{self, Palette, Pic}, theme::{self, Ui, ui}, workspace::*};
+use crate::{buffer::{Buffer, Cut}, config::{self, Settings}, css, extensions::{self, Extension, Installed, Support}, host, icons::icon, lsp, output, palette::{self, Palette, Pic}, theme::{self, Ui, ui}, workspace::*};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use ropey::Rope;
@@ -127,15 +127,20 @@ impl Drop for Helper { fn drop(&mut self) { let _ = self.out.send(Line::End); } 
 /// An item in the status bar.
 struct Shown { n: u64, by: String, left: bool, priority: f64, text: String, tip: String, command: Option<String>, args: Vec<Value>, color: Option<Hsla> }
 /// What an extension wrote to an output channel of its own.
-pub struct Channel { pub name: String, pub text: String, pub rev: u64 }
+pub struct Channel { free: bool, pub name: String, pub text: String, pub rev: u64 }
 #[derive(Default)]
-pub struct Plugins { helper: Option<Helper>, runs: u64, /// The list of installed extensions that was looked at last, and those in it that have code.
-    seen: usize, set: Vec<String>, stopped: HashSet<String>, ends: Vec<Instant>, styles: HashMap<u64, Rc<[Look; 2]>>, status: Vec<Shown>, pub said: Vec<Channel> }
+pub struct Plugins { /// The usual helper, which can only read, and the one for extensions that are allowed more.
+    helpers: [Option<Helper>; 2], runs: u64, /// The list of installed extensions that was looked at last, and those in it that have code.
+    seen: usize, set: Vec<String>, stopped: HashSet<String>, /// Extensions that wait for leave, and what they were meant to do.
+    asked: HashSet<String>, leave: Vec<(String, Option<(String, Vec<Value>)>)>, ends: Vec<Instant>, styles: HashMap<u64, Rc<[Look; 2]>>, status: Vec<Shown>, pub said: Vec<Channel> }
 
 /// A question of an extension. If it is put away, no answer is the answer.
-pub struct Answer { n: u64, out: Sender<Line>, done: Cell<bool> }
+pub struct Answer { n: u64, to: To, done: Cell<bool> }
+enum To { /// A helper that waits for it, and whether it is the one with more rights.
+    Helper(Sender<Line>, bool), Here(Box<dyn Fn(Value)>) }
 impl Answer {
-    fn send(&self, m: Value) { if !self.done.replace(true) { let _ = self.out.send(Line::Json(m)); } }
+    fn send(&self, m: Value) { if !self.done.replace(true) { match &self.to { To::Helper(out, _) => { let _ = out.send(Line::Json(m)); } To::Here(f) => f(m["value"].clone()) } } }
+    fn of(&self, free: bool) -> bool { matches!(self.to, To::Helper(_, f) if f == free) }
     pub fn give(&self, v: Value) { self.send(json!({"t":"answer","n":self.n,"value":v})); }
     fn refuse(&self, why: String) { self.send(json!({"t":"answer","n":self.n,"error":why})); }
 }
@@ -168,6 +173,8 @@ impl Helper {
 
 /// The installed extensions that have code which runs here.
 fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs).cloned().collect() }
+/// Things that come from the helper with more rights have numbers from here on.
+const FREE: u64 = 1 << 40;
 fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
 
 static COMMANDS: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(vec![]);
@@ -197,6 +204,13 @@ fn languages(set: &Installed) -> Map<String, Value> {
     }
     m
 }
+/// Changes to a text, counted in UTF-16, as changes by character. Nothing if two of them touch the same letters.
+fn edits(t: &Rope, v: &Value) -> Option<Vec<(std::ops::Range<usize>, String)>> {
+    let to = |n: u64| t.utf16_cu_to_char((n as usize).min(t.len_utf16_cu()));
+    let mut v = v.as_array()?.iter().map(|e| { let (a, z) = (to(e[0].as_u64()?), to(e[1].as_u64()?)); (a <= z).then(|| (a..z, e[2].as_str().unwrap_or("").to_string())) }).collect::<Option<Vec<_>>>()?;
+    v.sort_by_key(|e| (e.0.start, e.0.end));
+    v.windows(2).all(|w| w[0].0.end <= w[1].0.start).then_some(v)
+}
 /// Text with icons in it, which are written `$(name)`.
 fn pieces(s: &str) -> Vec<Result<&str, &str>> {
     let (mut v, mut s) = (vec![], s);
@@ -214,42 +228,88 @@ impl Workspace {
     pub fn plugins_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let all = cx.global::<Installed>();
         self.plugins.seen = all.0.as_ptr() as usize;
-        let set: Vec<String> = running(all).iter().map(|e| format!("{} {}", e.id(), e.text("version"))).collect();
+        let set: Vec<String> = running(all).iter().map(|e| format!("{} {} {}", e.id(), e.text("version"), extensions::needs_leave(&e.id()) && extensions::leave(&e.id()) == Some(true))).collect();
         if set == self.plugins.set { return; }
         self.plugins.set = set;
         self.restart_plugins(window, cx);
     }
     pub fn restart_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_plugins(cx);
+        for free in [false, true] { self.end_plugins(free, cx); }
+        self.plugins.asked.clear();
         self.plugins.stopped.clear();
         self.plugins.ends.clear();
         self.start_plugins(window, cx);
     }
-    /// Takes away the helper and all that came from it.
-    fn end_plugins(&mut self, cx: &mut Context<Self>) {
-        self.plugins.helper = None;
-        self.plugins.styles.clear();
-        self.plugins.status.clear();
-        self.plugins.said.clear();
-        self.toasts.retain(|t| t.ask.is_none());
-        for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); if !b.layers.is_empty() { b.layers.clear(); cx.notify(); } }); }
+    /// Takes away a helper and all that came from it.
+    fn end_plugins(&mut self, free: bool, cx: &mut Context<Self>) {
+        let p = &mut self.plugins;
+        p.helpers[free as usize] = None;
+        p.styles.retain(|n, _| (*n >= FREE) != free);
+        p.status.retain(|s| (s.n >= FREE) != free);
+        p.said.retain(|c| c.free != free);
+        self.toasts.retain(|t| t.ask.as_ref().is_none_or(|a| !a.answer.of(free)));
+        for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); let n = b.layers.len(); b.layers.retain(|l| (l.style >= FREE) != free); if b.layers.len() != n { cx.notify(); } }); }
         cx.notify();
     }
     /// Starts the extensions that want to run from the beginning. Others wait for their commands.
     fn start_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let due: Vec<String> = running(cx.global()).iter().filter(|e| e.manifest["activationEvents"].as_array().is_some_and(|v| v.iter().any(|a| a == "*" || a == "onStartupFinished"))).map(|e| e.id()).filter(|i| !self.plugins.stopped.contains(i)).collect();
-        if due.is_empty() || !self.plugins_up(window, cx) { return; }
-        self.tell_plugins(true, cx);
-        if let Some(h) = &self.plugins.helper { for id in due { h.say(json!({"t":"wake","id":id})); } }
+        for free in [false, true] { self.start_some(free, window, cx); }
     }
-    /// Sees to it that the helper runs.
-    fn plugins_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.plugins.helper.is_some() { return true; }
+    fn start_some(&mut self, free: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let due: Vec<(String, String)> = running(cx.global()).iter().filter(|e| extensions::needs_leave(&e.id()) == free).filter(|e| e.manifest["activationEvents"].as_array().is_some_and(|v| v.iter().any(|a| a == "*" || a == "onStartupFinished"))).map(|e| (e.id(), e.name())).filter(|(i, _)| !self.plugins.stopped.contains(i)).collect();
+        // Those that need it ask first. The rest goes on meanwhile.
+        let due: Vec<String> = due.into_iter().filter(|(id, name)| !free || match extensions::leave(id) { Some(y) => y, None => { self.ask_leave(id, name, None, cx); false } }).map(|d| d.0).collect();
+        if due.is_empty() || !self.plugins_up(free, window, cx) { return; }
+        self.tell_plugins(true, cx);
+        if let Some(h) = &self.plugins.helpers[free as usize] { for id in due { h.say(json!({"t":"wake","id":id})); } }
+    }
+    /// Asks whether an extension may do what programs may, and then starts it, with the command it was wanted for if there is one.
+    fn ask_leave(&mut self, id: &str, name: &str, then: Option<(String, Vec<Value>)>, cx: &mut Context<Self>) {
+        // One question is enough. A command that was chosen asks again.
+        if !self.plugins.asked.insert(id.into()) && then.is_none() { return; }
+        let (this, id, by) = (cx.entity().downgrade(), id.to_string(), SharedString::from(name.to_string()));
+        let app = cx.to_async();
+        let answer = Answer { n: 0, done: Cell::new(false), to: To::Here(Box::new(move |v| {
+            let Some(n) = v.as_u64() else { return };
+            let (this, id, then) = (this.clone(), id.clone(), then.clone());
+            app.spawn(async move |cx| { let _ = this.update(cx, |w, cx| {
+                extensions::set_leave(&id, Some(n == 0));
+                w.plugins.leave.push((id, then));
+                cx.notify();
+            }); }).detach();
+        })) };
+        self.toasts.retain(|t| t.ask.as_ref().is_none_or(|a| !(matches!(a.answer.to, To::Here(_)) && a.by == by)));
+        self.put_toast(format!("Allow {name} to run? It can change your files, start programs and use the network, as in VS Code. Allow it only if you trust who made it"), false, Some(Ask { by, items: vec!["Allow".into(), "Don't allow".into()], answer: Rc::new(answer) }), cx);
+    }
+    /// Allows an extension to run, or no longer, in every window.
+    pub fn change_leave(&mut self, id: &str, yes: bool, cx: &mut Context<Self>) {
+        extensions::set_leave(id, Some(yes));
+        // The question is answered with that.
+        let by = name_by(id, cx);
+        self.toasts.retain(|t| t.ask.as_ref().is_none_or(|a| !(matches!(a.answer.to, To::Here(_)) && a.by.as_ref() == by)));
+        // Each window looks again once the list is a new one.
+        let all = cx.global::<Installed>().0.clone();
+        cx.set_global(Installed(all));
+        cx.refresh_windows();
+    }
+    /// Does what was waiting for an answer, in this window and in others.
+    pub fn leave_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (id, then) in std::mem::take(&mut self.plugins.leave) {
+            if extensions::leave(&id) != Some(true) { continue; }
+            // The helper knows its extensions from its start.
+            self.end_plugins(true, cx);
+            self.start_some(true, window, cx);
+            if let Some((c, args)) = then { self.run_plugin(Some(id), &c, args, window, cx); }
+        }
+    }
+    /// Sees to it that a helper runs.
+    fn plugins_up(&mut self, free: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.plugins.helpers[free as usize].is_some() { return true; }
         let all = cx.global::<Installed>();
-        let list: Vec<_> = running(all).into_iter().filter(|e| !self.plugins.stopped.contains(&e.id())).collect();
+        let list: Vec<_> = running(all).into_iter().filter(|e| !self.plugins.stopped.contains(&e.id()) && extensions::needs_leave(&e.id()) == free && (!free || extensions::leave(&e.id()) == Some(true))).collect();
         let (langs, mut defaults): (_, Map<String, Value>) = (languages(all), serde_json::from_str(config::DEFAULTS).unwrap());
         for e in &list { defaults.extend(e.settings()); }
-        let start = || -> std::io::Result<_> { let mut c = std::process::Command::new(std::env::current_exe()?); c.args([host::ARG, &host::version()]).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() };
+        let start = || -> std::io::Result<_> { let mut c = std::process::Command::new(std::env::current_exe()?); c.args([host::ARG, &host::version()]).env_clear().current_dir("/"); if free { c.arg(host::OPEN).envs(config::shell_env()).current_dir(config::home()); } c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() };
         let mut child = match start() { Ok(c) => c, Err(e) => { self.toast(format!("Extensions can't run: {e}"), true, cx); return false; } };
         let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
         std::thread::spawn(move || for l in BufReader::new(stderr).lines() { let Ok(l) = l else { break }; output::say("Extensions", &l); });
@@ -276,18 +336,19 @@ impl Workspace {
         let _hear = cx.spawn_in(window, async move |this, cx| while let Some(n) = news.next().await {
             let mut v = vec![n];
             while let Ok(n) = news.try_recv() { v.push(n); }
-            if this.update_in(cx, |w, window, cx| for n in v { if w.plugins.helper.as_ref().is_some_and(|h| h.run == run) { w.plugin_news(n, window, cx); } }).is_err() { return; }
+            if this.update_in(cx, |w, window, cx| for n in v { if w.plugins.helpers[free as usize].as_ref().is_some_and(|h| h.run == run) { w.plugin_news(n, free, window, cx); } }).is_err() { return; }
         });
         let (folders, settings, dark) = (self.roots.clone(), Settings::get(cx).map.clone(), ui(cx).dark);
         let h = Helper { out, run, folders, settings, dark, docs: Default::default(), editors: Value::Null, sels: Default::default(), want: (false, false), _hear };
-        h.say(json!({"t":"start","defaults":defaults,"settings":h.settings,"dark":dark,"langs":langs,"folders":h.folders,"extensions":list.iter().map(|e| json!({"id":e.id(),"dir":e.dir,"manifest":e.manifest})).collect::<Vec<_>>()}));
-        self.plugins.helper = Some(h);
+        h.say(json!({"t":"start","from":if free { FREE } else { 0 },"defaults":defaults,"settings":h.settings,"dark":dark,"langs":langs,"folders":h.folders,"extensions":list.iter().map(|e| json!({"id":e.id(),"dir":e.dir,"manifest":e.manifest})).collect::<Vec<_>>()}));
+        self.plugins.helpers[free as usize] = Some(h);
         true
     }
     /// Tells the helper what is new in the window: everything, or what some extension listens to. This happens each time the
     /// window is drawn, so it only compares when there is nothing to say.
-    pub fn tell_plugins(&mut self, all: bool, cx: &mut Context<Self>) {
-        let Some(h) = &mut self.plugins.helper else { return };
+    pub fn tell_plugins(&mut self, all: bool, cx: &mut Context<Self>) { for free in [false, true] { self.tell_one(free, all, cx); } }
+    fn tell_one(&mut self, free: bool, all: bool, cx: &mut Context<Self>) {
+        let Some(h) = &mut self.plugins.helpers[free as usize] else { return };
         if h.folders != self.roots { h.folders = self.roots.clone(); h.say(json!({"t":"folders","folders":h.folders})); }
         let (now, dark) = (&Settings::get(cx).map, ui(cx).dark);
         if h.settings != *now { h.settings = now.clone(); h.say(json!({"t":"settings","settings":now})); }
@@ -324,12 +385,14 @@ impl Workspace {
         let by = by.or_else(|| running(cx.global()).iter().find(|e| e.contrib("commands").iter().any(|c| c["command"] == id)).map(|e| e.id()));
         let Some(by) = by else { return self.toast(format!("No extension here has the command {id}"), true, cx) };
         if self.plugins.stopped.contains(&by) { return self.toast(format!("{} was stopped. To start it again, run Developer: Restart Extension Host", name_by(&by, cx)), true, cx); }
-        if !self.plugins_up(window, cx) { return; }
+        let free = extensions::needs_leave(&by);
+        if free && extensions::leave(&by) != Some(true) { let name = name_by(&by, cx); return self.ask_leave(&by, &name, Some((id.into(), args)), cx); }
+        if !self.plugins_up(free, window, cx) { return; }
         self.tell_plugins(true, cx);
-        if let Some(h) = &self.plugins.helper { h.say(json!({"t":"run","n":0,"ext":by,"id":id,"args":args})); }
+        if let Some(h) = &self.plugins.helpers[free as usize] { h.say(json!({"t":"run","n":0,"ext":by,"id":id,"args":args})); }
     }
-    fn plugin_news(&mut self, n: News, window: &mut Window, cx: &mut Context<Self>) {
-        let m = match n { News::Said(m) => m, News::Marks(m) => return self.marked(m, cx), News::End(code) => return self.plugins_ended(code, window, cx) };
+    fn plugin_news(&mut self, n: News, free: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let m = match n { News::Said(m) => m, News::Marks(m) => return self.marked(m, cx), News::End(code) => return self.plugins_ended(code, free, window, cx) };
         let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
         let by = || name_by(&s("id"), cx);
         match m["t"].as_str().unwrap_or("") {
@@ -341,7 +404,7 @@ impl Workspace {
                 self.toast(text, true, cx);
             }
             "done" => if let Some(e) = m["error"].as_str() { self.toast(if s("id").is_empty() { e.into() } else { format!("{}: {e}", by()) }, true, cx) },
-            "want" => { if let Some(h) = &mut self.plugins.helper { h.want = (m["texts"] == true, m["selections"] == true); } self.tell_plugins(false, cx); }
+            "want" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.want = (m["texts"] == true, m["selections"] == true); } self.tell_plugins(false, cx); }
             "style" => {
                 let n = m["n"].as_u64().unwrap_or(0);
                 if m["css"].is_object() { self.plugins.styles.insert(n, Rc::new([Look::read(&m["css"], false), Look::read(&m["css"], true)])); return; }
@@ -359,9 +422,9 @@ impl Workspace {
             }
             "out" => {
                 let (all, name) = (&mut self.plugins.said, s("name"));
-                let i = all.iter().position(|c| c.name == name);
+                let i = all.iter().position(|c| c.name == name && c.free == free);
                 if m["op"] == "drop" { if let Some(i) = i { all.remove(i); } return cx.notify(); }
-                let i = i.unwrap_or_else(|| { all.push(Channel { name, text: String::new(), rev: self.plugins.runs << 32 }); all.len() - 1 });
+                let i = i.unwrap_or_else(|| { all.push(Channel { free, name, text: String::new(), rev: self.plugins.runs << 32 }); all.len() - 1 });
                 let c = &mut all[i];
                 match m["op"].as_str() { Some("add") => c.text += &s("text"), Some("clear") => c.text.clear(), _ => return self.show_said(i, window, cx) }
                 c.rev += 1;
@@ -369,7 +432,7 @@ impl Workspace {
                 const KEEP: usize = 1 << 20;
                 if c.text.len() > 2 * KEEP { let at = c.text.ceil_char_boundary(c.text.len() - KEEP); let at = c.text[at..].find('\n').map_or(at, |n| at + n + 1); c.text.drain(..at); }
             }
-            "ask" => self.plugin_asks(&m, window, cx),
+            "ask" => self.plugin_asks(&m, free, window, cx),
             _ => {}
         }
     }
@@ -390,8 +453,8 @@ impl Workspace {
         drop(b);
         e.update(cx, |_, cx| cx.notify());
     }
-    fn plugins_ended(&mut self, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_plugins(cx);
+    fn plugins_ended(&mut self, code: Option<i32>, free: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_plugins(free, cx);
         if code == Some(host::OTHER) { return self.toast("Kalpa Code was updated. Restart it to run extensions", true, cx); }
         // One that was stopped stays out, so the others can go on at once. If the helper just ends, it gets a few more tries.
         if code != Some(host::ENDED) {
@@ -400,11 +463,11 @@ impl Workspace {
             self.plugins.ends.push(Instant::now());
             if self.plugins.ends.len() > 3 { return self.toast("Extensions ended several times, so they are off in this window. To start them again, run Developer: Restart Extension Host", true, cx); }
         }
-        self.start_plugins(window, cx);
+        self.start_some(free, window, cx);
     }
-    fn plugin_asks(&mut self, m: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(h) = &self.plugins.helper else { return };
-        let a = Rc::new(Answer { n: m["n"].as_u64().unwrap_or(0), out: h.out.clone(), done: Cell::new(false) });
+    fn plugin_asks(&mut self, m: &Value, free: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = &self.plugins.helpers[free as usize] else { return };
+        let a = Rc::new(Answer { n: m["n"].as_u64().unwrap_or(0), to: To::Helper(h.out.clone(), free), done: Cell::new(false) });
         let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
         match m["what"].as_str().unwrap_or("") {
             "say" => { let items = m["items"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(SharedString::new)).collect(); self.put_toast(s("text"), m["kind"] == "error", Some(Ask { by: name_by(&s("id"), cx).into(), items, answer: a }), cx); }
@@ -422,6 +485,22 @@ impl Workspace {
                 self.tell_plugins(false, cx);
                 a.give(Value::Null);
             }
+            "edit" => {
+                let Some(e) = self.editors().into_iter().find(|e| m["editor"].as_u64() == Some(e.entity_id().as_u64())) else { return a.give(json!(false)) };
+                // It was meant for the text the extension knew. If that has changed since, it has to look again.
+                let done = e.update(cx, |e, cx| {
+                    if e.read_only { return false; }
+                    let edits = { let b = e.buf.borrow(); if m["version"].as_u64() != Some(b.version) { return false; } edits(&b.rope, &m["edits"]) };
+                    let Some(edits) = edits else { return false };
+                    if edits.is_empty() { return true; }
+                    e.apply(edits, cx);
+                    if m["joined"] == true { e.buf.borrow_mut().join_last(); }
+                    true
+                });
+                self.tell_plugins(false, cx);
+                a.give(json!(done));
+            }
+            "open" => { let u = s("url"); let ok = ["https://", "http://", "mailto:"].iter().any(|p| u.starts_with(p)); if ok { cx.open_url(&u); } a.give(json!(ok)); }
             "run" => match s("id").as_str() {
                 "workbench.action.reloadWindow" | "workbench.action.restartExtensionHost" => self.restart_plugins(window, cx),
                 "workbench.action.openSettings" | "workbench.action.openSettings2" => window.dispatch_action(Box::new(OpenSettings), cx),
@@ -443,6 +522,8 @@ impl Workspace {
                 .when_some(s.command.clone(), |d, id| { let (by, args) = (s.by.clone(), s.args.clone()); d.hover(move |s| s.bg(hover)).on_click(cx.listener(move |w, _, window, cx| w.run_plugin(Some(by.clone()), &id, args.clone(), window, cx))) })
         }).collect()
     }
+    /// Whether someone answered an extension that asked for leave.
+    pub fn plugins_wait(&self) -> bool { !self.plugins.leave.is_empty() }
     /// Whether another list of extensions is in use than the one that was looked at.
     pub fn plugins_stale(&self, cx: &App) -> bool { self.plugins.seen != 0 && self.plugins.seen != cx.global::<Installed>().0.as_ptr() as usize }
 }
@@ -488,6 +569,15 @@ mod tests {
         assert_eq!(words(&b, &m(b.version, vec![9, 2, -5, 1, 900, 5])).unwrap(), [" ", "tw"]);
         for _ in 0..600 { b.edit(&[(0..0, "a".into())], &[], crate::buffer::Kind::Other); }
         assert!(ranges(&b, &m(v, all)).is_none() && b.cut(v).is_none() && b.cut(b.version) == Some(Cut::default()));
+    }
+    #[test]
+    fn edits_of_an_extension_land_where_it_meant() {
+        let t = Rope::from_str("é🌍<b>x</b>");
+        // As JavaScript counts, and in any order.
+        assert_eq!(edits(&t, &json!([[9, 10, "i"], [4, 5, "i"]])).unwrap(), [(3..4, "i".to_string()), (8..9, "i".to_string())]);
+        assert_eq!(edits(&t, &json!([[900, 900, "end"]])).unwrap(), [(10..10, "end".to_string())]);
+        // Two for the same place, one that ends before it starts, and no edits at all.
+        for bad in [json!([[0, 3, "a"], [1, 4, "b"]]), json!([[4, 1, "a"]]), json!([["a", 1, "b"]]), json!(null)] { assert!(edits(&t, &bad).is_none(), "{bad}"); }
     }
     #[test]
     fn css_becomes_a_look() {

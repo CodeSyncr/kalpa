@@ -1080,6 +1080,7 @@ impl Focusable for Workspace { fn focus_handle(&self, _: &App) -> FocusHandle { 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("window");
         self.tell_plugins(false, cx);
+        if self.plugins_wait() { cx.defer_in(window, |w, window, cx| w.leave_given(window, cx)); }
         if self.plugins_stale(cx) { cx.defer_in(window, |w, window, cx| w.plugins_changed(window, cx)); }
         let u = ui(cx);
         let motion = Settings::get(cx).motion();
