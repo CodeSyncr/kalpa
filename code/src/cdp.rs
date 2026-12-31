@@ -1,6 +1,6 @@
 //! Debugging JavaScript and TypeScript. Node and Deno have a debugger built in, which speaks the Chrome DevTools
 //! Protocol; this stands between it and the app as a debug adapter would, without needing Node for that.
-use crate::{dap::{Pending, Said, plain, pour}, srcmap::{Map, tidy, unescape}};
+use crate::{dap::{Pending, Said, plain, pour}, srcmap::{END, Map, names, tag, tidy, unescape}};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, io::{BufRead, BufReader, Read, Write}, net::{Shutdown, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, mpsc::{Receiver, RecvTimeoutError, Sender, channel}}, time::{Duration, Instant}};
 
@@ -10,22 +10,55 @@ type Tell = Arc<dyn Fn(Said) + Send + Sync>;
 /// What to run, and how to reach its debugger: programs in Node say so in `dir`, others listen on `port`.
 #[derive(Default)]
 pub struct Plan { pub cmd: Option<Command>, pub terminal: Option<Value>, pub dir: Option<PathBuf>, pub port: Option<(String, u16)>, /// Stop at the first line of this.
-    pub entry: Option<PathBuf>, pub skip: Vec<String>, pub root: PathBuf, pub maps: bool }
+    pub entry: Option<PathBuf>, pub skip: Vec<String>, pub root: PathBuf, pub maps: bool, /// Never look back across `await`.
+    pub plain: bool }
 
 pub enum In { Ask(Value), Cdp(i64, Value), Shut(i64), Found(Result<String, String>) }
 
-struct Script { url: String, path: Option<PathBuf>, map: Option<Arc<Map>> }
-struct Step { how: &'static str, depth: usize, at: Option<(PathBuf, u32)>, n: usize }
+/// The source map of a script: none, one that is read when it matters, or read.
+enum Mapped { No, Later { /// Where it is, unless that is in the script itself.
+    at: Option<String>, /// What it is about, once that was looked at.
+    names: Option<Vec<u32>> }, Read(Arc<Map>) }
+struct Script { url: String, path: Option<PathBuf>, module: bool, map: Mapped, /// It is what a bundler made, and runs modules that have maps of their own.
+    made: bool }
+impl Script {
+    /// Whether it goes by the name of what it was made from, or by one that is no file at all.
+    fn own(&self) -> bool { self.path.as_ref().is_none_or(|p| match &self.map { Mapped::Later { names: Some(n), .. } => n.contains(&tag(&p.display().to_string())), Mapped::Read(m) => m.has(p), _ => false }) }
+}
+/// Whether a function begins on a line and nothing else.
+fn declares(line: &str) -> bool { line.split_whitespace().find(|w| !matches!(*w, "export" | "default" | "async")).is_some_and(|w| w.split(['(', '*', '<']).next() == Some("function")) }
+
+/// What Node and Deno do themselves, and the tools that turn TypeScript into JavaScript as it is loaded.
+fn inner(url: &str) -> bool {
+    ["node:", "ext:", "internal/"].iter().any(|i| url.starts_with(i)) || ["/node_modules/tsx/", "/node_modules/ts-node/", "/node_modules/@swc-node/"].iter().any(|i| url.contains(i))
+}
+const OVER: &str = "Debugger.stepOver";
+const INTO: &str = "Debugger.stepInto";
+const OUT: &str = "Debugger.stepOut";
+const BOOT_NAME: &str = "/kalpa-debug-boot.cjs";
+struct Step { how: &'static str, depth: usize, /// Where it began, unless that is in code a tool made.
+    at: Option<(PathBuf, u32)>, /// The function it began in.
+    from: Value, since: Instant, /// How often it stopped on that line again, and in nobody's code since.
+    same: usize, lost: usize }
 struct Target { begun: bool, /// When it was last told to go.
-    told: Instant, tx: Sender<Vec<u8>>, sock: TcpStream, name: String, pid: Option<i32>, context: Option<i64>, scripts: HashMap<String, Script>, paused: Option<Value>, step: Option<Step> }
+    told: Instant, tx: Sender<Vec<u8>>, sock: TcpStream, name: String, pid: Option<i32>, context: Option<i64>, scripts: HashMap<String, Script>, paused: Option<Value>, step: Option<Step>, /// The stop at the start of each file with breakpoints, and where it was made already.
+    gates: HashMap<PathBuf, String>, passed: HashSet<(String, String)>, /// Whether it stops before anything that has a source map, what that goes by, and when to begin with it again.
+    watch: bool, watch_id: String, rest: Duration, again: Option<Instant>, /// V8 still has a list of places to skip.
+    skips: bool, /// It remembers who called what across `await`.
+    trail: bool }
 impl Drop for Target { fn drop(&mut self) { let _ = self.sock.shutdown(Shutdown::Both); } }
-struct Break { id: i64, line: u32, cond: String, /// Its names in each program, and the places it was asked for.
-    set: Vec<(i64, String)>, places: HashSet<(i64, String, u32, u32)>, at: Vec<(i64, Value)>, ok: bool, once: bool }
+struct Break { id: i64, line: u32, cond: String, /// Where it was put in each script of each program, and what it goes by there.
+    set: HashMap<(i64, String), (u32, u32, String)>, at: Vec<(i64, Value)>, ok: bool, once: bool }
 #[derive(Clone)]
-enum Ref { Scope(i64, Vec<String>, Vec<Value>), Thing(i64, String, String), Part(i64, String, String, usize, usize) }
+enum Ref { /// What a function or a file sees, and the file it is in.
+    Scope(i64, Vec<String>, Vec<Value>, Option<PathBuf>), /// Any object, and whether code of the program's own answers for it.
+    Thing(i64, String, String, bool), Part(i64, String, String, usize, usize), /// Some of the names in a scope, or in the object at a path.
+    Names(i64, String, Option<String>, Vec<String>) }
+/// With more names than this in one place, only some are shown at first. All of a bundle's modules can be in one scope.
+const MANY: usize = 90;
 
 struct Js { tries: u8, plan: Plan, tell: Tell, rx: Receiver<In>, tx: Sender<In>, pending: Pending, later: VecDeque<In>, targets: BTreeMap<i64, Target>, next: i64, ids: i64, breaks: HashMap<PathBuf, Vec<Break>>, throws: &'static str,
-    refs: HashMap<i64, Ref>, frames: HashMap<i64, (i64, usize)>, maps: HashMap<(String, String), Option<Arc<Map>>>, /// Files that differ from what runs under their name, as when TypeScript is turned into JavaScript on the way.
+    refs: HashMap<i64, Ref>, frames: HashMap<i64, (i64, usize)>, maps: HashMap<u64, Option<Arc<Map>>>, /// Files that differ from what runs under their name, as when TypeScript is turned into JavaScript on the way.
     changed: HashSet<PathBuf>, /// Taken away, though the program may have stopped at one just before.
     dead: HashSet<(i64, String)>, child: Option<Child>, pours: Vec<Receiver<()>>, ready: bool, over: bool, had: bool, quiet: Option<Instant>, pids: Vec<i32>, seen: HashSet<PathBuf> }
 
@@ -34,7 +67,7 @@ pub fn run(plan: Plan, tx: Sender<In>, rx: Receiver<In>, pending: Pending, tell:
     let mut j = Js { tries: 0, plan, tell, rx, tx, pending, later: Default::default(), targets: Default::default(), next: 1, ids: 0, breaks: Default::default(), throws: "uncaught", refs: Default::default(), frames: Default::default(), maps: Default::default(), changed: Default::default(), dead: Default::default(), child: None, pours: vec![], ready: false, over: false, had: false, quiet: None, pids: vec![], seen: Default::default() };
     while !j.over {
         let m = match j.later.pop_front() { Some(m) => Some(m), None => {
-            let watch = j.child.is_some() || j.plan.dir.is_some();
+            let watch = j.child.is_some() || j.plan.dir.is_some() || j.targets.values().any(|x| x.again.is_some());
             match if watch { j.rx.recv_timeout(Duration::from_millis(25)) } else { j.rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } { Ok(m) => Some(m), Err(RecvTimeoutError::Timeout) => None, Err(_) => break }
         } };
         match m { Some(In::Ask(v)) => j.asked(v), Some(In::Cdp(t, v)) => j.heard(t, v), Some(In::Shut(t)) => j.shut(t), Some(In::Found(r)) => j.found(r), None => {} }
@@ -74,6 +107,7 @@ impl Js {
     /// New programs, and whether the one that was started has ended.
     fn look(&mut self) {
         if self.over { return; }
+        for t in self.targets.iter().filter(|x| x.1.again.is_some_and(|a| a <= Instant::now())).map(|x| *x.0).collect::<Vec<_>>() { self.watch(t); }
         // Deno waits to be told once it has loaded everything, and forgets that it was told before.
         if self.plan.port.is_some() && self.child.is_some() {
             let late: Vec<i64> = self.targets.iter().filter(|x| !x.1.begun && x.1.told.elapsed() > Duration::from_millis(100)).map(|x| *x.0).collect();
@@ -163,47 +197,112 @@ impl Js {
             while let Some(b) = message(&mut r) { if let Ok(v) = serde_json::from_slice(&b) && say.send(In::Cdp(t, v)).is_err() { return; } }
             let _ = say.send(In::Shut(t));
         });
-        self.targets.insert(t, Target { begun: false, told: Instant::now(), tx, sock, name, pid, context: None, scripts: Default::default(), paused: None, step: None });
+        self.targets.insert(t, Target { begun: false, told: Instant::now(), tx, sock, name, pid, context: None, scripts: Default::default(), paused: None, step: None, gates: Default::default(), passed: Default::default(), watch: false, watch_id: String::new(), rest: Duration::ZERO, again: None, skips: false, trail: false });
         self.had = true;
         self.call(t, "Runtime.enable", json!({})).map_err(anyhow::Error::msg)?;
         self.call(t, "Debugger.enable", json!({})).map_err(anyhow::Error::msg)?;
-        let mut skip = vec!["^node:".to_string(), "^ext:".into(), "^internal/".into()];
+        let mut skip = vec!["^node:".to_string(), "^ext:".into(), "^internal/".into(), "/node_modules/(tsx|ts-node|@swc-node)/".into()];
         skip.extend(self.plan.skip.iter().cloned());
-        self.send(t, "Debugger.setAsyncCallStackDepth", json!({"maxDepth": 8}));
+        self.trail(t, false);
         self.send(t, "Debugger.setBlackboxPatterns", json!({"patterns": skip}));
         self.send(t, "Debugger.setPauseOnExceptions", json!({"state": self.throws}));
-        if self.plan.maps { let _ = self.call(t, "Debugger.setInstrumentationBreakpoint", json!({"instrumentation": "beforeScriptWithSourceMapExecution"})); }
+        self.watch(t);
         let files: Vec<PathBuf> = self.breaks.keys().cloned().collect();
-        for f in files { self.set_plain(t, &f); }
+        for f in files { self.gate(t, &f); self.set_plain(t, &f); }
         self.call(t, "Runtime.runIfWaitingForDebugger", json!({})).map_err(anyhow::Error::msg)?;
         Ok(())
     }
     fn shut(&mut self, t: i64) {
         let Some(x) = self.targets.remove(&t) else { return };
-        for b in self.breaks.values_mut().flatten() { b.set.retain(|s| s.0 != t); b.places.retain(|p| p.0 != t); b.at.retain(|a| a.0 != t); }
+        for b in self.breaks.values_mut().flatten() { b.set.retain(|k, _| k.0 != t); b.at.retain(|a| a.0 != t); }
         if x.paused.is_some() { self.event("continued", json!({"threadId": t})); }
         if self.targets.is_empty() && self.child.is_none() && self.plan.terminal.is_none() { self.finish(); } else { self.other_stop(); }
     }
 
     // ---- breakpoints ----
 
+    /// Has a program remember who called what across `await`, for the call stack. That makes each `await` some twenty
+    /// times slower, so it doesn't while there is nowhere to stop.
+    fn trail(&mut self, t: i64, stopped: bool) {
+        let on = !self.plan.plain && (stopped || self.throws == "all" || self.breaks.values().any(|b| !b.is_empty()));
+        if self.targets.get_mut(&t).is_some_and(|x| std::mem::replace(&mut x.trail, on) != on) { self.send(t, "Debugger.setAsyncCallStackDepth", json!({"maxDepth": if on { 8 } else { 0 }})); }
+    }
     fn set_breaks(&mut self, a: &Value) -> Value {
         let file = tidy(Path::new(a["source"]["path"].as_str().unwrap_or("")));
-        let old = self.breaks.remove(&file).unwrap_or_default();
+        let mut old = self.breaks.remove(&file).unwrap_or_default();
+        let asked = a["breakpoints"].as_array().map_or(0, Vec::len);
+        if a["sourceModified"] == true && old.iter().filter(|b| !b.once).count() == asked {
+            // The file was saved, and they moved along. What runs already was made from the file as it was, so there they stay
+            // in their places. What is loaded from now on gets them where they are by now.
+            for (b, n) in old.iter_mut().filter(|b| !b.once).zip(a["breakpoints"].as_array().into_iter().flatten()) { b.line = n["line"].as_u64().unwrap_or(1).max(1) as u32 - 1; }
+            self.breaks.insert(file.clone(), old);
+            return self.said(&file);
+        }
         let mut v: Vec<Break> = vec![];
-        for b in old { if b.once { v.push(b); } else { for (t, id) in b.set { self.send(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); self.dead.insert((t, id)); } } }
+        for b in old { if b.once { v.push(b); } else { for ((t, _), (_, _, id)) in b.set { self.unset(t, id); } } }
         for b in a["breakpoints"].as_array().into_iter().flatten() {
             let id = self.id();
-            v.push(Break { id, line: b["line"].as_u64().unwrap_or(1).max(1) as u32 - 1, cond: condition(b["condition"].as_str().unwrap_or(""), b["logMessage"].as_str().unwrap_or("")), set: vec![], places: Default::default(), at: vec![], ok: false, once: false });
+            v.push(Break { id, line: b["line"].as_u64().unwrap_or(1).max(1) as u32 - 1, cond: condition(b["condition"].as_str().unwrap_or(""), b["logMessage"].as_str().unwrap_or("")), set: Default::default(), at: vec![], ok: false, once: false });
         }
         self.breaks.insert(file.clone(), v);
+        self.list();
+        let what = tag(&file.display().to_string());
         for t in self.targets.keys().copied().collect::<Vec<_>>() {
+            let paused = self.targets[&t].paused.is_some();
+            self.trail(t, paused);
+            self.watch(t);
+            self.gate(t, &file);
             self.set_plain(t, &file);
-            let mapped: Vec<(String, Arc<Map>)> = self.targets.get(&t).into_iter().flat_map(|x| x.scripts.values()).filter_map(|s| Some((s.url.clone(), s.map.clone().filter(|m| m.has(&file))?))).collect();
-            for (u, m) in mapped { self.set_mapped(t, &u, &m, Some(&file)); }
+            // What is running already may have been made from it.
+            let mut in_these = vec![];
+            for (id, s) in &mut self.targets.get_mut(&t).unwrap().scripts {
+                if let Mapped::Later { at: Some(at), names: n @ None } = &mut s.map { *n = Some(s.path.as_ref().map_or(vec![], |p| names(at, p))); }
+                if match &s.map { Mapped::Later { names: Some(n), .. } => n.contains(&what), Mapped::Read(m) => m.has(&file), _ => false } { in_these.push((id.clone(), s.url.clone())); }
+            }
+            for (id, url) in in_these { if let Some(m) = self.read(t, &id) { self.set_mapped(t, &url, &m, Some(&file)); } }
         }
-        let out: Vec<Value> = self.breaks[&file].iter().filter(|b| !b.once).map(|b| json!({"id": b.id, "verified": b.ok, "line": b.line + 1})).collect();
-        json!({"breakpoints": out})
+        self.said(&file)
+    }
+    fn said(&self, file: &Path) -> Value { json!({"breakpoints": self.breaks[file].iter().filter(|b| !b.once).map(|b| json!({"id": b.id, "verified": b.ok, "line": b.line + 1})).collect::<Vec<_>>()}) }
+    fn unset(&mut self, t: i64, id: String) { if !id.is_empty() { self.send(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); self.dead.insert((t, id)); } }
+    fn wanted(&self) -> bool { self.plan.maps && self.breaks.values().flatten().any(|b| !b.once) }
+    /// Tells the programs which files have breakpoints, so that they only wait for what was made from those.
+    fn list(&self) {
+        let Some(d) = &self.plan.dir else { return };
+        let all: Vec<&PathBuf> = self.breaks.iter().filter(|(_, b)| self.plan.maps && b.iter().any(|b| !b.once)).map(|x| x.0).collect();
+        if std::fs::write(d.join("breaks.part"), json!(all).to_string()).is_ok() { let _ = std::fs::rename(d.join("breaks.part"), d.join("breaks")); }
+    }
+    /// Stops before any script that has a source map runs, as long as there are breakpoints that may be in one.
+    fn watch(&mut self, t: i64) {
+        let want = self.wanted();
+        let Some(x) = self.targets.get_mut(&t) else { return };
+        if want == x.watch { return; }
+        (x.watch, x.again) = (want, None);
+        let (id, how) = (x.watch_id.clone(), json!({"instrumentation": "beforeScriptWithSourceMapExecution"}));
+        if !want { self.send(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); }
+        else if !id.is_empty() { self.send(t, "Debugger.setInstrumentationBreakpoint", how); }
+        else if let Ok(r) = self.call(t, "Debugger.setInstrumentationBreakpoint", how) && let Some(x) = self.targets.get_mut(&t) { x.watch_id = r["breakpointId"].as_str().unwrap_or("").into(); }
+    }
+    /// All that was loaded up to such a stop is known by now, so none of it needs to stop as well.
+    fn relax(&mut self, t: i64, script: &str) {
+        let Some(x) = self.targets.get_mut(&t).filter(|x| x.watch) else { return };
+        x.watch = false;
+        // What is loaded piece by piece would stop at each, and each stop is dear when much is running. Those are found in other ways.
+        if x.scripts.get(script).is_some_and(|s| !s.module && s.own()) { x.rest = (x.rest * 2).clamp(Duration::from_millis(100), Duration::from_secs(3)); x.again = Some(Instant::now() + x.rest); }
+        let (id, wait) = (x.watch_id.clone(), x.again.is_some());
+        self.send(t, "Debugger.removeBreakpoint", json!({"breakpointId": id}));
+        if !wait { self.watch(t); }
+    }
+    /// A stop before anything in a file runs, so that its breakpoints are there in time if it was turned into something else on the way.
+    fn gate(&mut self, t: i64, file: &Path) {
+        let want = self.plan.maps && self.breaks.get(file).is_some_and(|b| b.iter().any(|b| !b.once));
+        let have = self.targets.get(&t).and_then(|x| x.gates.get(file)).cloned();
+        match (want, have) {
+            // The end changes nothing but its name, which mustn't be that of a breakpoint on the first line.
+            (true, None) => if let Ok(r) = self.call(t, "Debugger.setBreakpointByUrl", json!({"urlRegex": url_pattern(file) + "(?:)", "lineNumber": 0, "columnNumber": 0})) && let Some(x) = self.targets.get_mut(&t) { x.gates.insert(file.into(), r["breakpointId"].as_str().unwrap_or("").into()); },
+            (false, Some(id)) => { self.targets.get_mut(&t).unwrap().gates.remove(file); self.unset(t, id); }
+            _ => {}
+        }
     }
     /// Those in a file that runs as it is, whether it has been loaded yet or not.
     fn set_plain(&mut self, t: i64, file: &Path) {
@@ -211,7 +310,7 @@ impl Js {
         let re = url_pattern(file);
         for i in 0..self.breaks.get(file).map_or(0, Vec::len) {
             let line = self.breaks[file][i].line;
-            self.set_one(t, file, i, json!({"urlRegex": re, "lineNumber": line, "columnNumber": 0}), (String::new(), line, 0));
+            self.set_one(t, file, i, json!({"urlRegex": re, "lineNumber": line, "columnNumber": 0}), String::new(), (line, 0));
         }
     }
     /// Those in the files a script was made from.
@@ -223,35 +322,60 @@ impl Js {
         for f in files {
             if to_path(url).is_some_and(|p| p == f) && self.changed.insert(f.clone()) {
                 // The lines of the file aren't those that run, so what was set by them is wrong.
-                let gone: Vec<(i64, String)> = self.breaks.get_mut(&f).into_iter().flatten().flat_map(|b| { b.ok = false; b.places.clear(); b.at.clear(); std::mem::take(&mut b.set) }).collect();
-                for (t, id) in gone { let _ = self.call(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); self.dead.insert((t, id)); }
+                let gone: Vec<_> = self.breaks.get_mut(&f).into_iter().flatten().flat_map(|b| { b.ok = false; b.at.clear(); std::mem::take(&mut b.set) }).collect();
+                for ((t, _), (_, _, id)) in gone { let _ = self.call(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); self.dead.insert((t, id)); }
             }
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
             for i in 0..self.breaks[&f].len() {
-                let Some((l, c)) = map.there(&f, self.breaks[&f][i].line) else { continue };
+                let line = self.breaks[&f][i].line;
+                let Some((l, c)) = map.there(&f, line, text.lines().nth(line as usize).is_some_and(declares)) else { continue };
                 let mut at = name.clone();
                 (at["lineNumber"], at["columnNumber"]) = (json!(l), json!(c));
-                self.set_one(t, &f, i, at, (key.clone(), l, c));
+                self.set_one(t, &f, i, at, key.clone(), (l, c));
             }
         }
     }
-    fn set_one(&mut self, t: i64, file: &Path, i: usize, mut what: Value, place: (String, u32, u32)) {
+    /// Bundlers can keep each module as a string, which has a map of its own and is only run when it is needed. Its breakpoints are set before that.
+    fn set_strings(&mut self, t: i64, file: &str) {
+        let Some(text) = to_path(file).and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+        let ends: Vec<String> = self.breaks.keys().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        for (map, url) in strings(&text) { if ends.iter().any(|e| url.contains(e)) && let Some(m) = self.map_of(url, map) { self.set_mapped(t, url, &m, None); } }
+    }
+    fn set_one(&mut self, t: i64, file: &Path, i: usize, mut what: Value, script: String, (l, c): (u32, u32)) {
         let b = &mut self.breaks.get_mut(file).unwrap()[i];
-        if !b.places.insert((t, place.0, place.1, place.2)) { return; }
+        let key = (t, script);
+        if b.set.get(&key).is_some_and(|s| (s.0, s.1) == (l, c)) { return; }
         if !b.cond.is_empty() { what["condition"] = json!(b.cond); }
+        // It was there before, so the script was loaded again and has changed since.
+        if let Some((_, _, id)) = b.set.insert(key.clone(), (l, c, String::new())) { self.unset(t, id); }
         let Ok(r) = self.call(t, "Debugger.setBreakpointByUrl", what) else { return };
         let Some(b) = self.breaks.get_mut(file).and_then(|v| v.get_mut(i)) else { return };
         let name = r["breakpointId"].as_str().unwrap_or("").to_string();
         self.dead.remove(&(t, name.clone()));
-        b.set.push((t, name));
+        b.set.insert(key, (l, c, name));
         for l in r["locations"].as_array().into_iter().flatten() { b.at.push((t, l.clone())); }
         if !b.at.is_empty() && !std::mem::replace(&mut b.ok, true) && !b.once { let id = b.id; self.event("breakpoint", json!({"reason": "changed", "breakpoint": {"id": id, "verified": true}})); }
     }
     fn map_of(&mut self, url: &str, map: &str) -> Option<Arc<Map>> {
-        if map.is_empty() || !self.plan.maps || url.contains("/node_modules/") { return None; }
-        let key = (to_path(url).map_or(url.to_string(), |p| p.display().to_string()), map.to_string());
+        // What goes by another name than a file's was made in the folder of the project.
+        let p = to_path(url).or_else(|| map.starts_with("data:").then(|| self.plan.root.join("_")))?;
+        let key = { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); (&p, map).hash(&mut h); h.finish() };
         if let Some(m) = self.maps.get(&key) { return m.clone(); }
-        let m = to_path(url).and_then(|p| Map::load(map, &p, &self.plan.root)).map(Arc::new);
+        let m = Map::load(map, &p, &self.plan.root).map(Arc::new);
         self.maps.insert(key, m.clone());
+        m
+    }
+    /// The map of a script, which is read now if it hasn't been.
+    fn read(&mut self, t: i64, id: &str) -> Option<Arc<Map>> {
+        let s = self.targets.get(&t)?.scripts.get(id)?;
+        let (url, at) = match &s.map { Mapped::No => return None, Mapped::Read(m) => return Some(m.clone()), Mapped::Later { at, .. } => (s.url.clone(), at.clone()) };
+        let at = match at { Some(a) => a, None => {
+            let r = self.call(t, "Debugger.getScriptSource", json!({"scriptId": id})).ok()?;
+            let text = r["scriptSource"].as_str()?;
+            text[text.rfind("sourceMappingURL=")? + 17..].split_whitespace().next()?.to_string()
+        } };
+        let m = self.map_of(&url, &at);
+        self.targets.get_mut(&t)?.scripts.get_mut(id)?.map = m.clone().map_or(Mapped::No, Mapped::Read);
         m
     }
 
@@ -262,15 +386,20 @@ impl Js {
         let p = v["params"].take();
         match v["method"].as_str().unwrap_or("") {
             "Debugger.scriptParsed" => {
-                let (id, url) = (p["scriptId"].as_str().unwrap_or("").to_string(), p["url"].as_str().unwrap_or("").to_string());
-                let map = self.map_of(&url, p["sourceMapURL"].as_str().unwrap_or(""));
-                let path = to_path(&url);
-                self.targets.get_mut(&t).unwrap().scripts.insert(id, Script { url: url.clone(), path, map: map.clone() });
-                if let Some(m) = map { self.set_mapped(t, &url, &m, None); }
+                let (id, url, at) = (p["scriptId"].as_str().unwrap_or("").to_string(), p["url"].as_str().unwrap_or("").to_string(), p["sourceMapURL"].as_str().unwrap_or(""));
+                let (path, inside) = (to_path(&url), at.starts_with("data:"));
+                let map = if at.is_empty() || !self.plan.maps || url.contains("/node_modules/") || path.is_none() && !inside { Mapped::No }
+                    else { Mapped::Later { at: (!inside).then(|| at.into()), names: (inside || self.wanted()).then(|| names(at, path.as_deref().unwrap_or(Path::new("")))) } };
+                // Most scripts have nothing to do with any breakpoint, and their maps are never read.
+                let need = matches!(&map, Mapped::Later { names: Some(n), .. } if self.breaks.iter().any(|(f, b)| !b.is_empty() && n.contains(&tag(&f.display().to_string()))));
+                let x = self.targets.get_mut(&t).unwrap();
+                if path.is_none() && !matches!(map, Mapped::No) && let Some(s) = p["stackTrace"]["callFrames"][0]["scriptId"].as_str().and_then(|s| x.scripts.get_mut(s)) { s.made = matches!(s.map, Mapped::No); }
+                x.scripts.insert(id.clone(), Script { url: url.clone(), path, module: p["isModule"] == true, map, made: false });
+                if need && let Some(m) = self.map_of(&url, at) { self.targets.get_mut(&t).unwrap().scripts.get_mut(&id).unwrap().map = Mapped::Read(m.clone()); self.set_mapped(t, &url, &m, None); }
             }
             "Debugger.breakpointResolved" => {
                 let id = p["breakpointId"].as_str().unwrap_or("");
-                let Some(b) = self.breaks.values_mut().flatten().find(|b| b.set.iter().any(|s| s.0 == t && s.1 == id)) else { return };
+                let Some(b) = self.breaks.values_mut().flatten().find(|b| b.set.iter().any(|(k, s)| k.0 == t && s.2 == id)) else { return };
                 b.at.push((t, p["location"].clone()));
                 if !std::mem::replace(&mut b.ok, true) && !b.once { let id = b.id; self.event("breakpoint", json!({"reason": "changed", "breakpoint": {"id": id, "verified": true}})); }
             }
@@ -292,30 +421,43 @@ impl Js {
     fn place(&self, t: i64, l: &Value) -> (Option<PathBuf>, u32, bool) {
         let n = |k: &str| l[k].as_u64().unwrap_or(0) as u32;
         let Some(s) = self.targets.get(&t).and_then(|x| x.scripts.get(l["scriptId"].as_str().unwrap_or(""))) else { return (None, n("lineNumber"), false) };
-        match &s.map { Some(m) => match m.back(n("lineNumber"), n("columnNumber")) { Some((p, l, _)) => (Some(p.into()), l, true), None => (None, n("lineNumber"), true) }, None => (s.path.clone(), n("lineNumber"), false) }
+        match &s.map { Mapped::Read(m) => match m.back(n("lineNumber"), n("columnNumber")) { Some((p, l, _)) => (Some(p.into()), l, true), None => (None, n("lineNumber"), true) }, _ => (s.path.clone(), n("lineNumber"), false) }
     }
-    fn is_boot(&self, t: i64, f: &Value) -> bool { self.plan.dir.is_some() && self.targets.get(&t).and_then(|x| x.scripts.get(f["location"]["scriptId"].as_str().unwrap_or(""))).is_some_and(|s| s.url.ends_with("/kalpa-debug-boot.cjs")) }
+    fn is_boot(&self, t: i64, f: &Value) -> bool { self.plan.dir.is_some() && self.targets.get(&t).and_then(|x| x.scripts.get(f["location"]["scriptId"].as_str().unwrap_or(""))).is_some_and(|s| s.url.ends_with(BOOT_NAME)) }
+    /// Whether a frame is in what Node or Deno does itself, or in the file that is loaded into Node for debugging.
+    fn is_inner(&self, t: i64, f: &Value) -> bool { self.is_boot(t, f) || self.targets.get(&t).and_then(|x| x.scripts.get(f["location"]["scriptId"].as_str().unwrap_or(""))).is_some_and(|s| inner(&s.url)) }
     fn paused(&mut self, t: i64, mut p: Value) {
         let top = p["callFrames"][0].clone();
         let why = p["reason"].as_str().unwrap_or("").to_string();
-        let depth = p["callFrames"].as_array().map_or(0, Vec::len);
         let boot = self.is_boot(t, &top);
         if boot && top["functionName"] == "kalpaMapped" {
             // A module with a source map is about to run.
             if let Ok(r) = self.call(t, "Debugger.evaluateOnCallFrame", json!({"callFrameId": top["callFrameId"], "expression": "[file,map]", "returnByValue": true})) {
                 let (f, m) = (r["result"]["value"][0].as_str().unwrap_or("").to_string(), r["result"]["value"][1].as_str().unwrap_or("").to_string());
-                if let Some(m) = self.map_of(&f, &m) { self.set_mapped(t, &f, &m, None); }
+                if m.is_empty() { self.set_strings(t, &f); } else if let Some(m) = self.map_of(&f, &m) { self.set_mapped(t, &f, &m, None); }
             }
-            let stepping = self.targets.get(&t).is_some_and(|x| x.step.is_some());
-            self.send(t, if stepping { "Debugger.stepOut" } else { "Debugger.resume" }, json!({}));
+            if self.targets.get(&t).is_some_and(|x| x.step.is_some()) { self.out(t); } else { self.send(t, "Debugger.resume", json!({})); }
             return;
         }
-        let hits: Vec<String> = p["hitBreakpoints"].as_array().into_iter().flatten().filter_map(|h| h.as_str().map(String::from)).collect();
-        let hit = |b: &Break| b.set.iter().any(|s| s.0 == t && hits.contains(&s.1));
+        let script = top["location"]["scriptId"].as_str().unwrap_or("").to_string();
+        // Before something that has a source map. Its breakpoints are there by now, V8 looks for them after this, and a
+        // step under way goes on by itself. Any other command than this one is ignored here.
+        if why == "instrumentation" { self.relax(t, &script); self.send(t, "Debugger.resume", json!({})); return; }
+        let mut hits: Vec<String> = p["hitBreakpoints"].as_array().into_iter().flatten().filter_map(|h| h.as_str().map(String::from)).collect();
+        let x = self.targets.get_mut(&t).unwrap();
+        let through: Vec<String> = hits.extract_if(.., |h| x.gates.values().any(|g| g == h)).collect();
+        // It is for the first line, which runs once. If it comes again, it ended up somewhere else.
+        let wrong: Vec<String> = through.iter().filter(|g| !x.passed.insert(((*g).clone(), script.clone()))).cloned().collect();
+        let fresh: Vec<PathBuf> = x.gates.iter().filter(|(_, g)| through.contains(g)).map(|(f, _)| f.clone()).collect();
+        x.gates.retain(|_, g| !wrong.contains(g));
+        for g in wrong { self.unset(t, g); }
+        // They may have moved since the file was loaded the last time.
+        for f in fresh { self.set_plain(t, &f); }
+        let hit = |b: &Break| b.set.iter().any(|(k, s)| k.0 == t && hits.contains(&s.2));
         // One just set at the very place where it stands wouldn't stop it any more.
         // Deno's stop before the first line has no name of its own.
         let start = why == "Break on start" || why == "debugCommand" && hits.is_empty() && self.plan.port.is_some() && !self.targets[&t].begun;
-        let here = start || why == "instrumentation" || why == "ambiguous";
+        let here = start || why == "ambiguous" || !through.is_empty();
         if start || !here { self.targets.get_mut(&t).unwrap().begun = true; }
         let on = |b: &Break| here && b.cond.is_empty() && b.at.iter().any(|a| a.0 == t && a.1 == top["location"]);
         let real = self.breaks.values().flatten().any(|b| hit(b) || on(b));
@@ -323,18 +465,13 @@ impl Js {
         let throws = why == "exception" || why == "promiseRejection";
         if !real && !throws {
             let late = !hits.is_empty() && hits.iter().all(|h| self.dead.contains(&(t, h.clone())));
-            if here || late { self.send(t, "Debugger.resume", json!({})); return; }
-            if let Some(s) = self.targets.get(&t).and_then(|x| x.step.as_ref()) {
-                let (path, line, mapped) = self.place(t, &top["location"]);
-                let again = if boot || s.how != "Debugger.stepInto" && depth > s.depth { Some("Debugger.stepOut") }
-                    // Several steps of the JavaScript can be one of the TypeScript, and some of it is in no file.
-                    else if mapped && (path.is_none() || s.how != "Debugger.stepOut" && depth == s.depth && s.at == path.map(|p| (p, line))) { Some(if s.how == "Debugger.stepOut" { "Debugger.stepOver" } else { s.how }) } else { None };
-                if let Some(how) = again && s.n < 80 { self.targets.get_mut(&t).unwrap().step.as_mut().unwrap().n += 1; self.send(t, how, json!({})); return; }
-            }
+            if start || self.targets.get(&t).is_none_or(|x| x.step.is_none()) {
+                if here || late { self.send(t, "Debugger.resume", json!({})); return; }
+            } else if self.onward(t, &p["callFrames"]) { return; }
         }
         if once {
-            let gone: Vec<(i64, String)> = self.breaks.values().flatten().filter(|b| b.once).flat_map(|b| b.set.clone()).collect();
-            for (t, id) in gone { self.send(t, "Debugger.removeBreakpoint", json!({"breakpointId": id})); }
+            let gone: Vec<_> = self.breaks.values().flatten().filter(|b| b.once).flat_map(|b| b.set.clone()).collect();
+            for ((t, _), (_, _, id)) in gone { self.unset(t, id); }
             for v in self.breaks.values_mut() { v.retain(|b| !b.once); }
         }
         let x = self.targets.get_mut(&t).unwrap();
@@ -344,7 +481,41 @@ impl Js {
         x.paused = Some(p);
         self.refs.clear();
         self.frames.clear();
+        self.trail(t, true);
         self.event("stopped", json!({"threadId": t, "reason": if throws { "exception" } else if once { "entry" } else if real { "breakpoint" } else if stepped { "step" } else { "pause" }, "text": text, "allThreadsStopped": false}));
+    }
+    /// Whether a step goes on from where it stopped, because the reader wouldn't know the place or is there already.
+    fn onward(&mut self, t: i64, frames: &Value) -> bool {
+        let (top, depth) = (&frames[0], frames.as_array().map_or(0, Vec::len));
+        let script = top["location"]["scriptId"].as_str().unwrap_or("");
+        self.read(t, script);
+        let (path, line, mapped) = self.place(t, &top["location"]);
+        let (inner, made) = (self.is_inner(t, top), self.made(t, script));
+        let done = frames.as_array().into_iter().flatten().all(|f| self.is_inner(t, f));
+        // What compilers add for `await` in old JavaScript is called back by nobody of the reader's, and calls what is.
+        let alone = frames.as_array().into_iter().flatten().all(|f| self.is_inner(t, f) || self.made(t, f["location"]["scriptId"].as_str().unwrap_or("")) || self.place(t, &f["location"]).0.is_none());
+        let boot = self.is_boot(t, top);
+        let Some(s) = self.targets.get_mut(&t).and_then(|x| x.step.as_mut()) else { return false };
+        let (into, late) = (s.how == INTO, s.since.elapsed() > Duration::from_secs(3));
+        if inner && (late || done && !into) {
+            // It has left all that is the reader's.
+            self.targets.get_mut(&t).unwrap().step = None;
+            self.send(t, "Debugger.resume", json!({}));
+            return true;
+        }
+        if inner && !done && !(boot && into) || !into && depth > s.depth && s.lost <= 8 { self.out(t); return true; }
+        // Several steps of the JavaScript can be one of the TypeScript, and some of it is in no file.
+        let nowhere = inner || s.at.is_some() && (made || path.is_none());
+        let same = mapped && s.how != OUT && depth == s.depth && s.at.is_some() && s.at == path.map(|p| (p, line));
+        if !nowhere && !same || late { return false; }
+        // Step by step it ends up in the right function. Where that takes long, as in a loop on one line or between the
+        // modules of a bundle, V8 runs through it, to the next line or to whatever of the reader's comes next.
+        if nowhere { s.lost += 1; } else { (s.same, s.lost) = (s.same + 1, 0); }
+        let left = alone && (depth != s.depth || top["functionLocation"] != s.from);
+        if left { s.how = INTO; } else if s.how == OUT { s.how = OVER; }
+        let (how, long) = (s.how, !inner && if nowhere { left || s.lost > 8 } else { s.same > 3 });
+        let _ = self.step(t, how, long.then_some(script));
+        true
     }
     /// With several programs, another may still be waiting.
     fn other_stop(&mut self) { if let Some((t, _)) = self.targets.iter().find(|x| x.1.paused.is_some()) { self.event("stopped", json!({"threadId": t, "reason": "breakpoint", "allThreadsStopped": false})); } }
@@ -358,14 +529,18 @@ impl Js {
         let r = match v["command"].as_str().unwrap_or("") {
             "initialize" => Ok(json!({"supportsConfigurationDoneRequest": true, "supportsConditionalBreakpoints": true, "supportsLogPoints": true, "supportsEvaluateForHovers": true, "exceptionBreakpointFilters": [{"filter": "uncaught", "label": "Uncaught Errors", "default": true}, {"filter": "all", "label": "Caught Errors", "default": false}]})),
             "launch" | "attach" => {
-                if let Some(e) = self.plan.entry.take() { let id = self.id(); self.breaks.entry(tidy(&e)).or_default().push(Break { id, line: 0, cond: String::new(), set: vec![], places: Default::default(), at: vec![], ok: false, once: true }); }
+                if let Some(e) = self.plan.entry.take() { let id = self.id(); self.breaks.entry(tidy(&e)).or_default().push(Break { id, line: 0, cond: String::new(), set: Default::default(), at: vec![], ok: false, once: true }); }
                 self.launch()
             }
             "setBreakpoints" => Ok(self.set_breaks(a)),
             "setExceptionBreakpoints" => {
                 let has = |k: &str| a["filters"].as_array().is_some_and(|f| f.iter().any(|x| x == k));
                 self.throws = if has("all") { "all" } else if has("uncaught") { "uncaught" } else { "none" };
-                for t in self.targets.keys().copied().collect::<Vec<_>>() { self.send(t, "Debugger.setPauseOnExceptions", json!({"state": self.throws})); }
+                for t in self.targets.keys().copied().collect::<Vec<_>>() {
+                    self.send(t, "Debugger.setPauseOnExceptions", json!({"state": self.throws}));
+                    let paused = self.targets[&t].paused.is_some();
+                    self.trail(t, paused);
+                }
                 Ok(json!({}))
             }
             "configurationDone" => { self.ready = true; self.reach(); Ok(json!({})) }
@@ -374,10 +549,10 @@ impl Js {
             "scopes" => Ok(self.scopes(a["frameId"].as_i64().unwrap_or(0))),
             "variables" => self.variables(a["variablesReference"].as_i64().unwrap_or(0)),
             "evaluate" => self.evaluate(t, a),
-            "continue" => self.go(t, "Debugger.resume"),
-            "next" => self.go(t, "Debugger.stepOver"),
-            "stepIn" => self.go(t, "Debugger.stepInto"),
-            "stepOut" => self.go(t, "Debugger.stepOut"),
+            "continue" => { self.trail(t, false); self.go(t, "Debugger.resume") }
+            "next" => self.go(t, OVER),
+            "stepIn" => self.go(t, INTO),
+            "stepOut" => self.go(t, OUT),
             "pause" => self.call(t, "Debugger.pause", json!({})),
             "disconnect" | "terminate" => { self.over = true; Ok(json!({})) }
             c => Err(format!("{c} isn't something JavaScript's debugger does")),
@@ -387,27 +562,58 @@ impl Js {
     fn go(&mut self, t: i64, how: &'static str) -> Result<Value, String> {
         let Some(p) = self.targets.get(&t).and_then(|x| x.paused.clone()) else { return Err("The program isn't paused.".into()) };
         let depth = p["callFrames"].as_array().map_or(0, Vec::len);
+        let script = p["callFrames"][0]["location"]["scriptId"].as_str().unwrap_or("");
+        self.read(t, script);
         let (path, line, _) = self.place(t, &p["callFrames"][0]["location"]);
+        let (path, from) = (path.filter(|_| !self.made(t, script)), p["callFrames"][0]["functionLocation"].clone());
         let x = self.targets.get_mut(&t).unwrap();
         x.paused = None;
-        x.step = (how != "Debugger.resume").then(|| Step { how, depth: if how == "Debugger.stepOut" { depth.saturating_sub(1) } else { depth }, at: path.map(|p| (p, line)), n: 0 });
-        let r = self.call(t, how, json!({}));
+        x.step = (how != "Debugger.resume").then(|| Step { how, depth: if how == OUT { depth.saturating_sub(1) } else { depth }, at: path.map(|p| (p, line)), from, since: Instant::now(), same: 0, lost: 0 });
+        let r = if how == OUT { self.out(t); Ok(json!({})) } else { self.step(t, how, None) };
         if how == "Debugger.resume" { self.other_stop(); }
         r
+    }
+    fn made(&self, t: i64, script: &str) -> bool { self.targets.get(&t).and_then(|x| x.scripts.get(script)).is_some_and(|s| s.made) }
+    /// Lets it go on. A stop takes a tenth of a second in a big bundle, so V8 can be told to run through what a step
+    /// has no business in: code of this script that is in none of the reader's files, and the rest of the line.
+    fn step(&mut self, t: i64, how: &str, through: Option<&str>) -> Result<Value, String> {
+        let mut skip = vec![];
+        if let Some(script) = through && let Some(x) = self.targets.get(&t) && let Some((file, line)) = x.step.as_ref().and_then(|s| s.at.as_ref()) {
+            let mut add = |id: &str, r: [(u32, u32); 2]| { let at = |(l, c)| json!({"lineNumber": l, "columnNumber": c}); skip.push(json!({"scriptId": id, "start": at(r[0]), "end": at(r[1])})); };
+            if let Some(Mapped::Read(m)) = x.scripts.get(script).map(|s| &s.map) { for r in m.apart(Some((file, *line))) { add(script, r); } }
+            for (id, s) in &x.scripts { if s.made || s.url.ends_with(BOOT_NAME) { add(id, [(0, 0), (END, 0)]); } }
+        }
+        if let Some(x) = self.targets.get_mut(&t) { x.skips = !skip.is_empty(); }
+        // One script that is gone by now spoils the whole list.
+        if !skip.is_empty() && let Ok(r) = self.call(t, how, json!({"skipList": skip})) { return Ok(r); }
+        self.call(t, how, json!({}))
+    }
+    /// Steps out. V8 would use a list it still has for that too, and get lost. Any other step makes it forget the list,
+    /// and the next stop is as good a place to step out from.
+    fn out(&mut self, t: i64) {
+        let old = self.targets.get_mut(&t).is_some_and(|x| std::mem::take(&mut x.skips));
+        self.send(t, if old { OVER } else { OUT }, json!({}));
     }
     fn stack(&mut self, t: i64) -> Value {
         let Some(p) = self.targets.get(&t).and_then(|x| x.paused.clone()) else { return json!({"stackFrames": []}) };
         let mut out = vec![];
+        let mut a = &p["asyncStackTrace"];
+        let mut used: Vec<&str> = p["callFrames"].as_array().into_iter().flatten().filter_map(|f| f["location"]["scriptId"].as_str()).collect();
+        while a.is_object() && used.len() < 200 { used.extend(a["callFrames"].as_array().into_iter().flatten().filter_map(|f| f["scriptId"].as_str())); a = &a["parent"]; }
+        for id in used { self.read(t, id); }
+        // Of no interest: what Node itself does.
+        let inner = |j: &Self, id: &Value| j.targets[&t].scripts.get(id.as_str().unwrap_or("")).is_none_or(|s| s.path.is_none() && !matches!(s.map, Mapped::Read(_)));
         let row = |j: &Self, id: i64, name: &str, l: &Value| {
             let (path, line, _) = j.place(t, l);
+            // What a bundler added is only in what it made.
+            let (path, line) = match path { Some(p) => (Some(p), line), None => (j.targets[&t].scripts.get(l["scriptId"].as_str().unwrap_or("")).and_then(|s| s.path.clone()), l["lineNumber"].as_u64().unwrap_or(0) as u32) };
             let mut f = json!({"id": id, "name": if name.is_empty() { "(anonymous)" } else { name }, "line": line + 1, "column": 1});
             if let Some(p) = path { f["source"] = json!({"name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "path": p}); }
             f
         };
         for (i, f) in p["callFrames"].as_array().into_iter().flatten().enumerate() {
-            let inner = self.targets[&t].scripts.get(f["location"]["scriptId"].as_str().unwrap_or("")).is_some_and(|s| s.path.is_none());
-            // What Node itself does is of no interest, unless that is where it stands.
-            if self.is_boot(t, f) || inner && i > 0 { continue; }
+            // Unless that is where it stands.
+            if self.is_boot(t, f) || i > 0 && inner(self, &f["location"]["scriptId"]) { continue; }
             let id = self.id();
             self.frames.insert(id, (t, i));
             out.push(row(self, id, f["functionName"].as_str().unwrap_or(""), &f["location"]));
@@ -415,7 +621,7 @@ impl Js {
         let mut a = &p["asyncStackTrace"];
         while a.is_object() && out.len() < 60 {
             for f in a["callFrames"].as_array().into_iter().flatten() {
-                if self.targets[&t].scripts.get(f["scriptId"].as_str().unwrap_or("")).is_none_or(|s| s.path.is_none()) || self.is_boot(t, &json!({"location": f})) { continue; }
+                if inner(self, &f["scriptId"]) || self.is_boot(t, &json!({"location": f})) { continue; }
                 let id = self.id();
                 out.push(row(self, id, &format!("{} (awaited)", f["functionName"].as_str().filter(|n| !n.is_empty()).unwrap_or("(anonymous)")), f));
             }
@@ -439,46 +645,54 @@ impl Js {
         let mut extra = vec![];
         if f["returnValue"].is_object() { extra.push(self.var(t, "Return value", &f["returnValue"], "")); }
         if f["this"]["type"] != "undefined" { extra.push(self.var(t, "this", &f["this"], "this")); }
-        let mut out = vec![];
-        if !local.is_empty() { out.push(json!({"name": "Local", "variablesReference": self.refer(Ref::Scope(t, local, extra)), "expensive": false})); }
-        for (n, o) in rest { let dear = n == "Global"; out.push(json!({"name": n, "variablesReference": self.refer(Ref::Scope(t, vec![o], vec![])), "expensive": dear})); }
+        let (mut out, file) = (vec![], self.place(t, &f["location"]).0);
+        if !local.is_empty() { out.push(json!({"name": "Local", "variablesReference": self.refer(Ref::Scope(t, local, extra, file.clone())), "expensive": false})); }
+        for (n, o) in rest { let dear = n == "Global"; out.push(json!({"name": n, "variablesReference": self.refer(Ref::Scope(t, vec![o], vec![], file.clone())), "expensive": dear})); }
         json!({"scopes": out})
     }
     fn var(&mut self, t: i64, name: &str, v: &Value, path: &str) -> Value {
-        let inside = match v["objectId"].as_str() { Some(o) if v["type"] != "function" && v["type"] != "symbol" => self.refer(Ref::Thing(t, o.into(), path.into())), _ => 0 };
+        let inside = match v["objectId"].as_str() { Some(o) if v["type"] != "function" && v["type"] != "symbol" => self.refer(Ref::Thing(t, o.into(), path.into(), v["subtype"] == "proxy")), _ => 0 };
         json!({"name": name, "value": show(v), "type": v["className"].as_str().or(v["subtype"].as_str()).or(v["type"].as_str()).unwrap_or(""), "variablesReference": inside, "evaluateName": path})
     }
     fn variables(&mut self, at: i64) -> Result<Value, String> {
         let mut out = vec![];
         match self.refs.get(&at).cloned().ok_or("That value isn't there any more.")? {
-            Ref::Scope(t, objects, extra) => {
-                let mut had = HashSet::new();
-                for o in objects { for p in self.props(t, &o, true)? {
-                    let n = p["name"].as_str().unwrap_or("").to_string();
+            Ref::Scope(t, objects, extra, file) => {
+                let (mut had, mut more) = (HashSet::new(), vec![]);
+                let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                let said: HashSet<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').collect();
+                for o in objects {
                     // The innermost of the same name is the one meant.
-                    if !had.insert(n.clone()) { continue; }
-                    if p["value"].is_object() { out.push(self.var(t, &n, &p["value"], &n)); } else if !p["get"].is_object() { out.push(json!({"name": n, "value": "not set yet", "type": "", "variablesReference": 0, "evaluateName": n})); }
-                } }
+                    let names: Vec<String> = self.names(t, &o, true)?.into_iter().filter(|n| had.insert(n.clone())).collect();
+                    self.some(t, o, None, names, |n| said.contains(n), &mut out, &mut more)?;
+                }
                 out.extend(extra);
+                out.extend(more);
             }
-            Ref::Thing(t, o, path) => {
+            Ref::Thing(t, o, path, odd) => {
+                // Asked in one go, so a list of a million isn't all sent over.
+                let n = if odd { -1 } else { self.call(t, "Runtime.callFunctionOn", json!({"objectId": o, "functionDeclaration": "function(){return Array.isArray(this)||ArrayBuffer.isView(this)&&!(this instanceof DataView)?this.length:-1-Object.keys(this).length}", "returnByValue": true}))?["result"]["value"].as_i64().unwrap_or(-1) };
+                if n > 100 { self.parts(t, &o, &path, 0, n as usize, &mut out); return Ok(json!({"variables": out})); }
+                if n < -1 - MANY as i64 { let (names, mut more) = (self.names(t, &o, false)?, vec![]); self.some(t, o, Some(path), names, |_| true, &mut out, &mut more)?; out.extend(more); return Ok(json!({"variables": out})); }
                 let r = self.call(t, "Runtime.getProperties", json!({"objectId": o, "ownProperties": true, "accessorPropertiesOnly": true}))?;
                 let getters: Vec<String> = r["result"].as_array().into_iter().flatten().filter(|p| p["get"]["type"] == "function" && p["enumerable"] == true).filter_map(|p| p["name"].as_str().map(String::from)).collect();
-                // Asked in one go, so a list of a million isn't all sent over.
-                let n = self.call(t, "Runtime.callFunctionOn", json!({"objectId": o, "functionDeclaration": "function(){return Array.isArray(this)||ArrayBuffer.isView(this)&&!(this instanceof DataView)?this.length:-1}", "returnByValue": true}))?["result"]["value"].as_i64().unwrap_or(-1);
-                if n > 100 { self.parts(t, &o, &path, 0, n as usize, &mut out); return Ok(json!({"variables": out})); }
                 let r = self.call(t, "Runtime.getProperties", json!({"objectId": o, "ownProperties": true, "generatePreview": true}))?;
                 let fault = r["result"].as_array().into_iter().flatten().any(|p| p["name"] == "stack");
                 for p in r["result"].as_array().into_iter().flatten() {
                     let name = p["name"].as_str().unwrap_or("");
                     if p["enumerable"] != true && !(name == "length" && n >= 0) && !(fault && matches!(name, "message" | "stack" | "cause")) { continue; }
-                    if p["value"].is_object() { out.push(self.var(t, name, &p["value"], &child(&path, name))); } else if getters.iter().any(|g| g == name) { out.push(json!({"name": name, "value": "(worked out when asked for)", "type": "getter", "variablesReference": 0, "evaluateName": child(&path, name)})); }
+                    if p["value"].is_object() { out.push(self.var(t, name, &p["value"], &child(&path, name))); } else if getters.iter().any(|g| g == name) { out.push(getter(name, &child(&path, name))); }
                 }
                 for p in r["internalProperties"].as_array().into_iter().flatten() {
                     let name = p["name"].as_str().unwrap_or("");
                     if matches!(name, "[[Prototype]]" | "[[Entries]]" | "[[PromiseState]]" | "[[PromiseResult]]" | "[[PrimitiveValue]]" | "[[Target]]") && p["value"].is_object() && p["value"]["subtype"] != "null" { out.push(self.var(t, name.trim_matches(['[', ']']), &p["value"], "")); }
                 }
             }
+            Ref::Names(t, o, path, names) if names.len() > 100 => {
+                let many = names.len().div_ceil(100);
+                for c in names.chunks(if many > 40 { (many as f64).sqrt().ceil() as usize * 100 } else { 100 }) { let r = self.refer(Ref::Names(t, o.clone(), path.clone(), c.to_vec())); out.push(group(format!("{} … {}", c[0], c[c.len() - 1]), r)); }
+            }
+            Ref::Names(t, o, path, names) => self.named(t, &o, path.as_deref(), &names, &mut out)?,
             Ref::Part(t, o, path, a, z) => {
                 if z - a > 100 { self.parts(t, &o, &path, a, z, &mut out); return Ok(json!({"variables": out})); }
                 let r = self.call(t, "Runtime.callFunctionOn", json!({"objectId": o, "functionDeclaration": "function(a,z){const r={__proto__:null};for(let i=a;i<z;i++)if(i in this)r[i]=this[i];return r}", "arguments": [{"value": a}, {"value": z}]}))?;
@@ -488,11 +702,41 @@ impl Js {
         Ok(json!({"variables": out}))
     }
     fn props(&mut self, t: i64, o: &str, preview: bool) -> Result<Vec<Value>, String> { Ok(self.call(t, "Runtime.getProperties", json!({"objectId": o, "ownProperties": true, "generatePreview": preview}))?["result"].as_array().cloned().unwrap_or_default()) }
+    fn names(&mut self, t: i64, o: &str, all: bool) -> Result<Vec<String>, String> {
+        let r = self.call(t, "Runtime.callFunctionOn", json!({"objectId": o, "functionDeclaration": if all { "function(){return Object.getOwnPropertyNames(this)}" } else { "function(){return Object.keys(this)}" }, "returnByValue": true}))?;
+        Ok(r["result"]["value"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect())
+    }
+    /// These names with their values. If there are very many, the ones that matter most, with the rest in alphabetical order behind one row.
+    #[allow(clippy::too_many_arguments)]
+    fn some(&mut self, t: i64, o: String, path: Option<String>, names: Vec<String>, first: impl Fn(&str) -> bool, out: &mut Vec<Value>, more: &mut Vec<Value>) -> Result<(), String> {
+        if names.len() <= MANY { return self.named(t, &o, path.as_deref(), &names, out); }
+        let (mut a, mut b): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| first(n));
+        if a.len() > MANY - 10 { b.extend(a.split_off(MANY - 10)); }
+        self.named(t, &o, path.as_deref(), &a, out)?;
+        b.sort_by_cached_key(|n| (n.parse::<u64>().unwrap_or(u64::MAX), n.to_lowercase(), n.clone()));
+        let name = format!("{} {}", b.len(), if a.is_empty() { "names" } else { "more" });
+        let r = self.refer(Ref::Names(t, o, path, b));
+        more.push(group(name, r));
+        Ok(())
+    }
+    fn named(&mut self, t: i64, o: &str, path: Option<&str>, names: &[String], out: &mut Vec<Value>) -> Result<(), String> {
+        if names.is_empty() { return Ok(()); }
+        // Copied without running anything: what isn't set yet can't be, and is left out.
+        let r = self.call(t, "Runtime.callFunctionOn", json!({"objectId": o, "functionDeclaration": "function(...n){const r=Object.create(null);for(const k of n)try{Object.defineProperty(r,k,Object.getOwnPropertyDescriptor(this,k))}catch{}return r}", "arguments": names.iter().map(|n| json!({"value": n})).collect::<Vec<_>>()}))?;
+        let mut got: HashMap<String, Value> = self.props(t, r["result"]["objectId"].as_str().unwrap_or(""), true)?.into_iter().map(|p| (p["name"].as_str().unwrap_or("").to_string(), p)).collect();
+        for n in names {
+            let (p, at) = (got.remove(n).unwrap_or_default(), path.map_or(n.clone(), |p| child(p, n)));
+            if p["value"].is_object() { out.push(self.var(t, n, &p["value"], &at)); }
+            else if path.is_some() { if p["get"]["type"] == "function" { out.push(getter(n, &at)); } }
+            else if !p["get"].is_object() { out.push(json!({"name": n, "value": "not set yet", "type": "", "variablesReference": 0, "evaluateName": n})); }
+        }
+        Ok(())
+    }
     /// A long list, in at most a hundred pieces.
     fn parts(&mut self, t: i64, o: &str, path: &str, a: usize, z: usize, out: &mut Vec<Value>) {
         let mut step = 100;
         while (z - a).div_ceil(step) > 100 { step *= 100; }
-        for i in (a..z).step_by(step) { let e = (i + step).min(z); let r = self.refer(Ref::Part(t, o.into(), path.into(), i, e)); out.push(json!({"name": format!("[{i}…{}]", e - 1), "value": "", "type": "", "variablesReference": r, "evaluateName": ""})); }
+        for i in (a..z).step_by(step) { let e = (i + step).min(z); let r = self.refer(Ref::Part(t, o.into(), path.into(), i, e)); out.push(group(format!("[{i}…{}]", e - 1), r)); }
     }
     fn evaluate(&mut self, t: i64, a: &Value) -> Result<Value, String> {
         let text = a["expression"].as_str().unwrap_or("").trim().trim_end_matches(';').to_string();
@@ -513,6 +757,8 @@ impl Js {
 
 // ---- values, as text ----
 
+fn getter(name: &str, path: &str) -> Value { json!({"name": name, "value": "(worked out when asked for)", "type": "getter", "variablesReference": 0, "evaluateName": path}) }
+fn group(name: String, at: i64) -> Value { json!({"name": name, "value": "", "type": "", "variablesReference": at, "evaluateName": ""}) }
 fn child(path: &str, name: &str) -> String {
     if path.is_empty() { return String::new(); }
     if name.bytes().all(|b| b.is_ascii_digit()) { return format!("{path}[{name}]"); }
@@ -577,18 +823,28 @@ fn own_words(t: &str) -> String {
     t.split_inclusive('\n').filter(|l| !NOT.iter().any(|n| l.starts_with(n))).collect()
 }
 
+/// The modules a bundler kept as strings: where the map of each is, and what the script will be called.
+fn strings(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.match_indices("sourceMappingURL=data:").filter_map(|(i, _)| {
+        let (map, rest) = text[i + 17..].split_once('\\')?;
+        let url = rest.strip_prefix("n//# sourceURL=")?.split(['\\', '"', '\n']).next()?;
+        Some((map, url))
+    })
+}
+
 // ---- reaching it ----
 
 fn to_path(url: &str) -> Option<PathBuf> {
     let p = if let Some(p) = url.strip_prefix("file://") { unescape(p.split(['?', '#']).next()?) } else if url.starts_with('/') { url.split('?').next()?.to_string() } else { return None };
     Some(tidy(Path::new(&p)))
 }
-/// Matches a file whether it goes by its path or as an address.
+/// Matches a file whether it goes by its path or as an address. In those `require` leaves `[id].js` as it is and
+/// `import` writes `%5Bid%5D.js`, so each character may be there either way.
 fn url_pattern(p: &Path) -> String {
     let p = p.display().to_string();
-    let safe = |s: &str| s.chars().flat_map(|c| if c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '/' && c != '%' && c != '-' && c != ' ' { vec!['\\', c] } else { vec![c] }).collect::<String>();
-    let coded: String = p.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.!~*'()@:&=+$,;".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    format!("^(?:{}|file://{})(?:\\?.*)?$", safe(&p), safe(&coded))
+    let safe = |c: char| if c.is_ascii() && !c.is_ascii_alphanumeric() && !"_/%- ".contains(c) { format!("\\{c}") } else { c.to_string() };
+    let either = |c: char| if c.is_ascii_alphanumeric() || "/-_.".contains(c) { safe(c) } else { format!("(?:{}|{})", safe(c), c.to_string().bytes().map(|b| format!("%{b:02X}")).collect::<String>()) };
+    format!("^(?:{}|file://{})(?:\\?.*)?$", p.chars().map(safe).collect::<String>(), p.chars().map(either).collect::<String>())
 }
 /// The first thing to debug that a program lists.
 fn listed(host: &str, port: u16) -> Option<String> {
@@ -665,6 +921,8 @@ mod tests {
     fn matches_files() {
         let r = regex::Regex::new(&url_pattern(Path::new("/w/a b+c.ts"))).unwrap();
         assert!(r.is_match("/w/a b+c.ts") && r.is_match("file:///w/a%20b+c.ts?v=1") && !r.is_match("/w/a b+cxts") && !r.is_match("/x/w/a b+c.ts"));
+        let r = regex::Regex::new(&url_pattern(Path::new("/w/[id] é%.ts"))).unwrap();
+        for (u, is) in [("/w/[id] é%.ts", true), ("file:///w/[id]%20%C3%A9%25.ts", true), ("file:///w/%5Bid%5D%20%C3%A9%25.ts?t=1", true), ("file:///w/i%20%C3%A9%25.ts", false), ("file:///w/[id]%20%C3%A9.ts", false)] { assert_eq!(r.is_match(u), is, "{u}"); }
         assert_eq!((to_path("file:///w/a%20b.ts?x"), to_path("node:fs"), to_path("")), (Some("/w/a b.ts".into()), None, None));
     }
     #[test]
@@ -785,6 +1043,140 @@ mod tests {
             assert!(r.out.contains("3\n"), "{}", r.out);
         }
     }
+    /// JavaScript with its map inside. Each line comes with the line of the file it was made from, or 0.
+    fn js(from: &str, lines: &[(&str, i64)]) -> String {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let digits = |n: i64| {
+            let (mut n, mut s) = (if n < 0 { -n * 2 + 1 } else { n * 2 }, String::new());
+            loop { let d = n & 31; n >>= 5; s.push(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(d | if n > 0 { 32 } else { 0 }) as usize] as char); if n == 0 { return s; } }
+        };
+        let (mut out, mut map, mut was) = (String::new(), vec![], (0, 0));
+        for (l, to) in lines {
+            out += &format!("{l}\n");
+            let mut col = 0;
+            let at = [Some(l.len() - l.trim_start().len()), l.find('(')].into_iter().flatten().filter(|_| *to > 0).map(|c| c as i64);
+            map.push(at.map(|c| { let s = digits(c - col) + "A" + &digits(to - 1 - was.0) + &digits(c - was.1); (col, was) = (c, (to - 1, c)); s }).collect::<Vec<_>>().join(","));
+        }
+        format!("{out}//# sourceMappingURL=data:application/json;base64,{}\n", STANDARD.encode(json!({"version": 3, "sources": [from], "mappings": map.join(";")}).to_string()))
+    }
+    #[test]
+    fn steps_through_the_lines_of_the_source() {
+        let ts = "export function add(a: number) {\n  return a + 1;\n}\nlet t = 0;\nfor (let i = 0; i < 2000; i++) t += add(i) - i;\nhelp(() => {\n  t += 1;\n});\nconsole.log(t);\n";
+        let made = js("../src/s.ts", &[("\"use strict\";", 0), ("exports.add = add;", 1), ("function add(a) {", 1), ("  return a + 1;", 2), ("}", 3), ("function help(f) {", 0), ("  for (let i = 0; i < 30; i++) { exports.i = i; }", 0), ("  return f();", 0), ("}", 0),
+            ("let t = 0;", 4), ("for (let i = 0; i < 2000; i++)", 5), ("  t += add(i) - i;", 5), ("help(() => {", 6), ("  t += 1;", 7), ("});", 8), ("for (let i = 0; i < 30; i++) { exports.i = i; }", 0), ("console.log(t);", 9)]);
+        let files = [("src/s.ts", ts), ("dist/s.js", &made)];
+        let Some(mut r) = Run::new(&files, json!({"program": "dist/s.js"}), &[("src/s.ts", json!([{"line": 4}]))]) else { return };
+        assert_eq!(r.next(), "breakpoint s.ts:4 (anonymous)");
+        // However often the loop goes round, and through what is in no file.
+        let from = Instant::now();
+        assert_eq!((r.go("next"), r.go("next")), ("step s.ts:5 (anonymous)".into(), "step s.ts:6 (anonymous)".into()));
+        assert_eq!((r.go("stepIn"), r.go("next"), r.go("next")), ("step s.ts:7 (anonymous)".into(), "step s.ts:8 (anonymous)".into(), "step s.ts:9 (anonymous)".into()));
+        assert!(from.elapsed() < Duration::from_secs(5), "{:?}", from.elapsed());
+        assert_eq!(r.go("next"), "end");
+        // The line where a function begins stands for the function, not for what exports it.
+        let Some(mut r) = Run::new(&files, json!({"program": "dist/s.js"}), &[("src/s.ts", json!([{"line": 1, "condition": "a == 1999"}]))]) else { return };
+        assert_eq!((r.next(), r.local("a"), r.go("stepOut")), ("breakpoint s.ts:2 add".into(), "1999".into(), "step s.ts:5 (anonymous)".into()));
+        // In the JavaScript itself every statement counts.
+        let Some(mut r) = Run::new(&files, json!({"program": "dist/s.js"}), &[("dist/s.js", json!([{"line": 7}]))]) else { return };
+        assert_eq!((r.next(), r.go("next")), ("breakpoint s.js:7 help".into(), "step s.js:7 help".into()));
+    }
+    /// webpack keeps each module as a string and hands it to `eval` when it is first asked for.
+    /// Every module of a bundle can be in one scope.
+    #[test]
+    fn shows_very_many_names_a_part_at_a_time() {
+        let src = "const cart = { n: 1 };\nfunction go(c) {\n  return c.n;\n}\nconst odd = strange;\nlet later = go(cart);\nconsole.log(table);\n";
+        let mut l: Vec<(String, i64)> = (0..400).map(|i| (format!("const v{i} = {i};"), 0)).collect();
+        l.push(("let asked = 0; const trap = () => { asked++; };".into(), 0));
+        l.push(("const strange = new Proxy({ a: 1 }, { get: trap, ownKeys: () => { asked++; return []; }, getOwnPropertyDescriptor: trap, getPrototypeOf: () => { asked++; return null; } });".into(), 0));
+        l.push(("const table = {}; for (let i = 0; i < 2000; i++) table['k' + i] = i; Object.defineProperty(table, 'made', { enumerable: true, get: trap });".into(), 0));
+        for (t, n) in [("const cart = { n: 1 };", 1), ("function go(c) {", 2), ("  return c.n;", 3), ("}", 4), ("const odd = strange;", 5), ("let later = go(cart);", 6), ("console.log(Object.keys(table).length, asked);", 7)] { l.push((t.into(), n)); }
+        let l: Vec<(&str, i64)> = l.iter().map(|x| (&*x.0, x.1)).collect();
+        let Some(mut r) = Run::new(&[("src/a.ts", src), ("out.mjs", &js("src/a.ts", &l))], json!({"program": "out.mjs"}), &[("src/a.ts", json!([{"line": 6}]))]) else { return };
+        assert_eq!(r.next(), "breakpoint a.ts:6 (anonymous)");
+        let s = r.ask("scopes", json!({"frameId": r.frame()}));
+        let all = r.list(&s["scopes"].as_array().unwrap().iter().find(|s| s["name"] == "Module").expect("no module")["variablesReference"]);
+        let is = |n: &str| all.iter().find(|v| v.0 == n).map(|v| v.1.clone()).unwrap_or("none".into());
+        assert_eq!((all.len(), is("cart"), is("later"), is("go"), is("v7")), (7, "{n: 1}".into(), "not set yet".into(), "ƒ go(c)".into(), "none".into()), "{all:?}");
+        assert_eq!(all[6].0, "402 more");
+        let parts = r.list(&all[6].2);
+        assert_eq!((parts.len(), &*parts[0].0), (5, "asked … v186"));
+        let one = r.list(&parts[1].2);
+        assert_eq!((one.len(), &*one[0].0, &*one[0].1, &*one[99].0), (100, "v187", "187", "v276"));
+        // An object with as many.
+        let many = r.list(&all.iter().find(|v| v.0 == "table").unwrap().2);
+        assert_eq!((many.len(), &*many[1].0, &*many[1].1, &*many[80].0), (81, "k1", "1", "1921 more"));
+        let last = r.list(&many[80].2).pop().unwrap();
+        let last = r.list(&last.2).pop().unwrap();
+        assert_eq!((&*last.0, &*last.1), ("made", "(worked out when asked for)"));
+        // Looking must not run anything.
+        for n in ["odd", "strange"] { let v = &all.iter().find(|v| v.0 == n).unwrap().2; assert_eq!(r.list(v).iter().map(|v| (&*v.0, &*v.1)).collect::<Vec<_>>(), [("Target", "Object")]); }
+        assert_eq!(r.go("continue"), "end");
+        assert!(r.out.contains("2001 0\n"), "{}", r.out);
+    }
+    #[test]
+    fn debugs_modules_kept_as_strings() {
+        let module = |name: &str, lines: &[(&str, i64)]| { let url = format!("webpack-internal:///./src/{name}"); format!("{}: function (exports) {{ eval({}); }},\n", json!(name), json!(js(&format!("webpack://app/./src/{name}?1a2b"), lines) + "//# sourceURL=" + &url + "\n")) };
+        let bundle = format!("var modules = {{\n{}{}}};\nfunction load(id) {{\n  const exports = {{}};\n  modules[id](exports);\n  exports.done = true;\n  return exports;\n}}\nload('m.ts');\n",
+            module("a.ts", &[("Object.assign(exports, { a: 1 });", 0), ("exports.twice = function twice(x) {", 1), ("  const y = x * 2;", 2), ("  return y;", 3), ("}", 4)]), module("m.ts", &[("Object.assign(exports, { m: 1 });", 0), ("var a = load('a.ts');", 1), ("var r = a.twice(4);", 2), ("console.log('r', r);", 3)]));
+        let files = [("src/a.ts", "export function twice(x: number) {\n  const y = x * 2;\n  return y;\n}\n"), ("src/m.ts", "import { twice } from './a';\nconst r = twice(4);\nconsole.log('r', r);\n"), ("dist/b.js", &bundle)];
+        let Some(mut r) = Run::new(&files, json!({"program": "dist/b.js"}), &[("src/a.ts", json!([{"line": 2}])), ("src/m.ts", json!([{"line": 1}]))]) else { return };
+        assert_eq!(r.next(), "breakpoint m.ts:1 (anonymous)");
+        // What the bundler added is passed over, both ways.
+        assert_eq!((r.go("stepIn"), r.go("next"), r.go("next")), ("step a.ts:1 (anonymous)".into(), "step m.ts:2 (anonymous)".into(), "breakpoint a.ts:2 twice".into()));
+        assert_eq!((r.local("x"), r.known), ("4".into(), 2));
+        assert_eq!((r.go("stepOut"), r.go("continue")), ("step m.ts:3 (anonymous)".into(), "end".into()));
+        assert!(r.out.contains("r 8"), "{}", r.out);
+    }
+    /// A dev server loads a file again after a change, and the same line is in another place then.
+    #[test]
+    fn follows_what_is_loaded_again() {
+        let (one, two) = (js("../src/g.ts", &[("export function f(x) {", 1), ("  return x * 2;", 2), ("}", 3)]), js("../src/g.ts", &[("export const more = 1;", 0), ("const x = 5;", 0), ("console.log(more, x);", 0), ("export function f(x) {", 1), ("  return x * 2;", 2), ("}", 3)]));
+        let main = "import fs from 'node:fs';\nconst at = new URL('./dist/g.mjs', import.meta.url);\nconsole.log((await import(at + '?1')).f(1));\nfs.copyFileSync(new URL('./two.txt', import.meta.url), at);\nconsole.log((await import(at + '?2')).f(2));\n";
+        let Some(mut r) = Run::new(&[("src/g.ts", "export function f(x: number) {\n  return x * 2;\n}\n"), ("dist/g.mjs", &one), ("two.txt", &two), ("main.mjs", main)], json!({"program": "main.mjs"}), &[("src/g.ts", json!([{"line": 2}]))]) else { return };
+        assert_eq!((r.next(), r.local("x")), ("breakpoint g.ts:2 f".into(), "1".into()));
+        assert_eq!((r.go("continue"), r.local("x")), ("breakpoint g.ts:2 f".into(), "2".into()));
+        assert_eq!(r.go("continue"), "end");
+    }
+    /// Lines were added above a breakpoint, and the file was saved, while the program still has the old one too.
+    #[test]
+    fn stops_where_breakpoints_moved_to() {
+        let main = "import fs from 'node:fs';\nconst at = new URL('./dist/g.mjs', import.meta.url);\nconst old = await import(at + '?1');\nold.f(1);\nfs.copyFileSync(new URL('./two.txt', import.meta.url), at);\nold.f(2);\n(await import(at + '?2')).f(3);\n";
+        let f = [("export function f(x) {", 1), ("  return x * 2;", 2), ("}", 3)];
+        let mapped = [js("../src/g.ts", &f), js("../src/g.ts", &[("export const more = 1;", 0), ("export function f(x) {", 3), ("  return x * 2;", 4), ("}", 5)])];
+        let plain = f.map(|l| l.0).join("\n");
+        for (file, [one, two]) in [("src/g.ts", mapped), ("dist/g.mjs", [plain.clone(), format!("// one\n// two\n{plain}")])] {
+            let Some(mut r) = Run::new(&[("src/g.ts", &plain), ("dist/g.mjs", &one), ("two.txt", &two), ("main.mjs", main)], json!({"program": "main.mjs"}), &[(file, json!([{"line": 2}]))]) else { return };
+            let n = file.rsplit('/').next().unwrap();
+            assert_eq!((r.next(), r.local("x")), (format!("breakpoint {n}:2 f"), "1".into()));
+            let b = r.ask("setBreakpoints", json!({"source": {"path": r.dir.join(file)}, "breakpoints": [{"line": 4}], "sourceModified": true}));
+            assert_eq!((&b["breakpoints"][0]["line"], &b["breakpoints"][0]["verified"]), (&json!(4), &json!(true)));
+            assert_eq!((r.go("continue"), r.local("x")), (format!("breakpoint {n}:2 f"), "2".into()));
+            assert_eq!((r.go("continue"), r.local("x")), (format!("breakpoint {n}:4 f"), "3".into()));
+            assert_eq!(r.go("continue"), "end");
+        }
+    }
+    /// As tsx does it: what runs goes by the name of the TypeScript, and only the program itself knows its map.
+    #[test]
+    fn debugs_what_is_compiled_on_the_way() {
+        let made = js("one.ts", &[("const a = 1;", 1), ("var added = 0;", 0), ("var added = 1;", 0), ("exports.b = a + 1;", 4)]);
+        let main = format!("require.extensions['.ts'] = (m, f) => m._compile({}, f);\nsetTimeout(() => console.log(require('./one.ts').b), 700);\n", json!(made));
+        let files = [("one.ts", "const a: number = 1;\ntype T = string;\n\nexport const b = a + 1;\n"), ("main.js", &main)];
+        // On the first line, which is also where it waits for the rest to be set.
+        let Some(mut r) = Run::new(&files, json!({"program": "main.js"}), &[("one.ts", json!([{"line": 1}, {"line": 4}]))]) else { return };
+        assert_eq!((r.next(), r.go("next"), r.go("continue")), ("breakpoint one.ts:1 (anonymous)".into(), "breakpoint one.ts:4 (anonymous)".into(), "end".into()));
+        // Set while it runs already.
+        let Some(mut r) = Run::new(&files, json!({"program": "main.js"}), &[]) else { return };
+        std::thread::sleep(Duration::from_millis(250));
+        let p = r.dir.join("one.ts");
+        r.ask("setBreakpoints", json!({"source": {"path": p}, "breakpoints": [{"line": 4}]}));
+        assert_eq!((r.next(), r.go("continue")), ("breakpoint one.ts:4 (anonymous)".into(), "end".into()));
+    }
+    #[test]
+    fn stops_in_what_deno_loads_while_running() {
+        let files = [("main.ts", "await new Promise((r) => setTimeout(r, 50));\nconst m = await import('./late.ts');\nconsole.log(m.f(1));\n"), ("late.ts", "export const begun: number = 1;\nexport function f(x: number): number {\n  return x + begun;\n}\n")];
+        let Some(mut r) = Run::new(&files, json!({"program": "main.ts", "runtimeExecutable": "deno"}), &[("late.ts", json!([{"line": 1}, {"line": 3}]))]) else { return };
+        assert_eq!((r.next(), r.go("continue"), r.go("continue")), ("breakpoint late.ts:1 (anonymous)".into(), "breakpoint late.ts:3 f".into(), "end".into()));
+    }
     #[test]
     fn debugs_what_npm_starts() {
         let f = made(false, true);
@@ -793,6 +1185,22 @@ mod tests {
         let Some(mut r) = Run::new(&f, json!({"runtimeExecutable": "npm", "runtimeArgs": ["run", "start"]}), &[("src/m.ts", json!([{"line": 4}]))]) else { return };
         assert_eq!(r.next(), "breakpoint m.ts:4 add");
         assert_eq!(r.go("continue"), "end");
+    }
+    #[test]
+    fn looks_back_across_await_when_there_is_somewhere_to_stop() {
+        let code = [("w.js", "async function inner() { await null; debugger; return 1 }\nasync function outer() { await inner(); await inner(); }\nouter();\nfunction never() {\n  return 2;\n}\nif (!process) never();\n")];
+        // Whether the caller that waits is known, at the first stop and at the second.
+        for (breaks, plain, known) in [(false, false, [false, false]), (true, false, [true, true]), (true, true, [false, false])] {
+            let b = [("w.js", json!([{"line": 5}]))];
+            let Some(mut r) = Run::new(&code, json!({"program": "w.js", "showAsyncStacks": !plain}), if breaks { &b } else { &[] }) else { return };
+            for k in known {
+                let at = r.next();
+                assert!(at.ends_with(" w.js:1 inner"), "{at} {breaks} {plain}");
+                let s = r.ask("stackTrace", json!({}));
+                assert_eq!(s["stackFrames"].as_array().unwrap().iter().any(|f| f["name"].as_str().unwrap().contains("outer")), k, "{breaks} {plain} {s:#}");
+                r.ask("continue", json!({}));
+            }
+        }
     }
     #[test]
     fn stops_on_errors_and_at_the_start() {

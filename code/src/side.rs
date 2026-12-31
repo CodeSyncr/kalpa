@@ -1,20 +1,26 @@
 //! What the side bar shows, the settings page and an extension's page.
-use crate::{config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Details, Extension, Found, Installed, Support}, icons::{FileIcons, file_icon, icon}, markdown, menu::Items, readme::Piece, theme::{self, Ui, ui}, workspace::*};
+use crate::{config::{self, Settings}, editor::{Editor, Event as EdEvent, Mode}, extensions::{self, Details, Extension, Found, Installed, Support}, find::Want, icons::{FileIcons, file_icon, icon}, markdown, menu::Items, readme::Piece, theme::{self, Ui, ui}, workspace::*};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{collections::HashMap, ops::Range, path::{Path, PathBuf}, rc::Rc, sync::atomic::{AtomicU64, Ordering}, time::Duration};
+use std::{collections::{HashMap, HashSet}, ops::Range, path::{Path, PathBuf}, rc::Rc, sync::atomic::{AtomicU64, Ordering}, time::Duration};
 
 /// Moves something to the Trash; nothing is ever deleted outright.
-pub fn trash(p: &Path) -> anyhow::Result<()> {
+pub fn trash(p: &Path) -> anyhow::Result<()> { trash_all(&[p]) }
+fn trash_all(all: &[impl AsRef<Path>]) -> anyhow::Result<()> {
     if Path::new("/usr/bin/trash").exists() {
-        let o = config::command("/usr/bin/trash").arg(p).output()?;
-        anyhow::ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
+        for v in all.chunks(500) {
+            let o = config::command("/usr/bin/trash").arg("-s").args(v.iter().map(|p| p.as_ref())).output()?;
+            anyhow::ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
+        }
         return Ok(());
     }
     let bin = config::home().join(".Trash");
-    let name = name_of(p);
-    let to = (0..).map(|i| bin.join(if i == 0 { name.clone() } else { format!("{name} {i}") })).find(|p| !p.exists()).unwrap();
-    Ok(std::fs::rename(p, to)?)
+    for p in all {
+        let name = name_of(p.as_ref());
+        let to = (0..).map(|i| bin.join(if i == 0 { name.clone() } else { format!("{name} {i}") })).find(|p| !p.exists()).unwrap();
+        std::fs::rename(p, to)?;
+    }
+    Ok(())
 }
 pub fn state_color(c: char, u: &Ui) -> Hsla { match c { 'U' | 'A' => u.added, 'D' | '!' => u.deleted, _ => u.modified } }
 pub fn text_button(id: impl Into<ElementId>, t: impl Into<SharedString>, main: bool, u: &Ui) -> Stateful<Div> {
@@ -30,34 +36,116 @@ fn verdict(ok: bool, u: &Ui) -> Div {
 pub fn wide(e: impl IntoElement) -> Div { div().w_full().flex().flex_col().child(e) }
 fn boxed(e: &Entity<Editor>, u: &Ui) -> Div { div().px(px(8.)).py(px(4.)).rounded(px(7.)).bg(u.input_bg).border_1().border_color(u.input_border).text_size(px(12.5)).child(e.clone()) }
 
-pub fn find_in(roots: &[PathBuf], globs: &str, re: &regex::Regex, open: &HashMap<PathBuf, String>, stop: impl Fn() -> bool) -> Result<Vec<Hit>, String> {
-    let mut out = vec![];
+/// Everything in a folder that Git doesn't ignore, by its path from there. Folders end with a slash, if they are wanted too.
+pub fn files_in(r: &Path, folders: bool) -> Vec<String> {
+    use ignore::WalkState::{Continue, Quit};
+    const MOST: usize = 100_000;
+    let (n, all) = (AtomicU64::new(0), std::sync::Mutex::new(vec![]));
+    struct Part<'a>(Vec<String>, &'a std::sync::Mutex<Vec<String>>);
+    impl Drop for Part<'_> { fn drop(&mut self) { self.1.lock().unwrap().append(&mut self.0); } }
+    ignore::WalkBuilder::new(r).hidden(false).filter_entry(|e| e.file_name() != ".git").build_parallel().run(|| {
+        let (mut mine, n) = (Part(vec![], &all), &n);
+        Box::new(move |f| {
+            let Ok(f) = f else { return Continue };
+            let dir = f.file_type().is_some_and(|t| t.is_dir());
+            if f.depth() == 0 || dir && !folders || !dir && !folders && !f.file_type().is_some_and(|t| t.is_file()) { return Continue; }
+            let mut s = f.path().strip_prefix(r).unwrap_or(f.path()).display().to_string();
+            if dir { s.push('/'); }
+            mine.0.push(s);
+            if n.fetch_add(1, Ordering::Relaxed) as usize + 1 >= MOST { Quit } else { Continue }
+        })
+    });
+    let mut v = all.into_inner().unwrap();
+    v.sort_unstable();
+    v
+}
+const HITS: usize = 5000;
+/// The files that a search looks through, in order.
+fn walk(roots: &[PathBuf], globs: &str) -> Result<impl Iterator<Item = PathBuf> + use<>, String> {
+    let mut walks = vec![];
     for r in roots {
         let mut o = ignore::overrides::OverrideBuilder::new(r);
         for g in globs.split(',').map(str::trim).filter(|g| !g.is_empty()) { o.add(g).map_err(|e| e.to_string())?; }
-        let o = o.build().map_err(|e| e.to_string())?;
-        for f in ignore::WalkBuilder::new(r).hidden(false).overrides(o).filter_entry(|e| e.file_name() != ".git").sort_by_file_path(|a, b| a.cmp(b)).build().flatten() {
-            if stop() { return Ok(vec![]); }
-            if !f.file_type().is_some_and(|t| t.is_file()) || f.metadata().is_ok_and(|m| m.len() > 8 << 20) { continue; }
-            let text = match open.get(f.path()) { Some(t) => t.clone(), None => match std::fs::read(f.path()).ok().and_then(|b| String::from_utf8(b).ok()) { Some(t) if !t.contains('\0') => t, _ => continue } };
-            for (n, l) in text.lines().enumerate() { for m in re.find_iter(l).take(20) {
-                if m.is_empty() { continue; }
-                // Show the match near the start of a narrow row.
-                let from = l[..m.start()].char_indices().rev().nth(28).map_or(0, |x| x.0);
-                let shown = l[from..].trim_start();
-                let cut = l.len() - shown.len();
-                let shown: String = shown.chars().take(240).collect();
-                out.push(Hit { path: f.path().into(), line: n, col: l[..m.start()].chars().count(), len: m.as_str().chars().count(), mark: (m.start().saturating_sub(cut).min(shown.len()))..((m.end() - cut.min(m.end())).min(shown.len())), text: shown });
-                if out.len() >= 5000 { return Ok(out); }
-            } }
-        }
+        walks.push(ignore::WalkBuilder::new(r).hidden(false).overrides(o.build().map_err(|e| e.to_string())?).filter_entry(|e| e.file_name() != ".git").sort_by_file_path(|a, b| a.cmp(b)).build());
     }
-    Ok(out)
+    Ok(walks.into_iter().flatten().flatten().filter(|f| f.file_type().is_some_and(|t| t.is_file())).map(|f| f.into_path()))
+}
+/// Does something with each file, on all cores, until it has found so many things. What comes out is the same as if
+/// they were taken one after the other.
+fn each_file<T: Send>(files: impl Iterator<Item = PathBuf>, most: usize, stop: impl Fn() -> bool + Sync, work: impl Fn(&Path) -> (usize, Option<T>) + Sync) -> Vec<T> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, PathBuf)>(512);
+    let (rx, found, n) = (std::sync::Mutex::new(rx), std::sync::Mutex::new(vec![]), std::sync::atomic::AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| loop {
+                let Ok((i, f)) = ({ let r = rx.lock().unwrap(); r.recv() }) else { return };
+                if stop() { continue; }
+                let (k, v) = work(&f);
+                n.fetch_add(k, Ordering::Relaxed);
+                if let Some(v) = v { found.lock().unwrap().push((i, v)); }
+            });
+        }
+        // Everything up to the last one handed out is looked through, so what is left out comes after all that is found.
+        for (i, f) in files.enumerate() { if stop() || n.load(Ordering::Relaxed) >= most || tx.send((i, f)).is_err() { break; } }
+        drop(tx);
+    });
+    if stop() { return vec![]; }
+    let mut v = found.into_inner().unwrap();
+    v.sort_unstable_by_key(|x| x.0);
+    v.into_iter().map(|x| x.1).collect()
+}
+pub fn find_in(roots: &[PathBuf], globs: &str, want: &Want, open: &HashMap<PathBuf, String>, stop: impl Fn() -> bool + Sync) -> Result<Vec<Hit>, String> {
+    let v = each_file(walk(roots, globs)?, HITS, stop, |f| { let v = find_one(f, want, open.get(f)); (v.len(), (!v.is_empty()).then_some(v)) });
+    Ok(v.into_iter().flatten().take(HITS).collect())
+}
+/// What a file says, if it is a text and not too big to look through.
+fn text_of(f: &Path) -> Option<String> {
+    if f.metadata().is_ok_and(|m| m.len() > 8 << 20) { return None; }
+    String::from_utf8(std::fs::read(f).ok()?).ok()
+}
+fn find_one(f: &Path, want: &Want, open: Option<&String>) -> Vec<Hit> {
+    let mut out = vec![];
+    let read;
+    let text: &str = match open { Some(t) => t, None => { read = text_of(f).unwrap_or_default(); &read } };
+    // The line that the match is in or begins in, its number, and how many there were in it so far.
+    let (mut a, mut z, mut n, mut same, mut fine) = (0, 0, 0, 0, open.is_some());
+    for m in want.each(text) {
+        // Not a text, after all.
+        if !std::mem::replace(&mut fine, true) && text.contains('\0') { return out; }
+        if m.start >= z {
+            let b = text[..m.start].rfind('\n').map_or(0, |i| i + 1);
+            n += text[a..b].bytes().filter(|b| *b == b'\n').count();
+            (a, z, same) = (b, text[b..].find('\n').map_or(text.len(), |i| b + i), 0);
+        }
+        same += 1;
+        if same > 20 { continue; }
+        let l = text[a..z].strip_suffix('\r').unwrap_or(&text[a..z]);
+        let at = (m.start - a).min(l.len())..(m.end - a).min(l.len());
+        // Show the match near the start of a narrow row.
+        let from = l[..at.start].char_indices().rev().nth(28).map_or(0, |x| x.0);
+        let shown = l[from..].trim_start();
+        let cut = l.len() - shown.len();
+        let shown: String = shown.chars().take(240).collect();
+        let mark = at.start.saturating_sub(cut).min(shown.len())..at.end.saturating_sub(cut).min(shown.len());
+        out.push(Hit { path: f.into(), line: n, col: l[..at.start].chars().count(), len: text[m].chars().count(), mark, text: shown });
+        if out.len() >= HITS { break; }
+    }
+    out
+}
+/// What became of one file when everything was to be replaced. One that is open with unsaved changes is left for its editor.
+enum Swapped { Open(PathBuf), Done(usize), Bad(PathBuf) }
+fn swap_one(f: &Path, want: &Want, with: &str, open: &HashSet<PathBuf>) -> Option<Swapped> {
+    if open.contains(f) { return Some(Swapped::Open(f.into())); }
+    let t = text_of(f)?;
+    want.each(&t).next()?;
+    if t.contains('\0') { return None; }
+    let (new, n) = want.swap(&t, with);
+    Some(if new == t || config::write_atomic(f, new.as_bytes()).is_ok() { Swapped::Done(n) } else { Swapped::Bad(f.into()) })
 }
 
 impl Workspace {
-    pub fn sidebar(&self, u: &Rc<Ui>, _: &Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Debug => self.debug_side(u, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element() }
+    pub fn sidebar(&self, u: &Rc<Ui>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Debug => self.debug_side(u, window, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element() }
     }
     pub fn head(&self, t: impl Into<SharedString>, u: &Ui) -> Div { div().flex().flex_none().items_center().gap(px(1.)).h(px(36.)).pl(px(16.)).pr(px(8.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(u.dim).child(div().flex_1().truncate().child(t.into())) }
 
@@ -207,7 +295,7 @@ impl Workspace {
         let q = self.query.read(cx).text();
         self.search_error = None;
         if q.is_empty() || self.roots.is_empty() { self.hits = Default::default(); self.searching = false; return cx.notify(); }
-        let re = match editor::pattern(&q, self.case, self.word, self.regex) { Ok(r) => r, Err(_) => { self.search_error = Some("This isn't a valid pattern".into()); return cx.notify(); } };
+        let want = match Want::new(&q, self.case, self.word, self.regex) { Ok(w) => w, Err(_) => { self.search_error = Some("This isn't a valid pattern".into()); return cx.notify(); } };
         self.searching = true;
         let globs = self.include.read(cx).text();
         let roots = self.roots.clone();
@@ -216,32 +304,91 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             bg.timer(Duration::from_millis(160)).await;
             if JOB.load(Ordering::Relaxed) != id { return; }
-            let r = bg.spawn(async move { find_in(&roots, &globs, &re, &open, || JOB.load(Ordering::Relaxed) != id) }).await;
+            let r = bg.spawn(async move { find_in(&roots, &globs, &want, &open, || JOB.load(Ordering::Relaxed) != id) }).await;
             let _ = this.update(cx, |w, cx| if w.search_job == id { w.searching = false; match r { Ok(v) => w.hits = Rc::new(v), Err(e) => w.search_error = Some(e) } cx.notify(); });
         }).detach();
         cx.notify();
     }
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let q = self.query.read(cx).text();
-        let Ok(re) = editor::pattern(&q, self.case, self.word, self.regex) else { return };
-        let (with, exact) = (self.replace.read(cx).text(), !self.regex);
+        let Ok(want) = Want::new(&self.query.read(cx).text(), self.case, self.word, self.regex) else { return };
+        let (with, roots, globs) = (self.replace.read(cx).text(), self.roots.clone(), self.include.read(cx).text());
         let mut files: Vec<PathBuf> = self.hits.iter().map(|h| h.path.clone()).collect();
         files.dedup();
-        if files.is_empty() { return; }
-        let ask = window.prompt(PromptLevel::Warning, &format!("Replace {} matches in {} files?", self.hits.len(), files.len()), Some("Files are changed on disk. Undo works only in files that are open."), &["Replace", "Cancel"], cx);
-        cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, _, cx| {
-            let (mut n, mut bad) = (0, vec![]);
-            let sub = |t: &str| if exact { re.replace_all(t, regex::NoExpand(&with)).into_owned() } else { re.replace_all(t, with.as_str()).into_owned() };
-            for f in files {
-                let ed = w.editors().into_iter().find(|e| { let b = e.read(cx).buf.borrow(); b.dirty() && b.path.as_ref() == Some(&f) });
-                // A file with unsaved changes keeps them, and isn't saved for you.
-                if let Some(e) = ed { let t = sub(&e.read(cx).text()); e.update(cx, |e, cx| e.reload(&t, cx)); e.read(cx).buf.borrow_mut().mark_unsaved(); n += 1; continue; }
-                match std::fs::read_to_string(&f).and_then(|t| config::write_atomic(&f, sub(&t).as_bytes())) { Ok(()) => n += 1, Err(_) => bad.push(name_of(&f)) }
-            }
-            w.toast(if bad.is_empty() { format!("Changed {n} files") } else { format!("Changed {n} files. These couldn't be changed: {}", bad.join(", ")) }, !bad.is_empty(), cx);
-            w.check_disk(cx);
-            w.search(cx);
-        }); }).detach();
+        if files.is_empty() || self.replacing { return; }
+        // More than the list can show: then it is done in every file that has any.
+        let all = self.hits.len() >= HITS;
+        let (ask, more) = if all { (format!("Replace all matches, more than {HITS}?"), "The list shows only the first of them. ") } else { (format!("Replace {} matches in {} files?", self.hits.len(), files.len()), "") };
+        let ask = window.prompt(PromptLevel::Warning, &ask, Some(&format!("{more}Files are changed on disk. Undo works only in files that are open.")), &["Replace", "Cancel"], cx);
+        let bg = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if ask.await != Ok(0) { return; }
+            let Ok(open) = this.update(cx, |w, cx| {
+                w.replacing = true;
+                cx.notify();
+                w.editors().iter().filter_map(|e| { let b = e.read(cx).buf.borrow(); if b.dirty() { b.path.clone() } else { None } }).collect::<HashSet<PathBuf>>()
+            }) else { return };
+            let want = std::sync::Arc::new(want);
+            let (w2, with2) = (want.clone(), with.clone());
+            let r = bg.spawn(async move {
+                let files: Box<dyn Iterator<Item = PathBuf>> = if all { Box::new(walk(&roots, &globs).ok()?) } else { Box::new(files.into_iter()) };
+                Some(each_file(files, usize::MAX, || false, |f| (0, swap_one(f, &w2, &with2, &open))))
+            }).await.unwrap_or_default();
+            let _ = this.update(cx, |w, cx| {
+                w.replacing = false;
+                let (mut n, mut files, mut bad) = (0, 0, vec![]);
+                for s in r { match s {
+                    // It keeps its other changes, and isn't saved for you.
+                    Swapped::Open(p) => if let Some(e) = w.editors().into_iter().find(|e| e.read(cx).buf.borrow().path.as_ref() == Some(&p)) {
+                        let (t, k) = want.swap(&e.read(cx).text(), &with);
+                        if k > 0 { e.update(cx, |e, cx| e.reload(&t, cx)); e.read(cx).buf.borrow_mut().mark_unsaved(); (n, files) = (n + k, files + 1); }
+                    },
+                    Swapped::Done(k) => (n, files) = (n + k, files + 1),
+                    Swapped::Bad(p) => bad.push(name_of(&p)),
+                } }
+                let more = bad.len().saturating_sub(5);
+                bad.truncate(5);
+                w.toast(format!("Replaced {n} matches in {files} files{}", if bad.is_empty() { String::new() } else { format!(". These couldn't be changed: {}{}", bad.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) }), !bad.is_empty(), cx);
+                w.check_disk(cx);
+                w.search(cx);
+            });
+        }).detach();
+    }
+    /// What the language tools and tasks found, the files with the worst first. Hints are only shown in the text.
+    pub fn problems(&self, u: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let mut files: Vec<(u64, PathBuf, usize)> = self.diags.iter().filter_map(|(p, d)| { let d = d.iter().map(|d| d.severity).filter(|s| *s < 4); Some((d.clone().min()?, p.clone(), d.count())) }).collect();
+        if files.is_empty() { return div().px(px(16.)).py(px(8.)).text_size(px(12.5)).text_color(u.dim).child("No problems found in open files").into_any_element(); }
+        files.sort_unstable();
+        // One row for each file, then its problems.
+        let mut rows: Vec<(usize, Option<usize>)> = vec![];
+        for (k, (_, p, _)) in files.iter().enumerate() {
+            rows.push((k, None));
+            if self.folded.contains(p) { continue; }
+            let d = &self.diags[p];
+            let mut of: Vec<usize> = (0..d.len()).filter(|i| d[*i].severity < 4).collect();
+            of.sort_by_key(|i| (d[*i].severity, d[*i].start));
+            rows.extend(of.into_iter().map(|i| (k, Some(i))));
+        }
+        uniform_list("problems", rows.len(), cx.processor(move |w: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); r.filter_map(|i| {
+            let (k, at) = *rows.get(i)?;
+            let (_, p, n) = files.get(k)?.clone();
+            let base = div().id(("problem", i)).flex().items_center().h(px(23.)).mx(px(8.)).px(px(5.)).rounded(px(5.)).text_size(px(12.5)).hover(|s| s.bg(u.hover));
+            let Some(x) = at else {
+                let name = name_of(&p);
+                return Some(base.gap(px(5.)).child(icon(if w.folded.contains(&p) { "chevron-right" } else { "chevron-down" }, 14., u.dim)).child(file_icon(cx, &name, None)).child(div().flex_none().child(SharedString::from(name))).child(div().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(SharedString::from(w.relative(p.parent().unwrap_or(&p))))).child(badge(n, &u))
+                    .on_click(cx.listener(move |w, _, _, cx| { if !w.folded.remove(&p) { w.folded.insert(p.clone()); } cx.notify(); })));
+            };
+            let x = w.diags.get(&p)?.get(x)?;
+            let (at, m) = (x.start, x.message.clone());
+            let (ic, c) = match x.severity { 1 => ("error", u.error), 2 => ("warning", u.warn), _ => ("info", u.info) };
+            Some(base.gap(px(7.)).pl(px(28.)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(m.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [Ln {}, Col {}]", x.source, at.0 + 1, at.1 + 1))))
+                .on_mouse_down(MouseButton::Right, { let p = p.clone(); cx.listener(move |w, e: &MouseDownEvent, window, cx| {
+                    let (p, q, t) = (p.clone(), p.clone(), m.clone());
+                    let i = Items::default().add("Go to Problem", move |w, window, cx| { w.open(&p, Some(at), true, window, cx); }).copy("Copy Message", m.clone()).line()
+                        .add("Fix with Claude", move |w, window, cx| { let t = format!("Fix this problem in @{} at line {}: {t}", w.relative(&q), at.0 + 1); w.ask_claude(t, window, cx) });
+                    w.open_menu(e.position, i, window, cx);
+                }) })
+                .on_click(cx.listener(move |w, _, window, cx| { w.open(&p, Some(at), true, window, cx); })))
+        }).map(wide).collect::<Vec<_>>() })).size_full().into_any_element()
     }
     fn search_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let flag = |id: &'static str, ic: &'static str, t: &'static str, on: bool| button(id, ic, t, u).p(px(2.)).when(on, |d| d.bg(u.accent.opacity(0.25)));
@@ -265,7 +412,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, e: &ClickEvent, window, cx| { let (a, z) = ((h.line, h.col), h.len); if let Some(e) = w.open(&h.path, Some(a), e.click_count() < 2, window, cx) { e.update(cx, |e, cx| { let s = e.buf.borrow().at(a.0, a.1); e.go_to_range(s..s + z, cx) }); } }))
             })
         }).map(wide).collect::<Vec<_>>() })).size_full();
-        let note = if let Some(e) = &self.search_error { e.clone() } else if self.searching { "Searching…".into() } else if self.query.read(cx).text().is_empty() { String::new() } else if files == 0 { "Nothing found".into() } else { format!("{}{} results in {files} files", self.hits.len(), if self.hits.len() >= 5000 { "+" } else { "" }) };
+        let note = if let Some(e) = &self.search_error { e.clone() } else if self.replacing { "Replacing…".into() } else if self.searching { "Searching…".into() } else if self.query.read(cx).text().is_empty() { String::new() } else if files == 0 { "Nothing found".into() } else { format!("{}{} results in {files} files", self.hits.len(), if self.hits.len() >= 5000 { "+" } else { "" }) };
         div().size_full().flex().flex_col().child(self.head("Search", u))
             .child(div().flex().flex_col().gap(px(6.)).px(px(12.)).pb(px(8.))
                 .child(boxed(&self.query, u).flex().items_center().gap(px(1.)).child(div().flex_1()).child(flag("fc", "case-sensitive", "Match case", self.case).on_click(cx.listener(|w, _, _, cx| { w.case = !w.case; w.search(cx) }))).child(flag("fw", "whole-word", "Whole word", self.word).on_click(cx.listener(|w, _, _, cx| { w.word = !w.word; w.search(cx) }))).child(flag("fr", "regex", "Regular expression", self.regex).on_click(cx.listener(|w, _, _, cx| { w.regex = !w.regex; w.search(cx) }))))
@@ -288,36 +435,42 @@ impl Workspace {
         let ask = window.prompt(PromptLevel::Info, "Nothing is staged. Commit every change?", Some(&if n == 1 { "1 file will be committed.".to_string() } else { format!("{n} files will be committed.") }), &["Commit All", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, window, cx| w.git_do(vec!["add".into(), "-A".into()], Some(go), window, cx)); }).detach();
     }
-    fn discard(&mut self, v: Vec<(PathBuf, char)>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.git.as_ref().map(|g| g.repo.clone()) else { return };
+    fn discard(&mut self, mut v: Vec<(PathBuf, char)>, window: &mut Window, cx: &mut Context<Self>) {
+        // Git gives nothing back as long as one of the files has conflicts.
+        if v.len() > 1 { v.retain(|x| x.1 != '!'); }
+        if v.is_empty() { return self.toast("These files have conflicts. Choose a side for each of them first.", false, cx); }
         let what = if v.len() == 1 { format!("Discard the changes in {}?", name_of(&v[0].0)) } else { format!("Discard the changes in {} files?", v.len()) };
         let ask = window.prompt(PromptLevel::Warning, &what, Some("Changes to tracked files can't be brought back. New files go to the Trash."), &["Discard", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) {
-            let r = cx.background_spawn(async move { for (p, c) in v { if c == 'U' { trash(&p)? } else { crate::git::run(&repo, &["restore", "--", &p.to_string_lossy()])?; } } anyhow::Ok(()) }).await;
-            let _ = this.update(cx, |w, cx| { if let Err(e) = r { w.toast(e.to_string(), true, cx); } w.check_disk(cx); w.refresh_git(cx); w.redo_hunks(cx); });
+            let _ = this.update_in(cx, |w, window, cx| w.git_work(true, move |repo| {
+                let part = |new: bool| v.iter().filter(|x| (x.1 == 'U') == new).map(|x| x.0.clone()).collect::<Vec<_>>();
+                trash_all(&part(true))?;
+                crate::git::run_on(repo, &["restore"], &part(false))
+            }, None, window, cx));
         }).detach();
     }
     fn git_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> AnyElement {
         let Some(g) = &self.git else {
             let any = !self.roots.is_empty();
+            if any && self.git_of.as_ref() != Some(&self.roots) { return div().size_full().flex().flex_col().child(self.head("Source control", u)).child(div().px(px(16.)).text_color(u.dim).child("Reading changes…")).into_any_element(); }
             return div().size_full().flex().flex_col().child(self.head("Source control", u)).child(div().px(px(16.)).flex().flex_col().gap(px(12.)).child(div().text_color(u.dim).child(if any { "This folder isn't in a git repository." } else { "Open a folder to see its changes." })).when(any, |d| d.child(text_button("gi", "Initialize Repository", true, u).on_click(cx.listener(|w, _, _, cx| { if let Err(e) = crate::git::run(&w.roots[0], &["init"]) { w.toast(e.to_string(), true, cx); } w.refresh_git(cx); })))).child(text_button("gc", "Clone Repository…", !any, u).on_click(cx.listener(|w, _, window, cx| w.ask_clone(window, cx))))).into_any_element();
         };
-        let mut rows: Vec<(u8, PathBuf, char, usize)> = vec![];
-        if !g.staged.is_empty() { rows.push((0, PathBuf::new(), ' ', g.staged.len())); rows.extend(g.staged.iter().map(|(p, c)| (1, p.clone(), *c, 0))); }
-        rows.push((2, PathBuf::new(), ' ', g.changes.len()));
-        rows.extend(g.changes.iter().map(|(p, c)| (3, p.clone(), *c, 0)));
         let clean = g.staged.is_empty() && g.changes.is_empty();
-        let list = uniform_list("changes", rows.len(), cx.processor(move |_: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); r.filter_map(|i| {
-            let (k, p, c, n) = rows.get(i)?.clone();
+        // First what is staged, if anything is, then the other changes, each under a heading.
+        let top = if g.staged.is_empty() { 0 } else { g.staged.len() + 1 };
+        let list = uniform_list("changes", top + 1 + g.changes.len(), cx.processor(move |w: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); let Some(g) = &w.git else { return vec![] }; r.filter_map(|i| {
+            let staged = i < top;
+            let (all, at) = if staged { (&g.staged, i) } else { (&g.changes, i - top) };
+            let n = all.len();
             let base = div().id(("change", i)).group("ch").flex().items_center().gap(px(5.)).h(px(24.)).mx(px(5.)).px(px(7.)).rounded(px(5.)).text_size(px(12.5));
-            let f = p.to_string_lossy().into_owned();
             let hid = |d: Stateful<Div>| div().opacity(0.).group_hover("ch", |s| s.opacity(1.)).child(d.p(px(2.)));
-            Some(match k {
-                0 => base.font_weight(FontWeight::MEDIUM).child("Staged").child(div().flex_1()).child(hid(button("ua", "remove", "Unstage all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.git_do(vec!["reset".into(), "-q".into()], None, window, cx)))).child(badge(n, &u)),
-                2 => base.font_weight(FontWeight::MEDIUM).child("Changes").child(div().flex_1()).child(hid(button("da", "discard", "Discard all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| if let Some(v) = w.git.as_ref().map(|g| g.changes.clone()).filter(|v| !v.is_empty()) { w.discard(v, window, cx) }))).child(hid(button("sa", "add", "Stage all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.git_do(vec!["add".into(), "-A".into()], None, window, cx)))).child(badge(n, &u)),
+            Some(match at {
+                0 if staged => base.font_weight(FontWeight::MEDIUM).child("Staged").child(div().flex_1()).child(hid(button("ua", "remove", "Unstage all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.git_do(vec!["reset".into(), "-q".into()], None, window, cx)))).child(pill(n.to_string(), &u)),
+                0 => base.font_weight(FontWeight::MEDIUM).child("Changes").child(div().flex_1()).child(hid(button("da", "discard", "Discard all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| if let Some(v) = w.git.as_ref().map(|g| g.changes.clone()).filter(|v| !v.is_empty()) { w.discard(v, window, cx) }))).child(hid(button("sa", "add", "Stage all", &u)).on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.git_do(vec!["add".into(), "-A".into()], None, window, cx)))).child(pill(n.to_string(), &u)),
                 _ => {
-                    let staged = k == 1;
-                    let name = name_of(&p);
+                    let (p, c) = all.get(at - 1)?.clone();
+                    let (f, name) = (p.to_string_lossy().into_owned(), name_of(&p));
+                    let dir = p.parent().and_then(|d| d.strip_prefix(&g.repo).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
                     let (f2, p2, p4) = (f.clone(), p.clone(), p.clone());
                     let (f3, p3) = (f.clone(), p.clone());
                     let base = base.on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| {
@@ -328,10 +481,12 @@ impl Workspace {
                         let m = w.path_items(m, &p3);
                         w.open_menu(e.position, m, window, cx);
                     }));
-                    base.hover(|s| s.bg(u.hover)).child(file_icon(cx, &name, None)).child(div().flex_none().max_w(px(190.)).truncate().when(c == 'D', |d| d.line_through()).child(SharedString::from(name))).child(div().flex_1().min_w_0())
-                        .when(!staged, |d| d.child(hid(button("d", "discard", "Discard", &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.discard(vec![(p2.clone(), c)], window, cx) })))))
-                        .child(hid(button("s", if staged { "remove" } else { "add" }, if staged { "Unstage" } else { "Stage" }, &u).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); if staged { w.git_do(vec!["reset".into(), "-q".into(), "--".into(), f2.clone()], None, window, cx) } else { w.stage(&p4, c, window, cx) } }))))
-                        .child(div().flex_none().w(px(14.)).text_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(state_color(c, &u)).child(c.to_string())).on_click(cx.listener(move |w, _, window, cx| w.open_diff(&p, staged, window, cx)))
+                    // The buttons lie over the end of the text, so that they take no room until they are wanted.
+                    let acts = div().absolute().right(px(24.)).top_0().h_full().opacity(0.).group_hover("ch", |s| s.opacity(1.)).bg(u.side_bg).child(div().h_full().flex().items_center().gap(px(5.)).pl(px(5.)).bg(u.hover)
+                        .when(!staged, |d| d.child(button("d", "discard", "Discard", &u).p(px(2.)).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.discard(vec![(p2.clone(), c)], window, cx) }))))
+                        .child(button("s", if staged { "remove" } else { "add" }, if staged { "Unstage" } else { "Stage" }, &u).p(px(2.)).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); if staged { w.git_do(vec!["reset".into(), "-q".into(), "--".into(), f2.clone()], None, window, cx) } else { w.stage(&p4, c, window, cx) } }))));
+                    base.relative().hover(|s| s.bg(u.hover)).child(file_icon(cx, &name, None)).child(div().min_w_0().truncate().when(c == 'D', |d| d.line_through()).child(SharedString::from(name))).child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(u.dim).child(SharedString::from(dir)))
+                        .child(div().flex_none().w(px(14.)).text_center().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(state_color(c, &u)).child(c.to_string())).child(acts).on_click(cx.listener(move |w, _, window, cx| w.open_diff(&p, staged, window, cx)))
                 }
             })
         }).map(wide).collect::<Vec<_>>() })).size_full();
@@ -342,7 +497,7 @@ impl Workspace {
                 .child(button("gm", "ellipsis", "More", u).on_click(cx.listener(|w, e: &ClickEvent, window, cx| w.git_menu(e.position(), window, cx)))))
             .child(self.past_tabs(u, cx)).when_some(doing, |d, x| d.child(self.doing_view(x, u, cx)))
             .map(|d| if view != crate::history::View::Changes { d.child(div().flex_1().min_h_0().child(self.past_list(u, cx))) } else { d
-                .child(div().flex().flex_col().gap(px(7.)).px(px(12.)).pb(px(10.)).child(boxed(&self.commit, u)).child(div().flex().gap(px(1.)).child(text_button("cm", if self.git_busy { "Working…" } else { "Commit" }, true, u).flex_1().rounded_r(px(0.)).when(clean, |d| d.opacity(0.5)).on_click(cx.listener(|w, _, window, cx| if !w.git_busy { w.do_commit(window, cx) })))
+                .child(div().flex().flex_col().gap(px(7.)).px(px(12.)).pb(px(10.)).child(boxed(&self.commit, u)).child(div().flex().gap(px(1.)).child(text_button("cm", if self.git_busy > 0 { "Working…" } else { "Commit" }, true, u).flex_1().rounded_r(px(0.)).when(clean, |d| d.opacity(0.5)).on_click(cx.listener(|w, _, window, cx| if w.git_busy == 0 { w.do_commit(window, cx) })))
                     .child(div().id("cmore").flex().items_center().justify_center().w(px(26.)).h(px(28.)).rounded_r(px(7.)).bg(u.button).hover({ let h = u.button_hover; move |s| s.bg(h) }).child(icon("chevron-down", 13., u.button_fg)).tooltip(tip("More ways to commit")).on_click(cx.listener(|w, e: &ClickEvent, window, cx| w.git_menu(e.position(), window, cx))))))
                 .child(div().flex_1().min_h_0().child(list)) }).into_any_element()
     }
@@ -535,12 +690,29 @@ mod tests {
         std::fs::write(d.join("a.rs"), "fn héllo() {}\n  let x = hello;\n").unwrap();
         std::fs::write(d.join("sub/b.txt"), "Hello\n").unwrap();
         std::fs::write(d.join("bin"), b"hello\0").unwrap();
-        let re = editor::pattern("hello", false, false, false).unwrap();
+        let re = Want::new("hello", false, false, false).unwrap();
         let v = find_in(&[d.clone()], "", &re, &HashMap::new(), || false).unwrap();
         assert_eq!(v.iter().map(|h| (name_of(&h.path), h.line, h.col, &h.text[h.mark.clone()])).collect::<Vec<_>>(), vec![("a.rs".into(), 1, 10, "hello"), ("b.txt".into(), 0, 0, "Hello")]);
         assert_eq!(find_in(&[d.clone()], "*.txt", &re, &HashMap::new(), || false).unwrap().len(), 1);
         let open = HashMap::from([(d.join("a.rs"), "nothing".to_string())]);
         assert_eq!(find_in(&[d.clone()], "", &re, &open, || false).unwrap().len(), 1);
+        // Line by line, whatever the lines end with.
+        std::fs::write(d.join("a.rs"), "one x\r\n\r\n  x two\r\nx\r\n").unwrap();
+        let at = |q: &str| find_in(&[d.clone()], "a.rs", &Want::new(q, true, false, true).unwrap(), &HashMap::new(), || false).unwrap().iter().map(|h| (h.line, h.col, h.len)).collect::<Vec<_>>();
+        assert_eq!((at("x$"), at("^x"), at(r"x\s+x"), at("x|w*")), (vec![(0, 4, 1), (3, 0, 1)], vec![(3, 0, 1)], vec![], vec![(0, 4, 1), (2, 2, 1), (2, 5, 1), (3, 0, 1)]));
+        // As many as can be shown, from the start and in order.
+        for i in 0..60 { std::fs::write(d.join(format!("sub/{i:02}.txt")), "y\n".repeat(100)).unwrap(); }
+        let v = find_in(&[d.clone()], "", &Want::new("y", false, false, false).unwrap(), &HashMap::new(), || false).unwrap();
+        assert_eq!((v.len(), name_of(&v[0].path), v[199].line, name_of(&v[4999].path)), (5000, "00.txt".into(), 99, "49.txt".into()));
+        // A pattern that names a line end goes over it.
+        assert_eq!(find_in(&[d.clone()], "a.rs", &Want::new(r"x\r\n", true, false, true).unwrap(), &HashMap::new(), || false).unwrap().iter().map(|h| (h.line, h.col, h.len, h.mark.clone(), &*h.text)).collect::<Vec<_>>(), [(0, 4, 3, 4..5, "one x"), (3, 0, 3, 0..1, "x")]);
+        assert_eq!((files_in(&d, false).len(), &files_in(&d, true)[63..]), (63, &["sub/b.txt".to_string()][..]));
+        // All of it is replaced, not only what can be shown, and only in texts. What is open is left alone.
+        let (want, open) = (Want::new("(Y)|hello", false, false, true).unwrap(), HashSet::from([d.join("sub/07.txt")]));
+        let v = each_file(walk(&[d.clone()], "").unwrap(), usize::MAX, || false, |f| (0, swap_one(f, &want, "$1!", &open)));
+        assert_eq!((v.iter().map(|s| if let Swapped::Done(n) = s { *n } else { 0 }).sum::<usize>(), v.iter().filter(|s| matches!(s, Swapped::Open(_))).count(), v.len()), (5901, 1, 61));
+        let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+        assert_eq!((read("sub/59.txt"), read("sub/07.txt"), read("bin"), read("sub/b.txt")), ("y!\n".repeat(100).into_bytes(), "y\n".repeat(100).into_bytes(), b"hello\0".to_vec(), b"!\n".to_vec()));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

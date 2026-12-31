@@ -2,7 +2,7 @@
 use crate::config;
 use futures::channel::{mpsc, oneshot};
 use serde_json::{Value, json};
-use std::{cell::Cell, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
 #[derive(Clone, Debug)]
 pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String, /// The server it came from, and its own words, which that server needs to offer fixes.
@@ -12,12 +12,13 @@ pub enum Note { Diagnostics(&'static str, PathBuf, Vec<Diag>), Edit(Value), Stat
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
 enum Out { Ready(std::sync::mpsc::Sender<Value>), Waiting(std::sync::mpsc::Sender<Value>, Vec<Value>) }
 
-pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, child: Mutex<Child>, loading: Arc<AtomicBool>, caps: Arc<Mutex<Value>> }
+pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, /// The version of each open file that it has.
+    told: RefCell<HashMap<PathBuf, u64>>, child: Mutex<Child>, loading: Arc<AtomicBool>, caps: Arc<Mutex<Value>> }
 
 /// Stands in for a result when the server dropped the question because something changed under it.
 pub const ASK_AGAIN: &str = "ask again";
-/// ContentModified and ServerCancelled.
-fn dropped(m: &Value) -> bool { matches!(m["error"]["code"].as_i64(), Some(-32801 | -32802)) }
+/// ServerCancelled, ContentModified and RequestCancelled.
+fn dropped(m: &Value) -> bool { matches!(m["error"]["code"].as_i64(), Some(-32802..=-32800)) }
 /// Whether this progress is the server getting ready, and not a check that runs after a save.
 fn readies(token: &str) -> bool { !token.contains("flycheck") }
 
@@ -53,6 +54,18 @@ fn settings(name: &str, section: &str) -> Value {
 }
 /// Works beside a file's main server.
 pub fn helps(name: &str) -> bool { name == "ruff" }
+/// Whether a file means anything to a server, so that all that a build writes doesn't keep it busy.
+/// What has no ending may be a folder that is gone.
+pub fn minds(name: &str, p: &Path) -> bool {
+    let Some(e) = p.extension().and_then(|e| e.to_str()).filter(|e| !e.bytes().all(|b| b.is_ascii_digit())) else { return true };
+    match name {
+        "gopls" => matches!(e, "go" | "mod" | "sum" | "work" | "s" | "h" | "c"),
+        "rust-analyzer" => matches!(e, "rs" | "toml" | "lock"),
+        "typescript" => matches!(e, "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "json"),
+        "ty" | "ruff" => matches!(e, "py" | "pyi" | "ipynb" | "toml" | "cfg" | "ini" | "pth"),
+        _ => true,
+    }
+}
 /// Says what is wrong only when asked. The others say it by themselves.
 pub fn asks_for_errors(name: &str) -> bool { name == "typescript" }
 
@@ -193,8 +206,10 @@ impl Server {
             crate::output::say("Language servers", &format!("{name} stopped"));
             let _ = notes.unbounded_send(Note::Gone(name));
         });
-        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), child: Mutex::new(child), loading, caps }))
+        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), told: Default::default(), child: Mutex::new(child), loading, caps }))
     }
+    /// Whether a version of an open file is one it wasn't told of yet. From now on it was.
+    pub fn news(&self, p: &Path, version: u64) -> bool { self.told.borrow_mut().insert(p.into(), version) != Some(version) }
     /// Not ready yet: until then it may answer with nothing.
     pub fn loading(&self) -> bool { self.loading.load(Ordering::Relaxed) }
     /// Whether it does something, by its name in the protocol. Not known until it has started.
@@ -213,13 +228,17 @@ impl Server {
         match &mut *self.out.lock().unwrap() { Out::Ready(t) => { let _ = t.send(v); } Out::Waiting(_, q) => q.push(v) }
     }
     pub fn notify(&self, method: &str, params: Value) { self.send(json!({"jsonrpc":"2.0","method":method,"params":params})); }
-    pub fn request(&self, method: &str, params: Value) -> oneshot::Receiver<Value> {
+    pub fn request(&self, method: &str, params: Value) -> oneshot::Receiver<Value> { self.call(method, params).1 }
+    /// Takes a question back. Whoever waits for the answer hears at once that there won't be one.
+    pub fn cancel(&self, id: i64) { if self.pending.lock().unwrap().remove(&id).is_some() { self.notify("$/cancelRequest", json!({"id":id})); } }
+    /// Asks, and gives the number to take it back by.
+    pub fn call(&self, method: &str, params: Value) -> (i64, oneshot::Receiver<Value>) {
         let id = self.next.get();
         self.next.set(id + 1);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
-        rx
+        (id, rx)
     }
 }
 impl Drop for Server { fn drop(&mut self) { if let Ok(c) = self.child.get_mut() { let _ = c.kill(); let _ = c.wait(); } } }

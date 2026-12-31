@@ -770,7 +770,7 @@ impl Claude {
     fn text_at(&self, cx: &App) -> (String, usize) { let e = self.input.read(cx); (e.text(), e.sels.last().map_or(0, |s| s.head)) }
     fn load_files(&mut self, cx: &mut Context<Self>) {
         let cwd = self.cwd.clone();
-        let work = cx.background_spawn(async move { ignore::WalkBuilder::new(&cwd).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten().filter(|f| f.depth() > 0).take(100_000).map(|f| { let mut s = f.path().strip_prefix(&cwd).unwrap_or(f.path()).display().to_string(); if f.file_type().is_some_and(|t| t.is_dir()) { s.push('/'); } s }).collect::<Vec<_>>() });
+        let work = cx.background_spawn(async move { crate::side::files_in(&cwd, true) });
         cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |c, cx| { c.files = Some(Rc::new(v)); cx.notify(); }); }).detach();
     }
     pub fn entries(&self, cx: &App) -> Vec<Entry> {
@@ -808,9 +808,11 @@ impl Claude {
             Some(Pop::Files) => {
                 let (t, at) = self.text_at(cx);
                 let q = mention(&t, at).map_or(String::new(), |m| m.1.to_lowercase());
-                let mut v: Vec<(i32, &String)> = self.files.iter().flat_map(|f| f.iter()).filter_map(|f| Some((if q.is_empty() { -(f.len() as i32) } else { crate::editor::fuzzy(&q, &f.to_lowercase())? }, f))).collect();
-                v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())));
-                v.into_iter().take(40).map(|(_, f)| { let p = f.trim_end_matches('/'); let (d, n) = p.rsplit_once('/').unwrap_or(("", p)); e(if f.ends_with('/') { "folder" } else { "file" }, n, d, false, Do::File(f.clone())) }).collect()
+                let mut v: Vec<(i32, &String)> = self.files.iter().flat_map(|f| f.iter()).filter_map(|f| Some((if q.is_empty() { -(f.len() as i32) } else { crate::editor::fuzzy(&q, f)? }, f))).collect();
+                let by = |a: &(i32, &String), b: &(i32, &String)| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1));
+                if v.len() > 40 { v.select_nth_unstable_by(40, by); v.truncate(40); }
+                v.sort_by(by);
+                v.into_iter().map(|(_, f)| { let p = f.trim_end_matches('/'); let (d, n) = p.rsplit_once('/').unwrap_or(("", p)); e(if f.ends_with('/') { "folder" } else { "file" }, n, d, false, Do::File(f.clone())) }).collect()
             }
             Some(Pop::Sessions) => {
                 let q = self.find.read(cx).text().to_lowercase();

@@ -18,11 +18,12 @@ start needs right-click ▸ Open.
 ## What works
 
 - **Workspaces:** one or several folders, `.code-workspace` files, session restore, recent folders.
-- **Editing:** several cursors, folding, find and replace, minimap, split editors, colours for about 260 languages.
+- **Editing:** several cursors, folding, minimap, split editors, colours for about 260 languages. Find and replace, in one file or
+  in all of them, take patterns and `$1`, `\n` or `\u$1` in the replacement as in VS Code.
 - **Claude Code:** a panel that drives the `claude` program you have, laid out like Claude's own extension. You
   approve each edit, or only some of its changes, and can review and undo everything a conversation changed.
   Conversations open side by side in tabs (⇧⌘Esc) and can be renamed, grouped and archived. One that is open in several windows stays the same in all of them. `/` lists commands, models and modes; `@` and ⌥K mention files.
-- **Languages:** suggestions with imports, errors, go to definition, references, rename, quick fixes and parameter hints,
+- **Languages:** suggestions with imports, errors, go to definition or to a name anywhere (⌘T), references, rename, quick fixes and parameter hints,
   from rust-analyzer, gopls, clangd and others when they are on the Mac. For TypeScript, JavaScript, Python and HTML the app
   offers to download the tool. CSS, SCSS and Less have suggestions built in, but no error checking.
 - **Git:** status, stage, commit, amend, undo, branches, pull, push, stash and clone. History of a branch, every branch or one
@@ -33,8 +34,8 @@ start needs right-click ▸ Open.
   a click beside the line number sets a breakpoint, and a right-click there adds a condition or a log message. F10 steps over,
   F11 into and ⇧F11 out (macOS uses F11 for Show Desktop until that is turned off in its settings). Rust, C, C++ and Swift need
   Xcode's command line tools; for Go and Python the app offers to download a debugger.
-  JavaScript and TypeScript run in your own Node or Deno, and nothing more is needed. Web pages, Bun and worker
-  threads can't be debugged yet.
+  JavaScript and TypeScript run in your own Node or Deno, and nothing more is needed. Breakpoints also work in what Vite,
+  webpack or Next.js makes of a file. Web pages, Bun and worker threads can't be debugged yet.
 - **Tasks** from `.vscode/tasks.json` or a `.code-workspace` file, and ones found in Cargo, Go, Swift, make and npm projects.
   ⇧⌘B builds. They run in the terminal, and errors from the usual compilers go to Problems. `dependsOn`, inputs, variables,
   background tasks and `preLaunchTask` work. Tasks set to run when a folder opens don't start by themselves, and task types
@@ -43,6 +44,7 @@ start needs right-click ▸ Open.
   `when` conditions only those about the editor and terminal having the keyboard are understood; the page lists lines it can't use.
 - **Unsaved work** is copied aside as you type, and comes back after a crash or power cut, files without a name included.
 - **Terminal, search across files, command palette, settings** with VS Code's names and shortcuts.
+- **Big projects:** tried with VS Code's own source, about 22,000 files. A search through all of it takes about a second.
 
 ## Extensions
 

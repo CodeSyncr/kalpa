@@ -9,7 +9,10 @@ pub struct Item { label: String, detail: String, key: String, icon: Pic, act: Ac
 impl Item { pub fn new(label: String, detail: String, icon: Pic, act: Act) -> Self { Item { label, detail, key: String::new(), icon, act } } }
 #[derive(Clone)]
 pub enum Pic { File(String), Icon(&'static str), None }
-pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, fixed: Vec<Item>, go: Option<Go>, verb: Verb, _sub: Subscription }
+pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, fixed: Vec<Item>, go: Option<Go>, verb: Verb, all: Vec<Named>, /// What the names of the whole project were last asked for, and the question on its way.
+    asked: Option<String>, asking: Option<Task<()>>, _sub: Subscription }
+/// Something with a name, anywhere in the project.
+struct Named { name: String, up: String, path: PathBuf, at: (usize, usize), kind: u64 }
 
 /// What to do with the text that was typed.
 type Go = Rc<dyn Fn(String) -> Act>;
@@ -33,7 +36,7 @@ impl Palette {
     /// `kind` is what VS Code types into the box (`>`, `:`, `@`) or a word for a list of its own.
     pub fn open(w: &mut Workspace, kind: &str, window: &mut Window, cx: &mut Context<Workspace>) {
         let listing = kind.ends_with(' ');
-        let hint = match kind { "theme " => "Choose a color theme (↑ and ↓ preview it)", "icons " => "Choose file icons", "branch " => "Switch to a branch, or type a new name", "recent " => "Open a recent folder", "lang " => "Choose a language", _ => "Go to a file. Type > for commands, : for a line, @ for symbols" };
+        let hint = match kind { "theme " => "Choose a color theme (↑ and ↓ preview it)", "icons " => "Choose file icons", "branch " => "Switch to a branch, or type a new name", "recent " => "Open a recent folder", "lang " => "Choose a language", _ => "Go to a file. Type > for commands, : for a line, @ or # for symbols" };
         let field = cx.new(|cx| { let mut e = Editor::field(Mode::Line, hint, window, cx); if !listing && !kind.is_empty() { e.set_text(kind, cx); } e });
         let sub = cx.subscribe_in(&field, window, |w, _, e, window, cx| match e {
             EdEvent::Changed => { if let Some(p) = &mut w.palette { p.at = 0; } w.fill_palette(cx); }
@@ -46,7 +49,7 @@ impl Palette {
         window.focus(&field.read(cx).focus.clone(), cx);
         let theme = ui(cx).name.clone();
         w.close_menu(window, cx);
-        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, fixed: vec![], go: None, verb: ("", "", false), _sub: sub });
+        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, fixed: vec![], go: None, verb: ("", "", false), all: vec![], asked: None, asking: None, _sub: sub });
         if kind == "branch " && let Some(repo) = w.git.as_ref().map(|g| g.repo.clone()) {
             let work = cx.background_spawn(async move { git::run(&repo, &["branch", "--sort=-committerdate", "--format=%(refname:short)"]).unwrap_or_default() });
             cx.spawn(async move |this, cx| { let s = work.await; let _ = this.update(cx, |w, cx| { if let Some(p) = &mut w.palette { p.branches = s.lines().map(String::from).collect(); } w.fill_palette(cx); }); }).detach();
@@ -66,10 +69,7 @@ impl Workspace {
             let many = roots.len() > 1;
             let mut v = vec![];
             for r in &roots {
-                for f in ignore::WalkBuilder::new(r).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten() {
-                    if v.len() >= 100_000 { return v; }
-                    if f.file_type().is_some_and(|t| t.is_file()) { let rel = f.path().strip_prefix(r).unwrap_or(f.path()).display().to_string(); v.push((if many { format!("{}/{rel}", name_of(r)) } else { rel }, f.into_path())); }
-                }
+                for rel in crate::side::files_in(r, false) { let p = r.join(&rel); v.push((if many { format!("{}/{rel}", name_of(r)) } else { rel }, p)); }
             }
             v
         });
@@ -87,6 +87,28 @@ impl Workspace {
             walk(&v, "", &mut out);
             let _ = this.update(cx, |w, cx| { if let Some(p) = &mut w.palette { p.symbols = Some(out); } w.fill_palette(cx); });
         }).detach();
+    }
+    /// Asks the language tools for names anywhere in the project, once the typing rests.
+    fn load_named(&mut self, q: String, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.palette else { return };
+        p.asked = Some(q.clone());
+        if q.is_empty() { p.asking = None; return; }
+        p.asking = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let Ok(asks) = this.update(cx, |w, cx| {
+                for e in w.editors() { e.read(cx).sync_all(); }
+                w.running().into_iter().filter(|s| s.can("/workspaceSymbolProvider")).map(|s| s.request("workspace/symbol", json!({"query": q}))).collect::<Vec<_>>()
+            }) else { return };
+            let mut all = vec![];
+            for r in futures::future::join_all(asks).await.into_iter().flatten() { for s in r.as_array().into_iter().flatten() {
+                let (at, n) = (&s["location"]["range"]["start"], |v: &Value| v.as_u64().unwrap_or(0) as usize);
+                let Some(path) = s["location"]["uri"].as_str().and_then(lsp::from_uri) else { continue };
+                all.push(Named { name: s["name"].as_str().unwrap_or("").into(), up: s["containerName"].as_str().unwrap_or("").into(), path, at: (n(&at["line"]), n(&at["character"])), kind: s["kind"].as_u64().unwrap_or(0) });
+            } }
+            // The same order each time, whatever order they came in. Of names that are alike, types and functions are looked for most.
+            all.sort_by_cached_key(|s: &Named| (match s.kind { 5 | 10 | 11 | 23 => 0, 6 | 9 | 12 => 1, _ => 2 }, s.path.clone(), s.at));
+            let _ = this.update(cx, |w, cx| { if let Some(p) = &mut w.palette { p.all = all; p.asking = None; } w.fill_palette(cx); });
+        }));
     }
     pub fn fill_palette(&mut self, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else { return };
@@ -109,7 +131,23 @@ impl Workspace {
             }
             (_, Some('>')) => for (n, (t, a)) in crate::keys::commands().into_iter().filter(|c| c.listed).map(|c| (c.title, c.act)).enumerate() { if let Some(s) = editor::fuzzy(text[1..].trim(), t) { let key = crate::keys::shown(&*a, cx); v.push((s * 1000 - n as i32, Item { key, ..item(t.into(), String::new(), Pic::None, Rc::new(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))) })); } },
             (_, Some(':')) => { let mut n = text[1..].split([':', ',']).map(|s| s.trim().parse::<usize>().unwrap_or(0)); let (l, c) = (n.next().unwrap_or(0), n.next().unwrap_or(1)); if let Some(e) = self.editor() { let max = e.read(cx).buf.borrow().lines(); if l > 0 { v.push((0, item(format!("Go to line {}", l.min(max)), String::new(), Pic::Icon("arrow-right"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| e.go_to(l - 1, c.max(1) - 1, cx)) })))); } else { v.push((0, item(format!("Type a line number from 1 to {max}"), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } } }
-            (_, Some('@')) => match &p.symbols { None => need = 2, Some(list) => { if list.is_empty() { v.push((0, item("No symbols: this file has no language server running".into(), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } for (n, (s, up, at)) in list.iter().enumerate() { if let Some(k) = editor::fuzzy(&text[1..], s) { let at = *at; v.push((if text.len() == 1 { -(n as i32) } else { k * 1000 - n as i32 }, item(s.clone(), up.clone(), Pic::Icon("symbol-method"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| { let a = e.buf.borrow().from_lsp(at.0, at.1); let (l, c) = e.buf.borrow().pos(a); e.go_to(l, c, cx); }) })))); } } } },
+            (_, Some('@')) => match &p.symbols { None => need = 2, Some(list) => { if list.is_empty() { v.push((0, item("No symbols: this file has no language server running".into(), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } for (n, (s, up, at)) in list.iter().enumerate() { if let Some(k) = editor::fuzzy(&text[1..], s) { let (at, name) = (*at, s.clone()); v.push((if text.len() == 1 { -(n as i32) } else { k * 1000 - n as i32 }, item(s.clone(), up.clone(), Pic::Icon("symbol-method"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| e.go_to_name(at, &name, cx)) })))); } } } },
+            (_, Some('#')) => {
+                let q = text[1..].trim();
+                if p.asked.as_deref() != Some(q) { need = 3; }
+                for (n, s) in p.all.iter().enumerate() { if let Some(k) = editor::fuzzy(q, &s.name).filter(|_| !q.is_empty()) {
+                    let (path, at, name) = (s.path.clone(), s.at, s.name.clone());
+                    let pic = match s.kind { 5 | 10 | 23 | 26 => "symbol-class", 11 => "symbol-interface", 7 | 8 | 22 => "symbol-field", 13 | 14 => "symbol-variable", 2..=4 => "symbol-namespace", _ => "symbol-method" };
+                    let place = format!("{}:{}", self.relative(&s.path), s.at.0 + 1);
+                    v.push((k * 1000 - n as i32, item(s.name.clone(), if s.up.is_empty() { place } else { format!("{}  {place}", s.up) }, Pic::Icon(pic), Rc::new(move |w, window, cx| if let Some(e) = w.open(&path, None, false, window, cx) { e.update(cx, |e, cx| e.go_to_name(at, &name, cx)) }))));
+                } }
+                if v.is_empty() {
+                    let all: Vec<_> = self.running().into_iter().filter(|s| s.can("/workspaceSymbolProvider")).collect();
+                    let t = if all.is_empty() { "Open a file of the project first, so that its language tools start" } else if q.is_empty() { "Type the name of a function, a type or anything else in the project" } else if need == 3 || p.asking.is_some() { "Looking…" } else if all.iter().any(|s| s.loading()) { "Nothing found yet. The project is still loading" } else { "Nothing in the project has this name" };
+                    v.push((0, item(t.into(), String::new(), Pic::None, Rc::new(|_, _, _| {}))));
+                }
+                if need == 3 { let q = q.to_string(); self.load_named(q, cx); }
+            }
             _ => {
                 let open: Vec<PathBuf> = self.editors().iter().rev().filter_map(|e| e.read(cx).buf.borrow().path.clone()).collect();
                 // `file:12` opens at a line.
@@ -121,8 +159,11 @@ impl Workspace {
                     let s = if q.is_empty() { Some(0) } else { match editor::fuzzy(q, name) { Some(s) => Some(s + 40), None => editor::fuzzy(q, rel) } };
                     if let Some(s) = s { best.push((s + if open.contains(path) { 30 } else { 0 }, rel, path)); }
                 } }
-                best.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
-                for (n, (_, rel, path)) in best.into_iter().take(200).enumerate() { let name = name_of(path); let d = rel.strip_suffix(&name).unwrap_or("").trim_end_matches('/').to_string(); v.push((-(n as i32), item(name.clone(), d, Pic::File(name), go(path.clone())))); }
+                let by = |a: &(i32, &String, &PathBuf), b: &(i32, &String, &PathBuf)| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1));
+                // Only the first ones have to be in order.
+                if best.len() > 200 { best.select_nth_unstable_by(200, by); best.truncate(200); }
+                best.sort_by(by);
+                for (n, (_, rel, path)) in best.into_iter().enumerate() { let name = name_of(path); let d = rel.strip_suffix(&name).unwrap_or("").trim_end_matches('/').to_string(); v.push((-(n as i32), item(name.clone(), d, Pic::File(name), go(path.clone())))); }
             }
         }
         v.sort_by(|a, b| b.0.cmp(&a.0));
@@ -156,7 +197,7 @@ impl Workspace {
         let p = self.palette.as_ref()?;
         let n = p.items.len();
         let q = p.field.read(cx).text();
-        let q: Vec<char> = q.trim_start_matches(['>', '@', ':']).to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        let q: Vec<char> = q.trim_start_matches(['>', '@', ':', '#']).to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
         let list = uniform_list("palette", n, cx.processor(move |w: &mut Self, r: std::ops::Range<usize>, _, cx| {
             let u = ui(cx);
             let Some(p) = &w.palette else { return vec![] };
@@ -167,9 +208,11 @@ impl Workspace {
                 let (mut k, mut marks) = (0, vec![]);
                 for (b, c) in it.label.char_indices() { if k < q.len() && c.to_lowercase().next() == Some(q[k]) { marks.push((b..b + c.len_utf8(), HighlightStyle { color: Some(u.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })); k += 1; } }
                 if k < q.len() { marks.clear(); }
+                // Of a long path the end says the most: the file, and the line.
+                let place = it.detail.rsplit(' ').next().is_some_and(|w| w.contains('/'));
                 Some(div().id(("choice", i)).flex().items_center().gap(px(8.)).h(px(28.)).mx(px(6.)).px(px(9.)).rounded(px(6.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
                     .map(|d| match &it.icon { Pic::File(n) => d.child(file_icon(cx, n, None)), Pic::Icon(n) => d.child(icon(n, 15., u.dim)), Pic::None => d })
-                    .child(div().flex_none().max_w(px(430.)).truncate().child(StyledText::new(it.label.clone()).with_highlights(marks))).child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.detail.clone())))
+                    .child(div().flex_none().max_w(px(if place { 370. } else { 430. })).truncate().child(StyledText::new(it.label.clone()).with_highlights(marks))).child(div().flex_1().min_w_0().truncate().when(place, |d| d.text_ellipsis_start()).text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.detail.clone())))
                     .when(!it.key.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.key.clone())))).on_click(cx.listener(move |w, _, window, cx| w.pick(Some(i), window, cx))))
             }).map(|d| div().w_full().flex().flex_col().child(d)).collect()
         })).track_scroll(&p.scroll).h(px(28. * n.min(13) as f32));

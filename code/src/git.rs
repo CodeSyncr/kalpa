@@ -10,15 +10,34 @@ pub struct Status { pub repo: PathBuf, pub branch: String, /// The commit the br
     pub from: HashMap<PathBuf, PathBuf>, pub ahead: u32, pub behind: u32, pub upstream: bool, pub staged: Vec<(PathBuf, char)>, pub changes: Vec<(PathBuf, char)> }
 
 pub fn run(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let o = config::command("git").current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("LANGUAGE", "en").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0").args(args).stdin(std::process::Stdio::null()).output()?;
+    // To git a name such as [id].ts is a pattern that also fits i.ts, unless it is told otherwise.
+    let named = args.iter().position(|a| *a == "--");
+    let ask = || config::command("git").current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env("LANGUAGE", "en").env("GIT_EDITOR", "true").env("GIT_OPTIONAL_LOCKS", "0").envs(named.map(|_| ("GIT_LITERAL_PATHSPECS", "1"))).args(args).stdin(std::process::Stdio::null()).output();
+    let mut o = ask()?;
+    // A terminal or another program may be at work in the same repository for a moment.
+    for n in 1..=8 {
+        if o.status.success() || !String::from_utf8_lossy(&o.stderr).contains("index.lock': File exists") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(50 * n * n));
+        o = ask()?;
+    }
     // Questions the app asks all the time would drown out the rest.
     if matches!(args.first(), Some(&("add" | "commit" | "push" | "pull" | "reset" | "restore" | "switch" | "checkout" | "init" | "fetch" | "clone" | "stash" | "merge" | "rebase" | "cherry-pick" | "revert" | "branch" | "tag"))) && !matches!(args, ["stash", "list", ..] | ["branch", "--sort=-committerdate", ..]) {
-        crate::output::say("Git", &format!("> git {}", hide_secret(&args.join(" "))));
+        let show = named.map_or(args.len(), |i| args.len().min(i + 6));
+        let more = if show < args.len() { format!(" … and {} more", args.len() - show) } else { String::new() };
+        crate::output::say("Git", &format!("> git {}{more}", hide_secret(&args[..show].join(" "))));
         for b in [&o.stdout, &o.stderr] { let t = String::from_utf8_lossy(b); if !t.trim().is_empty() { crate::output::say("Git", &t); } }
         if !o.status.success() { crate::output::say("Git", &format!("git ended with {}", o.status)); }
     }
     if !o.status.success() { let (e, out) = (String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout)); let e = if e.trim().is_empty() || out.contains("CONFLICT") { out } else { e }; anyhow::bail!("{}", e.trim().chars().take(1500).collect::<String>()); }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+/// Runs git for these files, some hundreds at a time because a command line is only so long.
+pub fn run_on(dir: &Path, args: &[&str], files: &[PathBuf]) -> anyhow::Result<()> {
+    for v in files.chunks(500) {
+        let v: Vec<_> = v.iter().map(|p| p.to_string_lossy()).collect();
+        run(dir, &args.iter().copied().chain(["--"]).chain(v.iter().map(|x| &**x)).collect::<Vec<_>>())?;
+    }
+    Ok(())
 }
 /// A password or token inside an address isn't for the log.
 fn hide_secret(s: &str) -> String { static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new(); R.get_or_init(|| regex::Regex::new(r"://[^@/\s]+@").unwrap()).replace_all(s, "://…@").into_owned() }
@@ -72,7 +91,8 @@ impl Status {
         let mut m = HashMap::new();
         for (p, c) in self.staged.iter().chain(&self.changes) {
             m.insert(p.clone(), *c);
-            for a in p.ancestors().skip(1).take_while(|a| *a != self.repo) { m.entry(a.into()).or_insert('·'); }
+            // Whoever put a folder here did the same for those around it.
+            for a in p.ancestors().skip(1).take_while(|a| *a != self.repo) { if m.contains_key(a) { break; } m.insert(a.into(), '·'); }
         }
         m
     }
@@ -248,6 +268,31 @@ mod tests {
         assert_eq!(s.changes, vec![("/r/src/a b.rs".into(), 'M'), ("/r/x y.txt".into(), 'U')]);
         assert_eq!(s.staged, vec![("/r/new.rs".into(), 'A'), ("/r/to.rs".into(), 'R')]);
         assert_eq!(s.colors()[Path::new("/r/src")], '·');
+    }
+    #[test]
+    fn takes_names_as_they_are() {
+        let d = std::env::temp_dir().join(format!("kalpa-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = ["[id]", "i", "d"].map(|x| { let x = d.join(x); std::fs::create_dir_all(&x).unwrap(); let f = x.join("a b.ts"); std::fs::write(&f, "one").unwrap(); f });
+        for a in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "one"]] { run(&d, a).unwrap(); }
+        let changed = || { let mut v: Vec<_> = status(&d).unwrap().changes.into_iter().map(|x| x.0.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()).collect(); v.sort(); v };
+        for f in &f { std::fs::write(f, "two").unwrap(); }
+        run_on(&d, &["restore"], &f[..1]).unwrap();
+        assert_eq!(changed(), ["d", "i"]);
+        run(&d, &["add", "-A", "--", &f[0].to_string_lossy()]).unwrap();
+        assert!(status(&d).unwrap().staged.is_empty());
+        run_on(&d, &["restore"], &f).unwrap();
+        assert!(changed().is_empty());
+        assert_eq!(run(&d, &["log", "--format=%s", "--follow", "--", &f[0].to_string_lossy()]).unwrap().trim(), "one");
+        // Something else is at work here for a moment.
+        let lock = d.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(&f[1], "two").unwrap();
+        let t = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); std::fs::remove_file(lock).unwrap(); });
+        run(&d, &["add", "-A"]).unwrap();
+        t.join().unwrap();
+        assert_eq!(status(&d).unwrap().staged.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn reads_history() {

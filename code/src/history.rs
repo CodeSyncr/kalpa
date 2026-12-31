@@ -17,7 +17,7 @@ pub struct DiffView { pub path: PathBuf, pub title: String, note: String, old: S
 impl DiffView { pub fn has(&self, e: &Entity<Editor>) -> bool { self.right == *e || self.left.as_ref() == Some(e) } }
 
 #[derive(Clone)]
-enum Row { Commit(Commit), About(String), Stash(Stash), File(Touched, String, String), Note(&'static str), More }
+enum Row { Commit(Commit), About(String), Stash(Stash), File(Touched, String, String), Note(SharedString), More }
 
 /// The id of the commit a stash was made on.
 fn under(id: &str) -> String { format!("{id}^1") }
@@ -324,9 +324,13 @@ impl Workspace {
         let p = &self.past;
         let mut rows: Vec<Row> = vec![];
         let files = |rows: &mut Vec<Row>, id: &str, parent: String| match p.open.as_ref().filter(|o| o.0 == id).map(|o| &o.1) {
-            Some(None) => rows.push(Row::Note("Loading…")),
-            Some(Some(v)) if v.is_empty() => rows.push(Row::Note("No files changed")),
-            Some(Some(v)) => rows.extend(v.iter().take(2000).map(|t| Row::File(t.clone(), id.into(), parent.clone()))),
+            Some(None) => rows.push(Row::Note("Loading…".into())),
+            Some(Some(v)) if v.is_empty() => rows.push(Row::Note("No files changed".into())),
+            Some(Some(v)) => {
+                const SHOWN: usize = 2000;
+                rows.extend(v.iter().take(SHOWN).map(|t| Row::File(t.clone(), id.into(), parent.clone())));
+                if v.len() > SHOWN { rows.push(Row::Note(format!("… and {} more files", v.len() - SHOWN).into())); }
+            }
             None => {}
         };
         let now = git::now();

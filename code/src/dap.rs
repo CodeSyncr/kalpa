@@ -334,7 +334,7 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
 fn script(c: &Value, root: &Path, cwd: &Path, env: Map<String, Value>, say: &(impl Fn(String) + Sync)) -> Result<Ready, No> {
     let text = |k: &str| c[k].as_str().filter(|s| !s.is_empty());
     let list = |k: &str| -> Vec<String> { match &c[k] { Value::String(s) => s.split_whitespace().map(String::from).collect(), v => v.as_array().into_iter().flatten().map(|x| x.as_str().map_or_else(|| x.to_string(), String::from)).collect() } };
-    let mut plan = cdp::Plan { root: root.into(), maps: c["sourceMaps"] != false, skip: list("skipFiles").iter().filter(|s| !s.starts_with("<node_internals>")).map(|s| pattern(s)).collect(), ..Default::default() };
+    let mut plan = cdp::Plan { root: root.into(), maps: c["sourceMaps"] != false, plain: c["showAsyncStacks"] == false, skip: list("skipFiles").iter().filter(|s| !s.starts_with("<node_internals>")).map(|s| pattern(s)).collect(), ..Default::default() };
     let done = |plan, temp, attach| Ok(Ready { how: How::Ours(plan), kind: Kind::Js, attach, args: json!({}), temp });
     if c["request"] == "attach" {
         if !c["processId"].is_null() { return Err(No::Because("Attaching by process isn't supported. Start the program with --inspect and give its \"port\", which is 9229 unless you chose another.".into())); }

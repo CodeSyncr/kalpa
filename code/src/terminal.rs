@@ -1,9 +1,9 @@
 //! A terminal, on Alacritty's emulator.
-use crate::{config, theme::ui};
+use crate::{config, listen::Tap, theme::ui};
 use alacritty_terminal::{event::{Event as AEvent, EventListener, WindowSize}, event_loop::{EventLoop, EventLoopSender, Msg}, grid::{Dimensions, Scroll}, index::{Column, Line, Point as APoint, Side}, selection::{Selection, SelectionType}, sync::FairMutex, term::{Config, Term, TermMode, cell::Flags}, tty, vte::ansi::{self, Color as AColor, CursorShape, NamedColor}};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::{Arc, mpsc::SyncSender}, time::Duration};
 
 actions!(terminal, [TermCopy, TermPaste, TermClear, TermKeyTab, TermKeyBackTab]);
 
@@ -23,7 +23,8 @@ impl EventEmitter<Exited> for Terminal {}
 impl Drop for Terminal { fn drop(&mut self) { let _ = self.tx.send(Msg::Shutdown); } }
 
 impl Terminal {
-    pub fn open(cwd: &Path, run: Option<(String, Vec<String>)>, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+    /// Starts a program, or your shell. What it says goes to `copy` too.
+    pub fn open(cwd: &Path, run: Option<(String, Vec<String>)>, copy: Option<SyncSender<Vec<u8>>>, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let env = config::shell_env();
         let (program, args) = run.unwrap_or_else(|| (env.get("SHELL").cloned().unwrap_or("/bin/zsh".into()), vec!["-l".into()]));
         let title = program.rsplit('/').next().unwrap_or("shell").to_string();
@@ -39,7 +40,7 @@ impl Terminal {
         let (tx, mut rx) = mpsc::unbounded();
         let proxy = Proxy(tx);
         let term = Arc::new(FairMutex::new(Term::new(Config { scrolling_history: 5000, ..Default::default() }, &size, proxy.clone())));
-        let ev = EventLoop::new(term.clone(), proxy, pty, true, false)?;
+        let ev = EventLoop::new(term.clone(), proxy, Tap { pty, to: copy }, true, false)?;
         let tx = ev.channel();
         ev.spawn();
         Ok(cx.new(|cx| { let pump = cx.spawn(async move |this, cx| {
@@ -71,21 +72,6 @@ impl Terminal {
     pub fn write(&self, b: Vec<u8>) { if !b.is_empty() { let _ = self.tx.send(Msg::Input(b.into())); } }
     /// Shows something of the app's own among what the program says.
     pub fn tell(&self, s: &str) { let mut p: ansi::Processor<ansi::StdSyncHandler> = ansi::Processor::new(); p.advance(&mut *self.term.lock(), s.as_bytes()); }
-    /// Everything said so far, with lines that were wrapped to fit put together again.
-    pub fn lines(&self) -> Vec<String> {
-        let t = self.term.lock();
-        let g = t.grid();
-        let (mut v, mut on) = (vec![String::new()], false);
-        for l in g.topmost_line().0..=g.bottommost_line().0 {
-            let row = &g[Line(l)];
-            if !on && !(v.len() == 1 && v[0].is_empty()) { v.push(String::new()); }
-            let s = v.last_mut().unwrap();
-            for c in 0..g.columns() { let c = &row[Column(c)]; if !c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) { s.push(c.c); } }
-            on = g.columns() > 0 && row[Column(g.columns() - 1)].flags.contains(Flags::WRAPLINE);
-            if !on { s.truncate(s.trim_end().len()); }
-        }
-        v
-    }
     pub fn send_text(&self, s: &str) { self.write(s.as_bytes().to_vec()); }
 
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

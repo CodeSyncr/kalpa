@@ -1,5 +1,5 @@
 //! One window: its folders, tabs, side bars, panel and status bar, laid out as VS Code is.
-use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, menu::{Items, Menu}, output, palette::Palette, terminal::{Exited, Terminal}, theme::{self, Ui, ui}};
+use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, menu::{Items, Menu}, output, palette::Palette, terminal::{Exited, Terminal}, theme::{self, Ui, ui}, watch};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf},
 
 actions!(kalpa, [GitHistory, GitStashes, FileHistory, GitStash, GitAmend, GitUndo, GitClone, ToggleBlame, ShowRun, DebugGo, DebugStop, DebugRestart, DebugPause, StepOver, StepInto, StepOut, ToggleBreak, PickLaunch, EditLaunch, NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
     ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, ClaudeTab, AskSelection,
-    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, PickLanguage, InstallTools, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
+    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
 /// Runs the named task, or asks which.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = kalpa, no_json)]
@@ -47,8 +47,10 @@ pub struct Workspace {
     pane: Pane, panel_open: bool, panel_h: f32, panel_s: Spring,
     right_open: bool, right_w: f32, right_s: Spring, grip: Option<Grip>,
     pub expanded: HashSet<PathBuf>, pub entries: Rc<Vec<Entry>>, pub picked: Option<PathBuf>, pub naming: Option<Naming>, pub tree_scroll: UniformListScrollHandle, tree_job: u64,
-    pub tree_focus: FocusHandle, pub replace: Entity<Editor>, pub query: Entity<Editor>, pub include: Entity<Editor>, pub case: bool, pub word: bool, pub regex: bool, pub hits: Rc<Vec<Hit>>, pub shut: HashSet<PathBuf>, pub searching: bool, pub search_job: u64, pub search_error: Option<String>,
-    pub git: Option<git::Status>, pub colors: HashMap<PathBuf, char>, pub commit: Entity<Editor>, pub git_busy: bool, pub past: crate::history::Past, pub after_commit: bool, bases: HashMap<PathBuf, Rc<str>>,
+    pub tree_focus: FocusHandle, pub replace: Entity<Editor>, pub query: Entity<Editor>, pub include: Entity<Editor>, pub case: bool, pub word: bool, pub regex: bool, pub hits: Rc<Vec<Hit>>, pub shut: HashSet<PathBuf>, pub folded: HashSet<PathBuf>, pub searching: bool, pub replacing: bool, pub search_job: u64, pub search_error: Option<String>,
+    pub git: Option<git::Status>, pub colors: HashMap<PathBuf, char>, pub commit: Entity<Editor>, /// How many git commands are at work or wait for their turn.
+    pub git_busy: usize, git_turn: Option<futures::channel::oneshot::Receiver<()>>, git_asking: Option<bool>, /// The folders that `git` is about. Until git has answered for them nothing is known.
+    pub git_of: Option<Vec<PathBuf>>, pub past: crate::history::Past, pub after_commit: bool, bases: HashMap<PathBuf, Rc<str>>,
     pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
     terms: Vec<Entity<Terminal>>, term: usize,
     pub debug: crate::debug::Debug,
@@ -56,16 +58,15 @@ pub struct Workspace {
     pub palette: Option<Palette>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
     servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     pub keeper: crate::recover::Keeper, pub keys_page: Option<crate::shortcuts::Page>, pub task_state: crate::tasks::Tasks,
-    toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<PathBuf>,
+    toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
 }
 
-fn skip(p: &Path) -> bool { p.components().any(|c| matches!(c.as_os_str().to_str(), Some("node_modules" | "target" | ".DS_Store"))) || p.components().any(|c| c.as_os_str() == ".git") && !matches!(p.file_name().and_then(|n| n.to_str()), Some("HEAD" | "index" | "ORIG_HEAD" | "FETCH_HEAD")) }
 pub fn name_of(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()) }
 
 impl Workspace {
     pub fn new(open: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = |t: &str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| Editor::field(Mode::Line, t, window, cx));
+        let field = |t: &str, window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| Editor::field(Mode::Line, t, window, cx).stop());
         let (query, include, ext_query) = (field("Search", window, cx), field("Files to include, such as src/**/*.rs", window, cx), field("Search the marketplace", window, cx));
         let replace = field("Replace with", window, cx);
         let commit = cx.new(|cx| Editor::field(Mode::Auto, "Message (Enter to commit)", window, cx));
@@ -77,7 +78,7 @@ impl Workspace {
             cx.observe_window_activation(window, |w, window, cx| { if window.is_window_active() { w.refresh_git(cx); w.check_disk(cx); } cx.notify(); }),
         ];
         let (notes, mut nrx) = mpsc::unbounded::<lsp::Note>();
-        let (watch_tx, mut wrx) = mpsc::unbounded::<PathBuf>();
+        let (watch_tx, mut wrx) = mpsc::unbounded::<watch::Stir>();
         let tasks = vec![
             cx.spawn_in(window, async move |this, cx| while let Some(n) = nrx.next().await {
                 let mut v = vec![n];
@@ -89,7 +90,17 @@ impl Workspace {
                 let mut v = vec![p];
                 cx.background_executor().timer(Duration::from_millis(180)).await;
                 while let Ok(p) = wrx.try_recv() { v.push(p); }
-                if this.update(cx, |w, cx| { let own = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".git"); if !v.iter().all(own) { w.refresh_tree(cx); w.check_disk(cx); let c: Vec<Value> = v.iter().filter(|p| !own(p)).take(500).map(|p| json!({"uri":lsp::uri(p),"type":if p.exists() { 2 } else { 3 }})).collect(); for s in w.running() { s.notify("workspace/didChangeWatchedFiles", json!({"changes":c})); } } if v.iter().any(own) { w.bases.clear(); w.redo_hunks(cx); } w.refresh_git(cx); }).is_err() { return; }
+                let (git, files) = (v.iter().any(|s| watch::of_git(&s.0)), v.iter().any(|s| !watch::of_git(&s.0)));
+                let moved = v.iter().any(|s| s.1 && !watch::of_git(&s.0));
+                // After a switch to another branch these can be thousands.
+                let fates = cx.background_spawn(async move { watch::fates(v) }).await;
+                if this.update(cx, |w, cx| {
+                    if moved { w.refresh_tree(cx); }
+                    if files { w.check_disk(cx); }
+                    if git { w.bases.clear(); w.redo_hunks(cx); }
+                    w.tell_servers(&fates, cx);
+                    w.refresh_git(cx);
+                }).is_err() { return; }
             }),
         ];
         let log = { let mut b = Buffer::new(""); b.lang = "log".into(); cx.new(|cx| { let mut e = Editor::new(Mode::Full, Rc::new(RefCell::new(b)), window, cx); e.read_only = true; e }) };
@@ -101,8 +112,8 @@ impl Workspace {
         let mut w = Workspace { focus: cx.focus_handle(), roots: vec![], file: None, groups: vec![Group::default()], group: 0, closed: vec![], side: Side::Files, side_open: true, side_w: 264., side_s: Spring::new(264., 24.), rail: Spring::new(0., 26.),
             pane: Pane::Terminal, panel_open: false, panel_h: 250., panel_s: Spring::new(0., 24.), right_open: false, right_w: 380., right_s: Spring::new(0., 24.), grip: None,
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
-            tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), searching: false, search_job: 0, search_error: None,
-            git: None, colors: Default::default(), commit, git_busy: false, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
+            tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
+            git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
             terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
@@ -138,7 +149,7 @@ impl Workspace {
     }
     fn watch(&mut self) {
         let tx = self.watch_tx.clone();
-        let Ok(mut w) = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Ok(e) = e && !matches!(e.kind, notify::EventKind::Access(_)) { for p in e.paths { if !skip(&p) { let _ = tx.unbounded_send(p); } } }) else { return };
+        let Ok(mut w) = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Ok(e) = e { for s in watch::stirs(e) { let _ = tx.unbounded_send(s); } }) else { return };
         for r in &self.roots { let _ = notify::Watcher::watch(&mut w, r, notify::RecursiveMode::Recursive); }
         self.watcher = Some(w);
     }
@@ -197,7 +208,7 @@ impl Workspace {
         let many = roots.len() > 1;
         let work = cx.background_spawn(async move {
             fn walk(d: &Path, depth: usize, open: &HashSet<PathBuf>, out: &mut Vec<Entry>) {
-                let mut v: Vec<(bool, String, PathBuf)> = std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| !matches!(e.file_name().to_str(), Some(".git" | ".DS_Store"))).map(|e| (!e.path().is_dir(), e.file_name().to_string_lossy().to_lowercase(), e.path())).collect();
+                let mut v: Vec<(bool, String, PathBuf)> = std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| !matches!(e.file_name().to_str(), Some(".git" | ".DS_Store"))).map(|e| (!e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir()), e.file_name().to_string_lossy().to_lowercase(), e.path())).collect();
                 v.sort();
                 for (file, _, path) in v { let go = !file && open.contains(&path); out.push(Entry { path: path.clone(), depth, dir: !file, root: false }); if go && depth < 60 { walk(&path, depth + 1, open, out); } }
             }
@@ -208,9 +219,28 @@ impl Workspace {
         cx.spawn(async move |this, cx| { let v = work.await; let _ = this.update(cx, |w, cx| if w.tree_job == job { w.entries = Rc::new(v); cx.notify(); }); }).detach();
     }
     pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        // In a big project this takes git a while. One at a time is enough, and once more after it if something changed meanwhile.
+        if self.git_asking.is_some() { self.git_asking = Some(true); return; }
+        self.git_asking = Some(false);
         let roots = self.roots.clone();
-        let work = cx.background_spawn(async move { roots.iter().find_map(|r| git::status(r)) });
-        cx.spawn(async move |this, cx| { let s = work.await; let _ = this.update(cx, |w, cx| if w.git != s { w.colors = s.as_ref().map(|s| s.colors()).unwrap_or_default(); let moved = w.git.as_ref().map(|g| &g.oid) != s.as_ref().map(|s| &s.oid); w.git = s; if moved { w.load_past(false, cx); if let Some(e) = w.editor() { w.blame_for(&e, cx); } } cx.notify(); }); }).detach();
+        let work = cx.background_spawn(async move {
+            let s = roots.iter().find_map(|r| git::status(r));
+            let colors = s.as_ref().map(|s| s.colors()).unwrap_or_default();
+            (roots, s, colors)
+        });
+        cx.spawn(async move |this, cx| {
+            let (roots, s, colors) = work.await;
+            let _ = this.update(cx, |w, cx| {
+                if w.git_asking.take() == Some(true) { w.refresh_git(cx); }
+                if w.git_of.as_ref() == Some(&roots) && w.git == s { return; }
+                w.git_of = Some(roots);
+                w.colors = colors;
+                let moved = w.git.as_ref().map(|g| &g.oid) != s.as_ref().map(|s| &s.oid);
+                w.git = s;
+                if moved { w.load_past(false, cx); if let Some(e) = w.editor() { w.blame_for(&e, cx); } }
+                cx.notify();
+            });
+        }).detach();
     }
     pub fn pull(&mut self, how: &[&str], window: &mut Window, cx: &mut Context<Self>) {
         self.git_do([&["pull"], how].concat().into_iter().map(String::from).collect(), Some(Rc::new(|w, _, cx| w.toast("Pulled", false, cx))), window, cx);
@@ -230,12 +260,20 @@ impl Workspace {
     }
     /// Runs a git command away from the window, and says so if it fails.
     pub fn git_do(&mut self, args: Vec<String>, done: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        // These mostly wait for the network, and nothing else has to wait for that.
+        let far = matches!(args.first().map(String::as_str), Some("push" | "pull" | "fetch"));
+        self.git_work(!far, move |repo| git::run(repo, &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ()), done, window, cx)
+    }
+    /// Does something in the repository, `in_turn` once everything asked for before it is done.
+    pub fn git_work(&mut self, in_turn: bool, what: impl FnOnce(&Path) -> anyhow::Result<()> + Send + 'static, done: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.git.as_ref().map(|g| g.repo.clone()) else { return };
-        self.git_busy = true;
-        let work = cx.background_spawn(async move { git::run(&repo, &args.iter().map(String::as_str).collect::<Vec<_>>()) });
+        self.git_busy += 1;
+        let (over, next) = futures::channel::oneshot::channel();
+        let before = if in_turn { self.git_turn.replace(next) } else { None };
+        let work = cx.background_spawn(async move { if let Some(b) = before { let _ = b.await; } let r = what(&repo); drop(over); r });
         cx.spawn_in(window, async move |this, cx| {
             let r = work.await;
-            let _ = this.update_in(cx, |w, window, cx| { w.git_busy = false; match r { Ok(_) => if let Some(d) = done { d(w, window, cx) }, Err(e) => w.git_failed(e.to_string(), window, cx) } w.bases.clear(); w.redo_hunks(cx); w.refresh_git(cx); w.load_past(false, cx); w.check_disk(cx); cx.notify(); });
+            let _ = this.update_in(cx, |w, window, cx| { w.git_busy -= 1; match r { Ok(_) => if let Some(d) = done { d(w, window, cx) }, Err(e) => w.git_failed(e.to_string(), window, cx) } w.bases.clear(); w.redo_hunks(cx); w.refresh_git(cx); w.load_past(false, cx); w.check_disk(cx); cx.notify(); });
         }).detach();
         cx.notify();
     }
@@ -412,6 +450,7 @@ impl Workspace {
         for s in e.read(cx).servers() { e.read(cx).sync(&s); s.notify("textDocument/didSave", json!({"textDocument":{"uri":lsp::uri(&path)}})); }
         if path == Settings::path() { self.reload_settings(cx); }
         if path == crate::keys::path() { crate::keys::apply(cx); cx.refresh_windows(); }
+        self.moved_breaks(e, cx);
         self.hunks_for(e, cx);
         self.refresh_git(cx);
         self.keep_safe(cx);
@@ -429,7 +468,7 @@ impl Workspace {
             let Some(p) = path else { continue };
             let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
             if now.is_none() || now == seen || dirty { continue; }
-            if let Ok(t) = std::fs::read_to_string(&p) { e.update(cx, |e, cx| e.reload(&t, cx)); self.hunks_for(&e, cx); e.read(cx).sync_all(); self.pull_errors(cx); if p == Settings::path() { self.reload_settings(cx); } if p == crate::keys::path() { crate::keys::apply(cx); } }
+            if let Ok(t) = std::fs::read_to_string(&p) { e.update(cx, |e, cx| e.reload(&t, cx)); self.moved_breaks(&e, cx); self.hunks_for(&e, cx); e.read(cx).sync_all(); self.pull_errors(cx); if p == Settings::path() { self.reload_settings(cx); } if p == crate::keys::path() { crate::keys::apply(cx); } }
         }
     }
     pub fn redo_hunks(&mut self, cx: &mut Context<Self>) { for e in self.editors() { self.hunks_for(&e, cx); } }
@@ -542,7 +581,7 @@ impl Workspace {
             let root = match root { Some(r) => r, None if marks.is_empty() || lang.starts_with('c') => top.clone(), None => return };
             let s = match self.servers.get(&(*name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root.clone()), s.clone()); s } Err(err) => { self.dead.insert(name); self.toast(err.to_string(), true, cx); continue } } };
             self.warm.remove(&root);
-            let (text, v) = { let b = e.read(cx).buf.borrow(); (b.rope.to_string(), b.version + 1) };
+            let (text, v) = { let b = e.read(cx).buf.borrow(); s.news(&path, b.version); (b.rope.to_string(), b.version + 1) };
             s.notify("textDocument/didOpen", json!({"textDocument":{"uri":lsp::uri(&path),"languageId":id,"version":v,"text":text}}));
             e.update(cx, |e, _| if lsp::helps(name) { e.helper = Some(s) } else { e.server = Some(s) });
         }
@@ -600,7 +639,7 @@ impl Workspace {
     }
     pub fn terminal_in(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) { self.start_terminal(dir, None, window, cx) }
     pub fn start_terminal(&mut self, cwd: &Path, run: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) {
-        let t = match Terminal::open(cwd, run, cx) { Ok(t) => t, Err(e) => return self.toast(format!("The terminal didn't start: {e}"), true, cx) };
+        let t = match Terminal::open(cwd, run, None, cx) { Ok(t) => t, Err(e) => return self.toast(format!("The terminal didn't start: {e}"), true, cx) };
         cx.subscribe_in(&t, window, |w, t, _: &Exited, window, cx| w.close_term(t, window, cx)).detach();
         cx.observe(&t, |_, _, cx| cx.notify()).detach();
         self.terms.push(t);
@@ -917,23 +956,14 @@ if all.is_empty() { return; }
     }
     fn panel(&self, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let debug = (self.pane == Pane::Debug).then(|| self.debug_pane(u, cx));
-        let total: usize = self.diags.values().map(Vec::len).sum();
+        let bad = (self.pane == Pane::Problems).then(|| self.problems(u, cx));
+        let total = self.diags.values().flatten().filter(|d| d.severity < 4).count();
         let t = |id: &'static str, n: &'static str, p: Pane| { let on = self.pane == p; div().id(id).relative().h_full().flex().items_center().gap(px(6.)).px(px(9.)).text_color(if on { u.text } else { u.dim }).hover(|s| s.text_color(u.text)).child(n).when(on, |d| d.child(div().absolute().left(px(9.)).right(px(9.)).bottom_0().h(px(2.)).rounded(px(1.)).bg(u.accent))).on_click(cx.listener(move |w, _, window, cx| w.show_pane(p, window, cx))) };
         let body = match self.pane {
             Pane::Terminal => match self.terms.get(self.term) { Some(t) => div().size_full().px(px(12.)).py(px(4.)).child(t.clone()).into_any_element(), None => div().into_any_element() },
             Pane::Output => div().size_full().bg(u.bg).child(self.output.clone()).into_any_element(),
             Pane::Debug => debug.unwrap_or_else(|| div().into_any_element()),
-            Pane::Problems => {
-                let mut v: Vec<_> = self.diags.iter().collect();
-                v.sort_by_key(|(p, d)| (d.iter().map(|d| d.severity).min(), (*p).clone()));
-                div().id("problems").size_full().overflow_y_scroll().px(px(8.)).text_size(px(12.5)).when(v.is_empty(), |d| d.child(div().p(px(8.)).text_color(u.dim).child("No problems found in open files")))
-                    .children(v.into_iter().take(60).enumerate().map(|(n, (p, d))| div().child(div().flex().items_center().gap(px(6.)).h(px(24.)).child(file_icon(cx, &name_of(p), None)).child(SharedString::from(name_of(p))).child(div().text_color(u.dim).text_size(px(11.5)).child(SharedString::from(self.relative(p.parent().unwrap_or(p)))))).children(d.iter().take(100).enumerate().map(|(i, x)| {
-                        let (p, at) = (p.clone(), x.start);
-                        let (ic, c) = match x.severity { 1 => ("error", u.error), 2 => ("warning", u.warn), _ => ("info", u.info) };
-                        div().id(("problem", n * 1000 + i)).on_mouse_down(MouseButton::Right, { let (m, p) = (x.message.clone(), p.clone()); cx.listener(move |w, e: &MouseDownEvent, window, cx| { let q = p.clone(); let i = Items::default().add("Go to Problem", move |w, window, cx| { w.open(&q, Some(at), true, window, cx); }).copy("Copy Message", m.clone()).line().add("Fix with Claude", { let (m, p) = (m.clone(), p.clone()); move |w, window, cx| { let t = format!("Fix this problem in @{} at line {}: {m}", w.relative(&p), at.0 + 1); w.ask_claude(t, window, cx) } }); w.open_menu(e.position, i, window, cx); }) }).flex().items_center().gap(px(7.)).h(px(22.)).pl(px(24.)).pr(px(8.)).rounded(px(5.)).hover(|s| s.bg(u.hover)).child(icon(ic, 14., c)).child(div().min_w_0().truncate().child(SharedString::from(x.message.lines().next().unwrap_or("").to_string()))).child(div().flex_none().text_color(u.dim).child(SharedString::from(format!("{} [{}, {}]", x.source, at.0 + 1, at.1 + 1))))
-                            .on_click(cx.listener(move |w, _, window, cx| { w.open(&p, Some(at), true, window, cx); }))
-                    })))).into_any_element()
-            }
+            Pane::Problems => bad.unwrap_or_else(|| div().into_any_element()),
         };
         div().size_full().flex().flex_col().bg(u.panel_bg).border_t_1().border_color(u.border)
             .child(div().flex().flex_none().items_center().h(px(34.)).px(px(6.)).text_size(px(12.5))
@@ -1003,7 +1033,8 @@ if all.is_empty() { return; }
     fn zoom(&mut self, by: f64, cx: &mut Context<Self>) { let n = if by == 0. { 13. } else { (Settings::get(cx).font_size() as f64 + by).clamp(8., 40.) }; Settings::set(cx, "editor.fontSize", json!(n)); cx.refresh_windows(); }
 }
 pub fn lang_name(l: &str) -> String { match l { "text" => "Plain Text".into(), "cpp" => "C++".into(), "csharp" => "C#".into(), "javascript" => "JavaScript".into(), "typescript" => "TypeScript".into(), "tsx" => "TypeScript JSX".into(), "jsx" => "JavaScript JSX".into(), "shellscript" => "Shell Script".into(), l if l.len() < 5 && !matches!(l, "rust" | "ruby" | "go" | "dart" | "java" | "lua" | "make" | "less" | "diff" | "zig" | "nix") => l.to_uppercase(), l => { let mut c = l.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } } }
-pub fn badge(n: usize, u: &Ui) -> Div { div().flex().items_center().justify_center().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded(px(8.)).bg(u.accent).text_color(u.button_fg).text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(if n > 99 { "99+".into() } else { n.to_string() }) }
+pub fn badge(n: usize, u: &Ui) -> Div { pill(match n { 0..1000 => n.to_string(), _ => format!("{}K{}", n / 1000, if n % 1000 > 0 { "+" } else { "" }) }, u) }
+pub fn pill(t: String, u: &Ui) -> Div { div().flex().items_center().justify_center().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded(px(8.)).bg(u.accent).text_color(u.button_fg).text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(t) }
 pub fn button(id: impl Into<ElementId>, ic: &str, t: &'static str, u: &Ui) -> Stateful<Div> { let h = u.hover; div().id(id).flex_none().p(px(4.)).rounded(px(5.)).hover(move |s| s.bg(h)).child(icon(ic, 15., u.dim)).tooltip(tip(t)) }
 
 impl Focusable for Workspace { fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() } }
@@ -1095,6 +1126,7 @@ impl Render for Workspace {
             Commands => |w, window, cx| Palette::open(w, ">", window, cx);
             GoToLine => |w, window, cx| Palette::open(w, ":", window, cx);
             GoToSymbol => |w, window, cx| Palette::open(w, "@", window, cx);
+            AllSymbols => |w, window, cx| Palette::open(w, "#", window, cx);
             PickLanguage => |w, window, cx| Palette::open(w, "lang ", window, cx);
             AskSelection => |w, window, cx| w.ask_selection(window, cx);
             PickTheme => |w, window, cx| Palette::open(w, "theme ", window, cx);
@@ -1147,5 +1179,5 @@ fn plain_keys() -> Vec<KeyBinding> {
     macro_rules! k { ($($k:literal $a:ident),* $(,)?) => { vec![$(KeyBinding::new($k, $a, None)),*] } }
     k!["shift-cmd-n" NewWindow, "cmd-o" OpenFolder, "alt-cmd-o" OpenFile, "ctrl-r" OpenRecent, "cmd-n" NewFile, "cmd-s" Save, "shift-cmd-s" SaveAs, "alt-cmd-s" SaveAll, "cmd-w" CloseTab, "shift-cmd-w" CloseWindow, "alt-cmd-t" CloseOthers, "shift-cmd-t" ReopenTab,
         "ctrl-tab" NextTab, "ctrl-shift-tab" PrevTab, "shift-cmd-]" NextTab, "shift-cmd-[" PrevTab, "alt-cmd-right" NextTab, "alt-cmd-left" PrevTab, "cmd-\\" SplitRight, "shift-cmd-e" ShowExplorer, "shift-cmd-f" ShowSearch, "ctrl-shift-g" ShowGit, "shift-cmd-x" ShowExtensions, "shift-cmd-d" ShowRun, "cmd-b" ToggleSide, "cmd-j" TogglePanel,
-        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "shift-cmd-u" ShowOutput, "shift-cmd-y" ShowDebug, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-escape" FocusClaude, "shift-cmd-escape" ClaudeTab, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-k m" PickLanguage, "cmd-k cmd-s" OpenKeys, "shift-cmd-b" BuildTask, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
+        "ctrl-`" ToggleTerminal, "ctrl-shift-`" NewTerminal, "shift-cmd-m" ShowProblems, "shift-cmd-u" ShowOutput, "shift-cmd-y" ShowDebug, "alt-cmd-b" ToggleClaude, "cmd-i" FocusClaude, "cmd-escape" FocusClaude, "shift-cmd-escape" ClaudeTab, "cmd-p" QuickOpen, "shift-cmd-p" Commands, "f1" Commands, "ctrl-g" GoToLine, "shift-cmd-o" GoToSymbol, "cmd-t" AllSymbols, "cmd-k m" PickLanguage, "cmd-k cmd-s" OpenKeys, "shift-cmd-b" BuildTask, "cmd-k cmd-t" PickTheme, "cmd-," OpenSettings, "cmd-=" ZoomIn, "cmd--" ZoomOut, "cmd-0" ZoomReset, "alt-cmd-r" RevealInFinder]
 }

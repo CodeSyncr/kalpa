@@ -36,12 +36,24 @@ pinned like the language tools. `launch.json` is read as VS Code writes it, with
 **JavaScript and TypeScript are debugged without an adapter.** The ones that exist need Node, but Node and Deno have
 a debugger built in, which speaks the Chrome DevTools Protocol. `code/src/cdp.rs` turns that into the debug adapter
 protocol, so the rest of the app sees one more adapter. Node loads a small file first (`code/assets/debug-boot.cjs`),
-which opens the debugger in the program and in each one it starts, and pauses before a module with a source map, so
-that breakpoints are there before it runs. `code/src/srcmap.rs` reads the maps. Deno waits to be told to go once it
-has loaded everything and forgets being told before, so it is told until it first stops. Not yet: web pages, Bun
-(another protocol), worker threads, and breakpoints in what Deno loads while running may come too late.
+which opens the debugger in the program and in each one it starts. What runs is often not the file itself but what a
+compiler or bundler made of it, and breakpoints have to be there before that runs. So the program is held for a moment
+before a file with breakpoints runs, and before a module whose source map names one. Without breakpoints nothing is held.
+`code/src/srcmap.rs` reads the maps. Steps pass through code that is in none of the reader's files. Who called what across
+an `await` is only remembered while there is somewhere to stop, because it makes each `await` some twenty times slower;
+`"showAsyncStacks": false` in `launch.json` turns it off. Deno waits to be told to go once it has loaded everything and
+forgets being told before, so it is told until it first stops. Not yet: web pages, Bun (another protocol) and worker threads.
 
-**Git is the installed `git` program.** Nothing here writes to a repository in any other way.
+**Git is the installed `git` program.** Nothing here writes to a repository in any other way. Files are named to it
+literally (`GIT_LITERAL_PATHSPECS`): to git `[id].ts` is a pattern that also fits `i.ts`, so discarding one would discard
+both. Actions wait for the one before them, and for a moment if another program is at work in the repository.
+
+**Finding and replacing** follow VS Code. A match stays within its line unless the pattern speaks of line ends (`\n`, `\r`
+or `\W`), or replacing `\s+$` with nothing would join lines. Replacing in all files covers every match, also those that a
+list cut at 5,000 doesn't show. In a file that is open with unsaved changes it happens in the editor and isn't saved.
+
+**What other programs change** is watched for and told to the language servers, which don't look by themselves: Git, builds,
+Claude and other editors change files all the time.
 
 **Claude Code is a native panel** that drives the installed `claude` program over its JSON protocol. Every
 edit it asks for is shown as a diff to allow or decline. It starts with the first message and is let go
@@ -62,7 +74,8 @@ answered or stopped there. If that window closes while Claude is at work, the pr
 shows the conversation. A terminal, or another app, runs its own and isn't followed.
 
 **Tasks** read `tasks.json` as VS Code writes it and run in the terminal. Problem matchers are patterns of our own
-for the usual compilers, or the file's. A task marked to run when its folder opens is not started: opening a folder
+for the usual compilers, or the file's. They read all that a task says, not the terminal, which only keeps its newest
+5,000 lines. A task marked to run when its folder opens is not started: opening a folder
 someone else made should never run its commands.
 
 **Keyboard shortcuts** use VS Code's command names and file format, so a person's own file can be brought over.
@@ -85,6 +98,9 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   when the last Rust file closes.
 - Files over 20 MB or 300,000 lines are not coloured, the same limits VS Code uses, and lines over 10,000
   characters are plain and always wrap. Drawing must never copy a whole line: a single 11 MB line once took 700 MB.
+  Far down a big file colours are a guess from the indentation until everything above has been read. A guess can be
+  wrong inside a long comment or text.
+- Lists with thousands of rows (files, matches, problems, changes) draw only the rows that show.
 - ESLint, GitLens, Prettier and other JavaScript extensions, their debuggers among them, don't work, and won't while
   this decision stands.
 - macOS asks for a password the first time a program is debugged with lldb or Delve, unless Developer mode is on

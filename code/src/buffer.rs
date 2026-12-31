@@ -2,7 +2,7 @@
 use gpui::Hsla;
 use irosashi::{Highlighter, Session, StateStack, Theme, TokenizeOptions};
 use ropey::Rope;
-use std::{collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::{Instant, SystemTime}};
+use std::{collections::{BTreeSet, HashMap}, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::{Duration, Instant, SystemTime}};
 
 /// A cursor, or a selection when its two ends differ. Offsets are in characters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +53,10 @@ pub struct Buffer {
 
 /// A line longer than this is drawn plain and always wraps: laying one out whole can take hundreds of megabytes.
 pub const LONG: usize = 10_000;
+/// Colouring a line of up to this length is always quick.
+const SHORT: usize = 1_000;
+/// How much of a very long word is looked at, at each end.
+const WORD: usize = 100;
 
 pub fn to_bytes(rope: &Rope, crlf: bool, bom: bool) -> Vec<u8> {
     let mut s = rope.to_string();
@@ -248,6 +252,8 @@ impl Buffer {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Span { pub len: u32, pub color: Hsla, pub italic: bool, pub bold: bool, pub underline: bool }
 
+/// The state at the end of a line, and its colours. A line without any stays plain.
+type Colored = (StateStack, Option<Rc<[Span]>>);
 /// Colours worked out line by line, and again only from an edit to where the state settles.
 pub struct Syntax {
     session: Session,
@@ -255,15 +261,46 @@ pub struct Syntax {
     colors: Vec<Option<Hsla>>,
     states: Vec<StateStack>,
     spans: Vec<Option<Rc<[Span]>>>,
+    /// Lines far below those, coloured by a guess until the reading gets there.
+    guessed: HashMap<usize, Colored>,
     /// Lines whose colours are out of date. Lines past `states` have never been read.
     stale: BTreeSet<usize>,
+    /// Lines longer than this stay plain. It drops in a file whose long lines are slow to colour.
+    limit: usize,
+    /// Processor time that slow lines have taken so far.
+    slow: Duration,
+}
+
+/// Leaves out the middle of words longer than any real one, and notes where and how much. Source maps and pictures
+/// in base64 are such words, and a few KB of them can keep the patterns busy for seconds.
+fn shorten(text: &mut String, cuts: &mut Vec<(usize, usize)>) {
+    let (mut out, mut at, mut kept) = (String::new(), 0, 0);
+    while at < text.len() {
+        let n = text.as_bytes()[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$')).count();
+        if n > WORD * 2 {
+            out.push_str(&text[kept..at + WORD]);
+            cuts.push((out.len(), n - WORD * 2));
+            kept = at + n - WORD;
+        }
+        at += n.max(1);
+    }
+    if kept > 0 { out.push_str(&text[kept..]); *text = out; }
+}
+
+/// Processor time this thread has used, so that a busy Mac doesn't make a line look slow.
+fn cpu() -> Duration {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // Safety: it only fills in `t`.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t); }
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
 impl Syntax {
     pub fn new(hl: &Highlighter, lang: &str, theme: Arc<Theme>) -> Option<Self> {
-        Some(Syntax { session: hl.session(lang).ok()?, theme, colors: vec![], states: vec![], spans: vec![], stale: BTreeSet::new() })
+        Some(Syntax { session: hl.session(lang).ok()?, theme, colors: vec![], states: vec![], spans: vec![], guessed: HashMap::new(), stale: BTreeSet::new(), limit: LONG, slow: Duration::ZERO })
     }
     fn edited(&mut self, line: usize, gone: usize, came: usize) {
+        self.guessed.clear();
         let n = self.states.len();
         if line >= n { return; }
         let cut = (line + 1 + gone).min(n);
@@ -278,57 +315,98 @@ impl Syntax {
     /// Colours everything up to `upto`, or stops at the deadline and gives false.
     pub fn ensure(&mut self, rope: &Rope, upto: usize, deadline: Instant) -> bool {
         let last = upto.min(rope.len_lines().saturating_sub(1));
-        let mut n = 0;
+        let mut any = false;
         loop {
             let i = self.stale.first().copied().unwrap_or(self.states.len());
             if i > last { return true; }
-            n += 1;
-            if n % 16 == 0 && Instant::now() > deadline { return false; }
-            if rope.line(i).len_bytes() > LONG {
-                let state = if i == 0 { self.session.initial_state() } else { self.states[i - 1].clone() };
-                self.stale.remove(&i);
-                if i < self.states.len() {
-                    let same = self.states[i] == state;
-                    (self.states[i], self.spans[i]) = (state, None);
-                    if !same && i + 1 < self.states.len() { self.stale.insert(i + 1); }
-                } else { self.states.push(state); self.spans.push(None); }
-                continue;
-            }
-            let mut text = rope.line(i).to_string();
-            if text.ends_with('\n') { text.pop(); }
+            if any && Instant::now() > deadline { return false; }
+            any = true;
             let state = if i == 0 { self.session.initial_state() } else { self.states[i - 1].clone() };
-            let r = self.session.tokenize_line(&text, &state, i == 0, TokenizeOptions { max_line_length: Some(10_000) });
-            let mut spans: Vec<Span> = Vec::with_capacity(r.tokens.len());
-            for t in &r.tokens {
-                if t.end <= t.start { continue; }
-                let st = self.session.style(&self.theme, t.scopes);
-                let id = st.color.unwrap_or(self.theme.default_foreground_id());
-                let ix = id.as_u32() as usize;
-                if self.colors.len() <= ix { self.colors.resize(ix + 1, None); }
-                let theme = &self.theme;
-                let color = *self.colors[ix].get_or_insert_with(|| crate::theme::parse_color(theme.color(id)).unwrap_or(gpui::white()));
-                let s = Span { len: (t.end.min(text.len()) - t.start.min(text.len())) as u32, color, italic: st.font_style.is_italic(), bold: st.font_style.is_bold(), underline: st.font_style.is_underline() };
-                match spans.last_mut() {
-                    Some(p) if (Span { len: s.len, ..*p }) == s => p.len += s.len,
-                    _ => spans.push(s),
-                }
-            }
+            let (state, spans) = self.color(rope, i, state, i >= self.states.len());
             self.stale.remove(&i);
-            let spans: Option<Rc<[Span]>> = Some(spans.into());
             if i < self.states.len() {
-                let same = self.states[i] == r.state;
-                self.states[i] = r.state;
-                self.spans[i] = spans;
+                let same = self.states[i] == state;
+                (self.states[i], self.spans[i]) = (state, spans);
                 if !same && i + 1 < self.states.len() { self.stale.insert(i + 1); }
-            } else {
-                self.states.push(r.state);
-                self.spans.push(spans);
+            } else { self.states.push(state); self.spans.push(spans); }
+        }
+    }
+    /// Colours one line that begins in some state. `new` if this is the first time the reading comes by.
+    fn color(&mut self, rope: &Rope, i: usize, state: StateStack, new: bool) -> Colored {
+        let len = rope.line(i).len_bytes();
+        if len > self.limit { return (state, None); }
+        let mut text = rope.line(i).to_string();
+        if text.ends_with('\n') { text.pop(); }
+        let from = (len > SHORT).then(cpu);
+        let mut cuts = vec![];
+        if len > WORD * 2 { shorten(&mut text, &mut cuts); }
+        // Where something in the shortened line is in the real one.
+        let real = |x: usize| { let x = x.min(text.len()); x + cuts.iter().filter(|c| c.0 <= x).map(|c| c.1).sum::<usize>() };
+        let r = self.session.tokenize_line(&text, &state, i == 0, TokenizeOptions { max_line_length: Some(LONG) });
+        let mut spans: Vec<Span> = Vec::with_capacity(r.tokens.len());
+        for t in &r.tokens {
+            if t.end <= t.start { continue; }
+            let st = self.session.style(&self.theme, t.scopes);
+            let id = st.color.unwrap_or(self.theme.default_foreground_id());
+            let ix = id.as_u32() as usize;
+            if self.colors.len() <= ix { self.colors.resize(ix + 1, None); }
+            let theme = &self.theme;
+            let color = *self.colors[ix].get_or_insert_with(|| crate::theme::parse_color(theme.color(id)).unwrap_or(gpui::white()));
+            let s = Span { len: (real(t.end) - real(t.start)) as u32, color, italic: st.font_style.is_italic(), bold: st.font_style.is_bold(), underline: st.font_style.is_underline() };
+            match spans.last_mut() {
+                Some(p) if (Span { len: s.len, ..*p }) == s => p.len += s.len,
+                _ => spans.push(s),
             }
         }
+        // A few slow lines are worth the wait. Thousands of them would take minutes, and so would one that is
+        // slow again at every key pressed in it.
+        if let Some(from) = from {
+            let took = cpu() - from;
+            let most = Duration::from_millis(if new { 10 } else { 50 });
+            if took > most {
+                if new { self.slow += took; }
+                if !new || self.slow > Duration::from_secs(2) {
+                    // The time can grow with the square of the length.
+                    let fits = len as f64 * (most.as_secs_f64() / took.as_secs_f64()).sqrt();
+                    self.limit = self.limit.min(fits as usize).max(SHORT);
+                }
+            }
+        }
+        (r.state, Some(spans.into()))
+    }
+    /// Gives lines colours before the reading gets there, so that the end of a big file isn't plain at first.
+    /// They can be wrong inside a long comment or text, until it does. If it is nearly there, it is better to wait.
+    pub fn guess(&mut self, rope: &Rope, lines: std::ops::RangeInclusive<usize>, deadline: Instant) {
+        let from = *lines.start();
+        let left = self.stale.range(..from).take(2000).count() + from.saturating_sub(self.states.len());
+        if left < 2000 { return; }
+        if self.guessed.len() > 5000 { self.guessed.clear(); }
+        for i in *lines.start()..=(*lines.end()).min(rope.len_lines().saturating_sub(1)) {
+            if self.guessed.contains_key(&i) || self.spans.get(i).is_some_and(Option::is_some) { continue; }
+            let state = match self.guessed.get(&i.wrapping_sub(1)) { Some(g) => g.0.clone(), None => self.state_near(rope, i) };
+            let c = self.color(rope, i, state, false);
+            self.guessed.insert(i, c);
+            if Instant::now() > deadline { return; }
+        }
+    }
+    /// The likely state before a line, from the lines it is indented under: `class`, `fn` and `if`, and nothing in between.
+    fn state_near(&mut self, rope: &Rope, line: usize) -> StateStack {
+        let depth = |l: usize| { let mut n = 0; for c in rope.line(l).chars() { match c { ' ' | '\t' => n += 1, '\n' | '\r' => return None, _ => return Some(n) } } None };
+        let mut now = (line..rope.len_lines()).take(100).find_map(depth).unwrap_or(0);
+        let (mut state, mut above) = (self.session.initial_state(), vec![]);
+        for l in (0..line).rev().take(20_000) {
+            if now == 0 { break; }
+            let Some(d) = depth(l).filter(|d| *d < now) else { continue };
+            now = d;
+            if let Some(s) = self.states.get(l).filter(|_| !self.stale.contains(&l)) { state = s.clone(); break; }
+            above.push(l);
+        }
+        for l in above.into_iter().rev() { state = self.color(rope, l, state, false).0; }
+        state
     }
     /// Whether every line has its colours.
     pub fn complete(&self, rope: &Rope) -> bool { self.stale.is_empty() && self.states.len() >= rope.len_lines() }
-    pub fn line(&self, l: usize) -> Option<Rc<[Span]>> { self.spans.get(l)?.clone() }
+    pub fn line(&self, l: usize) -> Option<Rc<[Span]>> { match self.spans.get(l) { Some(Some(s)) => Some(s.clone()), _ => self.guessed.get(&l)?.1.clone() } }
 }
 
 #[cfg(test)]
@@ -409,6 +487,39 @@ mod tests {
 
     /// Colours after edits must be those of a fresh read, whatever the edits.
     #[test]
+    fn colours_far_below_the_reading() {
+        let hl = Highlighter::new().unwrap();
+        let theme = hl.registry().theme("dark-plus").unwrap();
+        let one = "class A {\n\tasync go(n: number) {\n\t\tif (n > 1) {\n\n\t\t\tconst s = `a ${n}`; // more\n\t\t\treturn { a: 1, b: 'two' };\n\t\t}\n\t}\n}\n";
+        let mut b = Buffer::new(&one.repeat(400));
+        let mut all = Syntax::new(&hl, "typescript", theme.clone()).unwrap();
+        assert!(all.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(60)));
+        b.syntax = Syntax::new(&hl, "typescript", theme);
+        let s = b.syntax.as_mut().unwrap();
+        s.ensure(&b.rope, 20, Instant::now() + Duration::from_secs(60));
+        assert!(s.line(3000).is_none());
+        // One starts in the middle of a function, and the next goes on from there.
+        for r in [3001..=3040, 3041..=3060, 2990..=3010] { s.guess(&b.rope, r, Instant::now() + Duration::from_secs(60)); }
+        for l in 2990..=3060 { assert!(s.line(l).is_some() && s.line(l) == all.line(l), "line {l}: {:?}", b.rope.line(l).to_string()); }
+        assert!(s.line(2989).is_none() && s.states.len() < 100);
+        s.guess(&b.rope, 1900..=1940, Instant::now() + Duration::from_secs(60));
+        assert!(s.line(1900).is_none());
+        // The text changed, so what was guessed may no longer be so.
+        let at = b.at(3005, 0);
+        b.edit(&[(at..at, "x".into())], &[], Kind::Type);
+        assert!(b.syntax.as_ref().unwrap().line(3010).is_none());
+        // Everything has been read, and then the whole text changes at once.
+        let late = || Instant::now() + Duration::from_secs(60);
+        b.syntax.as_mut().unwrap().ensure(&b.rope, usize::MAX - 1, late());
+        b.edit(&[(0..b.len(), one.repeat(400))], &[], Kind::Other);
+        let mut s = b.syntax.take().unwrap();
+        assert!(s.line(3001).is_none());
+        s.guess(&b.rope, 3001..=3040, late());
+        for l in 3001..=3040 { assert!(s.line(l).is_some() && s.line(l) == all.line(l), "line {l}: {:?}", b.rope.line(l).to_string()); }
+        assert!(s.ensure(&b.rope, usize::MAX - 1, late()));
+        for l in 0..b.lines() { assert!(s.line(l) == all.line(l), "line {l}"); }
+    }
+    #[test]
     fn huge_files() {
         assert!(!Buffer::new(&"a\n".repeat(299_999)).huge());
         assert!(Buffer::new(&"a\n".repeat(300_000)).huge());
@@ -420,6 +531,39 @@ mod tests {
         let w: Vec<_> = (0..b.lines()).map(|l| b.indent_width(l, 4)).collect();
         assert_eq!(w, [Some(2), Some(4), Some(4), None, None, Some(2), Some(0)]);
         assert_eq!((b.indent(2).as_str(), b.indent(3).as_str(), b.indent(4).as_str()), (" \t", "", "   "));
+    }
+    /// webpack's `eval` modules: thousands of long lines, each with a source map in it.
+    #[test]
+    fn colours_around_very_long_words() {
+        let hl = Highlighter::new().unwrap();
+        let color = |text: &str| { let b = Buffer::new(text); let mut s = Syntax::new(&hl, "javascript", hl.registry().theme("dark-plus").unwrap()).unwrap(); s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(60)); s };
+        let map = "eyJ2ZXJzaW9uIjozLCJmaWxlIjoi".repeat(100);
+        let from = cpu();
+        let s = color(&format!("eval(\"let é = 1;\\n//# {map}\\n\"); // {map} é\nlet b = 2;"));
+        assert!(cpu() - from < Duration::from_secs(1), "{:?}", cpu() - from);
+        let len = |l: usize, s: &Syntax| s.line(l).unwrap().iter().map(|x| x.len as usize).sum::<usize>();
+        assert_eq!(len(0, &s), format!("eval(\"let é = 1;\\n//# {map}\\n\"); // {map} é").len(), "nothing is lost");
+        // The same runs as with short words, only longer.
+        let t = color("eval(\"let é = 1;\\n//# eyJ2\\n\"); // eyJ2 é\nlet b = 2;");
+        let grew: Vec<u32> = s.line(0).unwrap().iter().zip(t.line(0).unwrap().iter()).map(|(a, b)| { assert!(a.color == b.color); a.len - b.len }).filter(|d| *d > 0).collect();
+        assert_eq!((s.line(0).unwrap().len(), grew), (t.line(0).unwrap().len(), vec![map.len() as u32 - 4; 2]));
+        assert!(s.line(1).unwrap().len() > 1);
+    }
+    #[test]
+    fn slow_lines_lose_their_colours() {
+        let hl = Highlighter::new().unwrap();
+        let mut b = Buffer::new(&"let b = 2;\n".repeat(3));
+        let mut s = Syntax::new(&hl, "javascript", hl.registry().theme("dark-plus").unwrap()).unwrap();
+        // As if this file had used up its time already.
+        s.slow = Duration::from_secs(3);
+        // Words just short enough to be read whole.
+        let line = format!("x = \"{}\";", (0..45).map(|i| format!("{i}{}", "eyJ2ZXJzaW9u".repeat(16))).collect::<Vec<_>>().join(" "));
+        b.edit(&[e(0..0, &format!("{line}\n{line}\n"))], &[], Kind::Other);
+        let far = Instant::now() + Duration::from_secs(60);
+        while s.limit == LONG { let l = s.states.len(); s.ensure(&b.rope, l, far); if l > 3 { break; } }
+        assert!(s.limit < LONG, "{} bytes", line.len());
+        s.ensure(&b.rope, usize::MAX - 1, far);
+        assert!(s.line(0).is_some() && s.line(1).is_none() && s.line(2).is_some_and(|x| x.len() > 1));
     }
     #[test]
     fn long_lines_stay_plain() {

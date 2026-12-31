@@ -2834,6 +2834,7 @@ dependencies = [
  "irosashi",
  "libc",
  "notify",
+ "polling",
  "regex",
  "ropey",
  "serde",

@@ -1,10 +1,10 @@
 //! Tasks from .vscode/tasks.json, and those a project has without one. They run in the terminal, and what a compiler says becomes problems.
-use crate::{config::{self, Settings}, dap, lsp::Diag, palette::{Item, Palette, Pic}, terminal::{Exited, Terminal}, workspace::*};
-use futures::{FutureExt, channel::oneshot, future::LocalBoxFuture};
+use crate::{config::{self, Settings}, dap, listen::{Ear, MOST}, lsp::Diag, palette::{Item, Palette, Pic}, terminal::{Exited, Terminal}, workspace::*};
+use futures::{FutureExt, StreamExt, channel::oneshot, future::LocalBoxFuture};
 use gpui::*;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}, rc::Rc, sync::Arc, time::Duration};
 
 /// `found` is for one that was worked out from the project, not written down.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,12 +121,13 @@ fn line(raw: &Value, root: &Path) -> Result<Option<Line>, String> {
 // ---- what compilers say ----
 
 #[derive(Clone, Default)]
-struct Pat { re: Option<Regex>, file: usize, line: usize, col: usize, place: usize, end_line: usize, end_col: usize, level: usize, message: usize, again: bool }
+pub struct Pat { pub re: Option<Regex>, pub file: usize, pub line: usize, pub col: usize, pub place: usize, pub end_line: usize, pub end_col: usize, pub level: usize, pub message: usize, /// The last one can go on for several lines.
+    pub again: bool }
 /// Finds problems in output, one line pattern after another. `begins` and `ends` tell when a watching task is busy.
 #[derive(Clone, Default)]
-pub struct Matcher { pats: Vec<Pat>, base: Option<PathBuf>, level: u64, begins: Option<Regex>, ends: Option<Regex> }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Finding { path: PathBuf, start: (usize, usize), end: (usize, usize), level: u64, message: String }
+pub struct Matcher { pub pats: Vec<Pat>, base: Option<PathBuf>, level: u64, pub begins: Option<Regex>, pub ends: Option<Regex> }
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Finding { pub path: PathBuf, start: (usize, usize), end: (usize, usize), level: u64, message: String }
 
 fn level(s: &str, or: u64) -> u64 { let s = s.to_lowercase(); if s.contains("error") || s == "e" { 1 } else if s.starts_with("warn") || s == "w" { 2 } else if s.starts_with("info") || s == "note" || s == "i" { 3 } else { or } }
 fn pattern(v: &Value) -> Result<Pat, String> {
@@ -175,32 +176,10 @@ fn matchers(raw: &Value, show: &str, root: &Path, cwd: &Path) -> (Vec<Matcher>, 
     (out, bad)
 }
 impl Matcher {
-    fn scan(&self, all: &[String]) -> Vec<Finding> {
-        // A task that watches starts over with each round.
-        let from = self.begins.as_ref().and_then(|b| all.iter().rposition(|l| b.is_match(l))).unwrap_or(0);
-        let lines = &all[from..];
-        let (mut out, mut i): (Vec<Finding>, usize) = (vec![], 0);
-        while i < lines.len() {
-            let (mut got, mut at): (HashMap<&str, String>, usize) = (HashMap::new(), i);
-            let mut whole = !self.pats.is_empty();
-            for p in &self.pats {
-                let mut any = false;
-                while let Some(c) = lines.get(at).and_then(|l| p.re.as_ref()?.captures(l)) {
-                    for (k, n) in [("file", p.file), ("line", p.line), ("col", p.col), ("place", p.place), ("endLine", p.end_line), ("endCol", p.end_col), ("level", p.level), ("message", p.message)] { if n > 0 && let Some(m) = c.get(n) { got.insert(k, m.as_str().trim().into()); } }
-                    (any, at) = (true, at + 1);
-                    if !p.again { break; }
-                    if let Some(f) = self.finding(&got) && !out.contains(&f) { out.push(f); }
-                }
-                if !any { whole = false; break; }
-            }
-            if whole { if !self.pats.last().is_some_and(|p| p.again) && let Some(f) = self.finding(&got) && !out.contains(&f) { out.push(f); } i = at.max(i + 1); } else { i += 1; }
-        }
-        out
-    }
-    fn finding(&self, g: &HashMap<&str, String>) -> Option<Finding> {
+    /// The problem that these parts of a line or several tell about.
+    pub fn finding(&self, g: &HashMap<&'static str, String>) -> Option<Finding> {
         let f = Path::new(g.get("file")?);
         let path = match &self.base { Some(b) => b.join(f), None => f.into() };
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
         let n = |k: &str| g.get(k).and_then(|s| s.parse::<usize>().ok());
         let place: Vec<usize> = g.get("place").map(|p| p.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_default();
         let line = n("line").or(place.first().copied())?.max(1) - 1;
@@ -327,7 +306,8 @@ impl Workspace {
         // Finished tasks give up their terminal, unless they were asked to keep it.
         let old: Vec<Entity<Terminal>> = self.terms_where(|t| t.task.as_ref().is_some_and(|(n, keep)| t.done && (*n == j.label || !keep)), cx);
         if say["panel"] != "new" { for t in old { self.close_term(&t, window, cx); } }
-        let t = Terminal::open(&l.cwd, Some((l.program, l.args)), cx).map_err(|e| e.to_string())?;
+        let mut ear = (!find.is_empty()).then(|| Ear::new(find.clone()));
+        let t = Terminal::open(&l.cwd, Some((l.program, l.args)), ear.as_ref().map(|e| e.0.clone()), cx).map_err(|e| e.to_string())?;
         let quiet = matches!(say["reveal"].as_str(), Some("never" | "silent"));
         t.update(cx, |t, _| { t.title = j.label.clone(); t.task = Some((j.label.clone(), matches!(say["panel"].as_str(), Some("dedicated" | "new")))); if say["echo"] != false { t.tell(&format!("\x1b[2m> {}\x1b[0m\r\n", l.show.replace('\n', "\r\n  "))); } });
         self.add_term(t.clone(), !quiet, say["focus"] == true, window, cx);
@@ -343,37 +323,36 @@ impl Workspace {
         let watch = raw["isBackground"] == true;
         let tell = watch && find.iter().any(|m| m.ends.is_some());
         if watch && !tell { tell_end(Some(0)); }
-        if !find.is_empty() {
-            let (label, find, tx) = (j.label.clone(), find.clone(), tell_end.clone());
-            let wait: Rc<RefCell<Option<Task<()>>>> = Default::default();
-            cx.observe(&t, move |_, t, cx| {
-                if wait.borrow().is_some() || t.read(cx).done { return; }
-                let (label, find, tx, weak, w2) = (label.clone(), find.clone(), tx.clone(), t.downgrade(), Rc::downgrade(&wait));
-                *wait.borrow_mut() = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(400)).await;
-                    if let Some(w) = w2.upgrade() { if let Some(t) = w.borrow_mut().take() { t.detach(); } }
-                    let _ = this.update(cx, |w, cx| {
-                        let Some(t) = weak.upgrade().filter(|t| !t.read(cx).done) else { return };
-                        let lines = t.read(cx).lines();
-                        w.task_problems(&label, find.iter().flat_map(|m| m.scan(&lines)).collect(), cx);
-                        let last = |r: &Option<Regex>| r.as_ref().and_then(|r| lines.iter().rposition(|l| r.is_match(l)));
-                        if tell && find.iter().any(|m| last(&m.ends).is_some_and(|e| last(&m.begins).is_none_or(|b| b <= e))) { tx(Some(0)); }
-                    });
-                }));
-            }).detach();
+        // Its problems show while it runs, and all of them once it has ended.
+        let (mut over, mut look) = (None, None);
+        if let Some((_, ear, mut news, end)) = ear.take() {
+            let (ear, label, tx) = (Rc::new(ear), j.label.clone(), tell_end.clone());
+            over = Some((end, ear.clone()));
+            look = Some(cx.spawn(async move |this, cx| while news.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                if this.update(cx, |w, cx| { w.task_problems(&label, ear.found(), cx); if tell && ear.ended() { tx(Some(0)); } }).is_err() { return; }
+            }));
         }
         let label = j.label.clone();
-        cx.subscribe_in(&t, window, move |w, t, Exited(code): &Exited, window, cx| {
-            let code = *code;
-            w.task_state.live.retain(|l| l.term != t.downgrade());
-            let lines = t.read(cx).lines();
-            w.task_problems(&label, find.iter().flat_map(|m| m.scan(&lines)).collect(), cx);
-            let (paint, text) = match code { Some(0) => ("32", "Done.".to_string()), Some(c) => ("31", format!("Ended with code {c}.")), None => ("31", "Stopped.".into()) };
-            t.update(cx, |t, cx| { t.tell(&format!("\r\n\x1b[{paint}m{text}\x1b[0m")); cx.notify(); });
-            if code != Some(0) && quiet { w.reveal_term(t, cx); }
-            if code == Some(0) && w.wants_close(t, cx) { w.close_term(t, window, cx); }
-            w.redo_hunks(cx);
-            tell_end(code);
+        cx.subscribe_in(&t, window, move |_, t, Exited(code): &Exited, window, cx| {
+            let (code, t, over, look, label, tell_end) = (*code, t.clone(), over.take(), look.take(), label.clone(), tell_end.clone());
+            cx.spawn_in(window, async move |this, cx| {
+                let ear = match over { Some((end, ear)) => { let _ = end.await; Some(ear) } None => None };
+                drop(look);
+                let _ = this.update_in(cx, |w, window, cx| {
+                    w.task_state.live.retain(|l| l.term != t.downgrade());
+                    if let Some(ear) = ear {
+                        w.task_problems(&label, ear.found(), cx);
+                        if ear.full() { w.toast(format!("{label} found more than {MOST} problems. The rest are only in its terminal."), true, cx); }
+                    }
+                    let (paint, text) = match code { Some(0) => ("32", "Done.".to_string()), Some(c) => ("31", format!("Ended with code {c}.")), None => ("31", "Stopped.".into()) };
+                    t.update(cx, |t, cx| { t.tell(&format!("\r\n\x1b[{paint}m{text}\x1b[0m")); cx.notify(); });
+                    if code != Some(0) && quiet { w.reveal_term(&t, cx); }
+                    if code == Some(0) && w.wants_close(&t, cx) { w.close_term(&t, window, cx); }
+                    w.redo_hunks(cx);
+                    tell_end(code);
+                });
+            }).detach();
         }).detach();
         if say["close"] == true { t.update(cx, |t, _| t.shut = true); }
         Ok(Some(rx))
@@ -386,21 +365,23 @@ impl Workspace {
     }
     /// Puts a task's problems among the others, in place of those it had.
     fn task_problems(&mut self, label: &str, new: Vec<Finding>, cx: &mut Context<Self>) {
+        let raw = Arc::new(json!({"task": label}));
         let ours = |d: &Diag| d.by == "task" && d.raw["task"] == label;
-        let had: HashMap<PathBuf, Vec<((usize, usize), String)>> = self.diags.iter().filter_map(|(p, v)| { let v: Vec<_> = v.iter().filter(|d| ours(d)).map(|d| (d.start, d.message.clone())).collect(); (!v.is_empty()).then(|| (p.clone(), v)) }).collect();
-        let mut now: HashMap<PathBuf, Vec<((usize, usize), String)>> = HashMap::new();
-        for f in &new { now.entry(f.path.clone()).or_default().push((f.start, f.message.clone())); }
-        if had == now { return; }
-        let mut touched: Vec<PathBuf> = had.into_keys().collect();
-        for v in self.diags.values_mut() { v.retain(|d| !ours(d)); }
-        for f in new {
-            let v = self.diags.entry(f.path.clone()).or_default();
-            if !touched.contains(&f.path) { touched.push(f.path); }
+        let mut by: HashMap<PathBuf, Vec<Finding>> = self.diags.iter().filter(|(_, v)| v.iter().any(ours)).map(|(p, _)| (p.clone(), vec![])).collect();
+        for f in new { by.entry(f.path.clone()).or_default().push(f); }
+        let mut touched = HashSet::new();
+        for (p, mut new) in by {
+            let v = self.diags.entry(p.clone()).or_default();
             // A language server that already says so says it better.
-            if v.iter().any(|d| d.by != "task" && d.start.0 == f.start.0 && d.severity == f.level) { continue; }
-            v.push(Diag { start: f.start, end: f.end, severity: f.level, message: f.message, source: label.into(), by: "task", raw: Arc::new(json!({"task": label})) });
+            let known: HashSet<(usize, u64)> = v.iter().filter(|d| d.by != "task").map(|d| (d.start.0, d.severity)).collect();
+            new.retain(|f| !known.contains(&(f.start.0, f.level)));
+            if v.iter().filter(|d| ours(d)).map(|d| (d.start, d.severity, &*d.message)).eq(new.iter().map(|f| (f.start, f.level, &*f.message))) { continue; }
+            v.retain(|d| !ours(d));
+            v.extend(new.into_iter().map(|f| Diag { start: f.start, end: f.end, severity: f.level, message: f.message, source: label.into(), by: "task", raw: raw.clone() }));
+            touched.insert(p);
         }
         self.diags.retain(|_, v| !v.is_empty());
+        if touched.is_empty() { return; }
         for e in self.editors() { let p = e.read(cx).buf.borrow().path.clone(); if let Some(p) = p.filter(|p| touched.contains(p)) { let v = self.diags.get(&p).cloned().unwrap_or_default(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } }
         cx.notify();
     }
@@ -474,6 +455,9 @@ impl Workspace {
     }
 }
 
+/// One of the matchers known by name.
+#[cfg(test)]
+pub fn matcher(name: &str) -> Matcher { matchers(&json!({"problemMatcher": name}), "", Path::new("/w"), Path::new("/w")).0.remove(0) }
 #[cfg(test)]
 mod tests {
     use super::{Finding, line, matchers, read};
@@ -497,8 +481,7 @@ mod tests {
     fn found(m: Value, cmd: &str, text: &str) -> Vec<(String, (usize, usize), u64, String)> {
         let (v, bad) = matchers(&json!({"problemMatcher": m}), cmd, Path::new("/w"), Path::new("/w/c"));
         assert!(bad.is_empty(), "{bad:?}");
-        let lines: Vec<String> = text.lines().map(String::from).collect();
-        v.iter().flat_map(|m| m.scan(&lines)).map(|Finding { path, start, level, message, .. }| (path.display().to_string(), start, level, message)).collect()
+        crate::listen::all(v, text).into_iter().map(|Finding { path, start, level, message, .. }| (path.display().to_string(), start, level, message)).collect()
     }
     #[test]
     fn a_server_comes_first() {

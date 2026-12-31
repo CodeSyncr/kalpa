@@ -12,6 +12,7 @@ gpui_platform = { version = "0.3", default-features = false, features = ["font-k
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff"] }
 irosashi = "0.5"
 alacritty_terminal = "0.26"
+polling = "3"
 ropey = { version = "1", default-features = false, features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

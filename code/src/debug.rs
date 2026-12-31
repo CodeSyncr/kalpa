@@ -13,7 +13,8 @@ pub struct Var { pub name: String, pub value: String, pub ty: String, /// Where 
     pub path: String }
 #[derive(Clone, Debug)]
 struct Frame { id: i64, name: String, path: Option<PathBuf>, line: usize }
-pub struct Session { id: u64, client: Arc<Client>, name: String, pub state: State, caps: Value, thread: i64, threads: Vec<(i64, String)>, frames: Vec<Frame>, frame: usize, scopes: Vec<(String, i64)>, vars: HashMap<i64, Vec<Var>>, reason: String, ids: HashMap<i64, (PathBuf, usize)>, temp: Option<PathBuf>, /// Goes up each time the program stops or goes on, so late answers can be told apart.
+pub struct Session { id: u64, client: Arc<Client>, name: String, pub state: State, caps: Value, thread: i64, threads: Vec<(i64, String)>, frames: Vec<Frame>, frame: usize, scopes: Vec<(String, i64)>, vars: HashMap<i64, Vec<Var>>, reason: String, ids: HashMap<i64, (PathBuf, usize)>, /// The lines each file's breakpoints were last said to be on.
+    sent: HashMap<PathBuf, Vec<usize>>, kind: dap::Kind, temp: Option<PathBuf>, /// Goes up each time the program stops or goes on, so late answers can be told apart.
     turn: u64, ended: bool, shown: bool }
 #[derive(Clone)]
 struct Watch { text: String, now: Option<Result<Var, String>> }
@@ -21,7 +22,8 @@ struct Watch { text: String, now: Option<Result<Var, String>> }
 pub struct Debug {
     pub session: Option<Session>, starting: Option<String>, building: Building, job: u64, /// A task to run once the program has ended.
     post: Option<(PathBuf, String, AnyWindowHandle)>,
-    pub breaks: BTreeMap<PathBuf, Vec<Break>>, watches: Vec<Watch>, open: HashSet<String>, shut: HashSet<&'static str>,
+    pub breaks: BTreeMap<PathBuf, Vec<Break>>, watches: Vec<Watch>, open: HashSet<String>, /// How much of a long list to show, once more was asked for.
+    more: HashMap<String, usize>, shut: HashSet<&'static str>,
     choice: Option<String>, last: Option<Value>,
     pub console: Entity<Editor>, pub line: Entity<Editor>, said: bool, waiting: String, flush: Option<Task<()>>, past: Vec<String>, at: usize, _subs: Vec<Subscription>,
 }
@@ -46,7 +48,7 @@ impl Debug {
             EdEvent::Up | EdEvent::Down => { let d = &mut w.debug; if d.past.is_empty() { return; } d.at = if matches!(e, EdEvent::Up) { d.at.saturating_sub(1) } else { (d.at + 1).min(d.past.len()) }; let t = d.past.get(d.at).cloned().unwrap_or_default(); f.update(cx, |f, cx| { f.set_text(&t, cx); let n = t.chars().count(); f.go_to_range(n..n, cx); }); }
             _ => {}
         });
-        Debug { session: None, starting: None, building: Default::default(), job: 0, post: None, breaks: Default::default(), watches: vec![], open: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub] }
+        Debug { session: None, starting: None, building: Default::default(), job: 0, post: None, breaks: Default::default(), watches: vec![], open: Default::default(), more: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub] }
     }
     pub fn paused(&self) -> bool { self.session.as_ref().is_some_and(|s| s.state == State::Paused) }
     pub fn active(&self) -> bool { self.session.is_some() || self.starting.is_some() }
@@ -72,7 +74,7 @@ impl Workspace {
         f(&mut buf.borrow_mut().breaks);
         self.keep_breaks(e, cx);
         let p = buf.borrow().path.clone().unwrap();
-        self.send_breaks(&p, cx).detach();
+        self.send_breaks(&p, false, cx).detach();
         for e in self.editors() { e.update(cx, |_, cx| cx.notify()); }
         cx.notify();
     }
@@ -86,7 +88,7 @@ impl Workspace {
         let g = move |v: &mut Vec<Break>| if let Some(i) = v.iter().position(|b| b.line == line) { f(v, i) };
         if let Some(e) = self.editors().into_iter().find(|e| e.read(cx).buf.borrow().path.as_deref() == Some(p)) { return self.change_breaks(&e, cx, g); }
         if let Some(v) = self.debug.breaks.get_mut(p) { g(v); if v.is_empty() { self.debug.breaks.remove(p); } }
-        self.send_breaks(p, cx).detach();
+        self.send_breaks(p, false, cx).detach();
         cx.notify();
     }
     pub fn break_menu(&mut self, e: &Entity<Editor>, line: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -118,16 +120,17 @@ impl Workspace {
     fn clear_breaks(&mut self, cx: &mut Context<Self>) {
         let all: Vec<PathBuf> = std::mem::take(&mut self.debug.breaks).into_keys().collect();
         for e in self.editors() { e.read(cx).buf.borrow_mut().breaks.clear(); e.update(cx, |_, cx| cx.notify()); }
-        for p in all { self.send_breaks(&p, cx).detach(); }
+        for p in all { self.send_breaks(&p, false, cx).detach(); }
         cx.notify();
     }
     /// Tells the debugger about a file's breakpoints, and learns which of them it can use.
-    fn send_breaks(&mut self, p: &Path, cx: &mut Context<Self>) -> Task<()> {
-        let Some(s) = &self.debug.session else { return Task::ready(()) };
+    fn send_breaks(&mut self, p: &Path, moved: bool, cx: &mut Context<Self>) -> Task<()> {
+        let v = self.breaks_on(p);
+        let Some(s) = &mut self.debug.session else { return Task::ready(()) };
         let (id, p) = (s.id, p.to_path_buf());
-        let v: Vec<Break> = self.debug.breaks.get(&p).into_iter().flatten().filter(|b| b.on).cloned().collect();
+        s.sent.insert(p.clone(), v.iter().map(|b| b.line).collect());
         let list: Vec<Value> = v.iter().map(|b| { let mut o = json!({"line": b.line + 1}); if !b.cond.is_empty() { o["condition"] = json!(b.cond); } if !b.log.is_empty() { o["logMessage"] = json!(b.log); } o }).collect();
-        let ask = s.client.ask("setBreakpoints", json!({"source": {"path": p, "name": name_of(&p)}, "breakpoints": list, "lines": v.iter().map(|b| b.line + 1).collect::<Vec<_>>()}));
+        let ask = s.client.ask("setBreakpoints", json!({"source": {"path": p, "name": name_of(&p)}, "breakpoints": list, "lines": v.iter().map(|b| b.line + 1).collect::<Vec<_>>(), "sourceModified": moved}));
         cx.spawn(async move |this, cx| {
             let Ok(r) = ask.await else { return };
             let _ = this.update(cx, |w, cx| {
@@ -138,6 +141,15 @@ impl Workspace {
                 w.mark_known(&p, &known, cx);
             });
         })
+    }
+    fn breaks_on(&self, p: &Path) -> Vec<Break> { self.debug.breaks.get(p).into_iter().flatten().filter(|b| b.on).cloned().collect() }
+    /// A program that loads the file again while it runs should stop where the breakpoints are by now.
+    /// What was compiled, or loaded once as in Python, stays as it is.
+    pub fn moved_breaks(&mut self, e: &Entity<Editor>, cx: &mut Context<Self>) {
+        self.keep_breaks(e, cx);
+        let Some(p) = e.read(cx).buf.borrow().path.clone() else { return };
+        let now: Vec<usize> = self.breaks_on(&p).iter().map(|b| b.line).collect();
+        if self.debug.session.as_ref().is_some_and(|s| matches!(s.kind, dap::Kind::Js) && s.sent.get(&p).is_some_and(|l| *l != now)) { self.send_breaks(&p, true, cx).detach(); }
     }
     fn mark_known(&mut self, p: &Path, known: &[(usize, bool)], cx: &mut Context<Self>) {
         let set = |v: &mut Vec<Break>| for b in v { if let Some(k) = known.iter().find(|k| k.0 == b.line) { b.known = k.1; } };
@@ -264,7 +276,7 @@ impl Workspace {
                         w.debug.last = Some(json!({"root": root, "config": cfg}));
                         let client = Arc::new(client);
                         let init = client.ask("initialize", json!({"clientID": "kalpa-code", "clientName": "Kalpa Code", "adapterID": match kind { dap::Kind::Native => "lldb-dap", dap::Kind::Go => "go", dap::Kind::Python => "debugpy", dap::Kind::Js => "node" }, "locale": "en", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": true}));
-                        w.debug.session = Some(Session { id: job, client: client.clone(), name, state: State::Starting, caps: Value::Null, thread: 0, threads: vec![], frames: vec![], frame: 0, scopes: vec![], vars: Default::default(), reason: String::new(), ids: Default::default(), temp, turn: 0, ended: false, shown: false });
+                        w.debug.session = Some(Session { id: job, client: client.clone(), name, state: State::Starting, caps: Value::Null, thread: 0, threads: vec![], frames: vec![], frame: 0, scopes: vec![], vars: Default::default(), reason: String::new(), ids: Default::default(), sent: Default::default(), kind, temp, turn: 0, ended: false, shown: false });
                         cx.notify();
                         Some((client, init, attach, args, kind))
                     }
@@ -345,7 +357,7 @@ impl Workspace {
             "initialized" => {
                 let (client, caps, id) = (s.client.clone(), s.caps.clone(), s.id);
                 let files: Vec<PathBuf> = self.debug.breaks.keys().cloned().collect();
-                let sent: Vec<Task<()>> = files.iter().map(|p| self.send_breaks(p, cx)).collect();
+                let sent: Vec<Task<()>> = files.iter().map(|p| self.send_breaks(p, false, cx)).collect();
                 let on: Vec<Value> = caps["exceptionBreakpointFilters"].as_array().into_iter().flatten().filter(|f| f["default"] == true).map(|f| f["filter"].clone()).collect();
                 let throws = caps["exceptionBreakpointFilters"].is_array().then(|| client.ask("setExceptionBreakpoints", json!({"filters": on})));
                 cx.spawn(async move |this, cx| {
@@ -467,7 +479,7 @@ impl Workspace {
         let mut want = vec![];
         fn walk(s: &Session, open: &HashSet<String>, key: &str, at: i64, depth: usize, want: &mut Vec<i64>) {
             if at == 0 || depth > 12 || !open.contains(key) { return; }
-            match s.vars.get(&at) { None => want.push(at), Some(v) => for x in v.iter().take(SHOW) { walk(s, open, &format!("{key}/{}", x.name), x.inside, depth + 1, want); } }
+            match s.vars.get(&at) { None => want.push(at), Some(v) => for x in v { walk(s, open, &format!("{key}/{}", x.name), x.inside, depth + 1, want); } }
         }
         for (n, at) in &s.scopes { walk(s, &self.debug.open, n, *at, 0, &mut want); }
         for x in &self.debug.watches { if let Some(Ok(v)) = &x.now { walk(s, &self.debug.open, &format!("watch/{}", x.text), v.inside, 0, &mut want); } }
@@ -586,19 +598,19 @@ impl Workspace {
             .child(b("ds", "debug-stop", "Stop (⇧F5)", red, true).on_click(cx.listener(|w, _, _, cx| w.debug_stop(cx))))
             .when(state == State::Starting, |d| d.child(div().px(px(7.)).text_size(px(12.)).text_color(u.dim).child("Starting…")))).into_any_element())
     }
-    pub fn debug_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn debug_side(&self, u: &Rc<Ui>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let d = &self.debug;
         let name = match (&d.session, self.chosen()) { (Some(s), _) => s.name.clone(), (_, Some((_, c))) => c["name"].as_str().unwrap_or("Unnamed").into(), _ => match self.tab().and_then(|t| if let Tab::Editor(e) = t { e.read(cx).buf.borrow().path.clone() } else { None }) { Some(p) => name_of(&p), None => self.roots.first().map(|r| name_of(r)).unwrap_or("Nothing open".into()) } };
         let say = |t: String| div().px(px(16.)).py(px(3.)).text_size(px(12.)).text_color(u.dim).child(SharedString::from(t));
         let mut rows: Vec<AnyElement> = vec![];
         let paused = d.paused();
 
-        rows.push(self.debug_head("Variables", u, cx).into_any_element());
         if !d.shut.contains("Variables") { match &d.session {
             Some(s) if !s.scopes.is_empty() => for (n, at) in &s.scopes { self.var_rows(s, &Var { name: n.clone(), value: String::new(), ty: String::new(), inside: *at, path: String::new() }, n, 0, false, u, &mut rows, cx); },
             Some(s) if s.state == State::Running => rows.push(say("Running. Values show when it pauses.".into()).into_any_element()),
             _ => rows.push(say("Values show when the program pauses.".into()).into_any_element()),
         } }
+        let vars = std::mem::take(&mut rows);
         rows.push(self.debug_head("Watch", u, cx).child(crate::workspace::button("aw", "add", "Watch an expression", u).on_click(cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.ask_watch(window, cx) }))).into_any_element());
         if !d.shut.contains("Watch") {
             if d.watches.is_empty() { rows.push(say("Nothing is being watched".into()).into_any_element()); }
@@ -642,10 +654,14 @@ impl Workspace {
             }
         }
         let (h, bh) = (u.hover, u.button_hover);
+        // A long list of variables scrolls by itself, so that the rest stays in sight.
+        let room = f32::from(window.viewport_size().height) - 180.;
+        let most = (room - rows.len() as f32 * 23. - 40.).max(room * 0.45);
         div().size_full().flex().flex_col().child(self.head("Run and debug", u).child(crate::workspace::button("lj", "settings-gear", "Edit launch.json", u).on_click(cx.listener(|w, _, window, cx| w.edit_launch(window, cx)))))
             .child(div().flex().flex_none().items_center().gap(px(6.)).px(px(12.)).pb(px(10.))
                 .child(div().id("run").flex().flex_none().items_center().gap(px(6.)).h(px(28.)).px(px(11.)).rounded(px(7.)).bg(u.button).text_color(u.button_fg).text_size(px(12.5)).hover(move |s| s.bg(bh)).child(icon("debug-start", 14., u.button_fg)).child(if d.active() { "Restart" } else { "Debug" }).tooltip(tip("Start debugging (F5)")).on_click(cx.listener(|w, _, window, cx| w.debug_start(window, cx))))
                 .child(div().id("what").flex().flex_1().min_w_0().items_center().gap(px(5.)).h(px(28.)).px(px(9.)).rounded(px(7.)).border_1().border_color(u.input_border).bg(u.input_bg).text_size(px(12.5)).hover(move |s| s.bg(h)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(name))).child(icon("chevron-down", 13., u.dim)).tooltip(tip("Choose what to debug")).on_click(cx.listener(|w, _, window, cx| w.pick_launch(window, cx)))))
+            .child(self.debug_head("Variables", u, cx)).when(!vars.is_empty(), |d| d.child(div().id("vars").flex_none().max_h(px(most)).overflow_y_scroll().children(vars)))
             .child(div().id("dbg").flex_1().min_h_0().overflow_y_scroll().pb(px(12.)).children(rows))
     }
     fn debug_head(&self, t: &'static str, u: &Ui, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -662,7 +678,15 @@ impl Workspace {
         match s.vars.get(&v.inside) {
             None => rows.push(note("Loading…".into())),
             Some(list) if list.is_empty() => rows.push(note("Nothing here".into())),
-            Some(list) => { for x in list.iter().take(SHOW) { self.var_rows(s, x, &format!("{key}/{}", x.name), depth + 1, false, u, rows, cx); } if list.len() > SHOW { rows.push(note(format!("and {} more", list.len() - SHOW))); } }
+            Some(list) => {
+                let show = self.debug.more.get(key).copied().unwrap_or(SHOW);
+                for x in list.iter().take(show) { self.var_rows(s, x, &format!("{key}/{}", x.name), depth + 1, false, u, rows, cx); }
+                if list.len() > show {
+                    let (k, left, h) = (key.to_string(), list.len() - show, u.hover);
+                    rows.push(div().id(ElementId::Name(format!("more/{key}").into())).flex().items_center().h(px(22.)).mx(px(5.)).pl(px(22. + (depth + 1) as f32 * 12.)).rounded(px(5.)).text_size(px(12.)).text_color(u.link).hover(move |s| s.bg(h)).child(SharedString::from(if left > SHOW { format!("Show {SHOW} more of {left}") } else { format!("Show {left} more") }))
+                        .on_click(cx.listener(move |w, _, _, cx| { w.debug.more.insert(k.clone(), show + SHOW); cx.notify(); })).into_any_element());
+                }
+            }
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -672,7 +696,7 @@ impl Workspace {
         let color = if v.value.starts_with(['"', '\'']) { u.ansi[2] } else if v.value.starts_with(|c: char| c.is_ascii_digit() || c == '-') { u.ansi[4] } else { u.text };
         div().id(ElementId::Name(format!("v/{key}").into())).flex().items_center().gap(px(4.)).h(px(22.)).mx(px(5.)).pl(px(5. + depth as f32 * 12.)).pr(px(8.)).rounded(px(5.)).text_size(px(12.)).hover(move |s| s.bg(h))
             .child(div().flex_none().w(px(13.)).when(v.inside != 0, |d| d.child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., u.dim))))
-            .child(div().flex_none().max_w(px(150.)).truncate().when(!scope, |d| d.font_family("Geist Mono").text_color(u.ansi[5])).child(SharedString::from(v.name.clone())))
+            .child(div().truncate().map(|d| if v.value.is_empty() { d.flex_1().min_w_0() } else { d.flex_none().max_w(px(150.)) }).when(!scope, |d| d.font_family("Geist Mono").text_color(u.ansi[5])).child(SharedString::from(v.name.clone())))
             .when(!v.value.is_empty(), |d| d.child(div().flex_1().min_w_0().truncate().font_family("Geist Mono").text_color(color).child(SharedString::from(brief(&v.value)))))
             .when(!v.ty.is_empty(), |d| d.tooltip(tip(format!("{}: {}", v.name, brief(&v.ty)))))
             .when(!scope, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| {

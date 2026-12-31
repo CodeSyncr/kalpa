@@ -1,5 +1,5 @@
 //! Rename, references and quick fixes: what a language server can do across a whole project.
-use crate::{buffer::Buffer, config::{self, Settings}, editor::{Editor, Event as EdEvent, lsp_range}, lsp::{self, Diag, Server}, menu::Items, palette::{Item, Palette, Pic}, tools::{self, Tool}, workspace::*};
+use crate::{buffer::Buffer, config::{self, Settings}, editor::{Editor, Event as EdEvent, lsp_range}, lsp::{self, Diag, Server}, menu::Items, palette::{Item, Palette, Pic}, tools::{self, Tool}, watch::Fate, workspace::*};
 use gpui::*;
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap}, ops::Range, path::PathBuf, rc::Rc, sync::{Arc, atomic::AtomicUsize}, time::Duration};
@@ -58,11 +58,23 @@ impl Workspace {
         let mut tabs = 0;
         for (p, e) in &files { if let Some(o) = open.get(p) { tabs += 1; o.update(cx, |o, cx| { let v = edits(&o.buf.borrow(), e); o.apply(v, cx); }); } }
         if disk > 0 {
-            let c: Vec<Value> = write.iter().map(|(p, _)| json!({"uri":lsp::uri(p),"type":2})).collect();
-            for s in self.running() { s.notify("workspace/didChangeWatchedFiles", json!({"changes":c})); }
+            let c: Vec<_> = write.iter().map(|(p, _)| ((*p).clone(), Fate::Changed)).collect();
+            self.tell_servers(&c, cx);
             self.refresh_git(cx);
         }
         Ok((tabs, disk))
+    }
+    /// Tells the language servers what became of files that other programs changed.
+    pub fn tell_servers(&mut self, v: &[(PathBuf, Fate)], cx: &mut Context<Self>) {
+        let mut ask = false;
+        for s in self.running() {
+            // One that may be new may also have been there before, and hold something else now. Said in this order, it is taken as both.
+            let c: Vec<Value> = v.iter().filter(|(p, _)| lsp::minds(s.name, p)).flat_map(|(p, f)| { let one = |f: Fate| json!({"uri":lsp::uri(p),"type":f as u8}); [(*f == Fate::New).then(|| one(Fate::Changed)), Some(one(*f))] }).flatten().collect();
+            if c.is_empty() { continue; }
+            s.notify("workspace/didChangeWatchedFiles", json!({"changes":c}));
+            ask |= lsp::asks_for_errors(s.name);
+        }
+        if ask { self.pull_errors(cx); }
     }
     /// An edit that a server makes by itself, while it runs a command.
     pub fn server_edit(&mut self, v: Value, cx: &mut Context<Self>) { if let Err(e) = self.apply_edit(&v, None, cx) { self.toast(format!("The change wasn't made: {e}"), true, cx); } }

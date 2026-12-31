@@ -1,5 +1,5 @@
 //! The text editor, and every other text field in the app: one view with three shapes.
-use crate::{anim::Spring, buffer::*, config::Settings, icons::icon, lsp, theme::{self, LangRules, ui}};
+use crate::{find::Want, anim::Spring, buffer::*, config::Settings, icons::icon, lsp, theme::{self, LangRules, ui}};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, ops::Range, rc::Rc, time::{Duration, Instant}};
@@ -22,9 +22,18 @@ pub struct Row { pub line: usize, pub start: usize, pub end: usize }
 #[derive(Clone)]
 pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<Range<usize>>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String, /// As the server sent it, when it may still have imports to add.
     more: Option<Rc<Value>> }
-struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformListScrollHandle }
+struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformListScrollHandle, asked: Asked, part: bool }
+/// Where suggestions were asked for: the start of the word, and how it read then.
+#[derive(Clone)]
+struct Asked { at: usize, word: String }
+impl Asked {
+    /// Whether an answer to it can be narrowed down to `word` at `at`.
+    fn covers(&self, at: usize, word: &str) -> bool { self.at == at && word.starts_with(&self.word) }
+}
 /// The call around the cursor: its text, the argument being typed, and where the cursor was.
 struct Sign { label: String, on: Range<usize>, about: String, at: usize }
+/// The most matches that are marked in one file.
+const SHOWN: usize = 20_000;
 struct FindBar { query: Entity<Editor>, with: Entity<Editor>, replace: bool, case: bool, word: bool, regex: bool, hits: Vec<Range<usize>>, version: u64, bad: bool, _subs: Vec<Subscription> }
 
 /// How one side of a comparison is drawn: what each line is (`+`, `-`, `/` for a gap, or a space), its number in the file, and the words that differ.
@@ -81,6 +90,8 @@ pub struct Editor {
     find: Option<FindBar>,
     popup: Option<Popup>,
     popup_seq: usize,
+    /// The suggestions still on their way, and the number to call them off by.
+    asking: Option<(Asked, i64)>,
     /// The server whose suggestions are taking a while.
     waiting: Option<&'static str>,
     hover: Option<(usize, String)>,
@@ -149,13 +160,15 @@ impl Editor {
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
             tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
-            popup: None, popup_seq: 0, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
+            popup: None, popup_seq: 0, asking: None, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut e = Self::new(mode, Rc::new(RefCell::new(Buffer::new(""))), window, cx);
         e.placeholder = placeholder.to_string().into();
         e
     }
+    /// One of several fields that Tab goes through.
+    pub fn stop(mut self) -> Self { self.focus = self.focus.tab_stop(true); self }
     pub fn text(&self) -> String { self.buf.borrow().rope.to_string() }
     pub fn set_text(&mut self, s: &str, cx: &mut Context<Self>) {
         let n = self.buf.borrow().len();
@@ -196,6 +209,11 @@ impl Editor {
         self.reveal_line(line);
         self.select(vec![Sel::caret(at)], cx);
         self.follow = Some(true);
+    }
+    /// Goes to something with a name, where a server says it begins. The cursor ends up on the name, so that it can be renamed or looked up from there.
+    pub fn go_to_name(&mut self, from: (usize, usize), name: &str, cx: &mut Context<Self>) {
+        let (l, c) = { let b = self.buf.borrow(); let a = b.from_lsp(from.0, from.1); b.pos(a + named_at(&b.slice(a..a + 2000), name)) };
+        self.go_to(l, c, cx);
     }
     pub fn go_to_range(&mut self, r: Range<usize>, cx: &mut Context<Self>) {
         let line = self.buf.borrow().pos(r.end).0;
@@ -396,6 +414,13 @@ impl Editor {
     }
 }
 
+/// How many characters into a text a name stands, after `class` or below a decorator for instance. 0 when it isn't there.
+/// Of `(*Server).Close` the last part counts.
+fn named_at(text: &str, name: &str) -> usize {
+    let short = name.rsplit(|c: char| class(c) != 0).find(|s| !s.is_empty()).unwrap_or(name);
+    let alone = |i: usize| !text[..i].chars().next_back().is_some_and(|c| class(c) == 0) && !text[i + short.len()..].starts_with(|c| class(c) == 0);
+    text.match_indices(short).find(|(i, _)| !short.is_empty() && alone(*i)).map_or(0, |(i, _)| text[..i].chars().count())
+}
 /// Column on screen of a character, and the character nearest a column, counting from a row's start.
 fn visual(b: &Buffer, line: usize, from: usize, col: usize, tab: usize) -> usize {
     let mut v = 0;
@@ -461,6 +486,8 @@ pub fn expand_snippet(body: &str) -> (String, Range<usize>) {
 /// How well `q` fits `s`, as letters in order. Higher is better; none if it doesn't fit.
 pub fn fuzzy(q: &str, s: &str) -> Option<i32> {
     if q.is_empty() { return Some(0); }
+    // Nearly always. A big project has very many names to go through on each key.
+    if q.is_ascii() && s.is_ascii() { return fuzzy_ascii(q.as_bytes(), s.as_bytes()); }
     let (ql, sl): (Vec<char>, Vec<char>) = (q.to_lowercase().chars().collect(), s.chars().collect());
     let low: Vec<char> = s.to_lowercase().chars().collect();
     if low.len() != sl.len() { return s.to_lowercase().contains(&q.to_lowercase()).then_some(1); }
@@ -476,6 +503,21 @@ pub fn fuzzy(q: &str, s: &str) -> Option<i32> {
     if i < ql.len() { return None; }
     if low.windows(ql.len()).any(|w| w == ql) { score += 12; }
     Some(score * 4 - (sl.len() as i32).min(80) / 4)
+}
+
+fn fuzzy_ascii(q: &[u8], s: &[u8]) -> Option<i32> {
+    let (mut i, mut score, mut prev) = (0, 0, usize::MAX - 1);
+    for (j, c) in s.iter().enumerate() {
+        if i < q.len() && c.eq_ignore_ascii_case(&q[i]) {
+            let start = j == 0 || !s[j - 1].is_ascii_alphanumeric() || (c.is_ascii_uppercase() && s[j - 1].is_ascii_lowercase());
+            score += 1 + if prev + 1 == j { 6 } else { 0 } + if start { 5 } else { 0 } + if j == 0 { 4 } else { 0 };
+            prev = j;
+            i += 1;
+        }
+    }
+    if i < q.len() { return None; }
+    if s.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q)) { score += 12; }
+    Some(score * 4 - (s.len() as i32).min(80) / 4)
 }
 
 impl Editor {
@@ -548,8 +590,8 @@ impl Editor {
         self.edit_lines(edits, cx);
     }
     fn on_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode != Mode::Full { window.focus_next(cx); return; }
         if self.popup.is_some() { return self.accept(cx); }
+        if self.mode != Mode::Full { if self.focus.tab_stop { window.focus_next(cx); } return; }
         let multi = { let b = self.buf.borrow(); self.sels.iter().any(|s| b.pos(s.start()).0 != b.pos(s.end()).0) };
         if multi { return self.indent(false, cx); }
         let edits = {
@@ -563,9 +605,8 @@ impl Editor {
             let r = if s.is_empty() { f(self, &b, s.head) } else { s.range() };
             let r = r.start.max(last).min(r.end)..r.end; last = r.end; (r, String::new())
         }).collect() };
-        let old = self.popup.is_some();
         self.change(edits, Kind::Delete, cx);
-        if old { self.refilter(cx); } else { self.hush(); }
+        if self.sels.len() > 1 || !self.keep_up(cx) { self.hush(); }
         if self.sign.is_some() { self.signature(cx); }
     }
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -856,8 +897,8 @@ impl Editor {
         let sel = self.selected();
         let seed = if sel.contains('\n') { String::new() } else { sel };
         if self.find.is_none() {
-            let query = cx.new(|cx| Editor::field(Mode::Line, "Find", window, cx));
-            let with = cx.new(|cx| Editor::field(Mode::Line, "Replace", window, cx));
+            let query = cx.new(|cx| Editor::field(Mode::Line, "Find", window, cx).stop());
+            let with = cx.new(|cx| Editor::field(Mode::Line, "Replace", window, cx).stop());
             let subs = vec![
                 cx.subscribe_in(&query, window, |e, _, ev, w, cx| match ev { Event::Changed => { e.refind(cx); e.step_find(0, cx); } Event::Submit => e.step_find(1, cx), Event::Cancel => e.close_find(w, cx), _ => {} }),
                 cx.subscribe_in(&with, window, |e, _, ev, w, cx| match ev { Event::Submit => e.replace_one(cx), Event::Cancel => e.close_find(w, cx), _ => {} }),
@@ -881,8 +922,8 @@ impl Editor {
         f.hits.clear();
         f.bad = false;
         if !q.is_empty() {
-            match pattern(&q, f.case, f.word, f.regex) {
-                Ok(re) => { let t = b.rope.to_string(); f.hits = re.find_iter(&t).filter(|m| !m.is_empty()).take(20_000).map(|m| b.rope.byte_to_char(m.start())..b.rope.byte_to_char(m.end())).collect(); }
+            match Want::new(&q, f.case, f.word, f.regex) {
+                Ok(want) => { let t = b.rope.to_string(); f.hits = want.each(&t).take(SHOWN).map(|m| b.rope.byte_to_char(m.start)..b.rope.byte_to_char(m.end)).collect(); }
                 Err(_) => f.bad = true,
             }
         }
@@ -901,43 +942,70 @@ impl Editor {
         let h = f.hits[i].clone();
         self.go_to_range(h, cx);
     }
-    fn replacement(&self, h: &Range<usize>, cx: &App) -> String {
-        let f = self.find.as_ref().unwrap();
-        let with = f.with.read(cx).text();
-        if !f.regex { return with; }
-        let hit = self.buf.borrow().slice(h.clone());
-        pattern(&f.query.read(cx).text(), f.case, f.word, true).map_or(with.clone(), |re| re.replace(&hit, with.as_str()).into_owned())
-    }
+    /// What is looked for, and what is to take its place.
+    fn swap(&self, cx: &App) -> Option<(Want, String)> { let f = self.find.as_ref()?; Some((Want::new(&f.query.read(cx).text(), f.case, f.word, f.regex).ok()?, f.with.read(cx).text())) }
     fn replace_one(&mut self, cx: &mut Context<Self>) {
         let cur = self.sels.last().map(|s| s.range()).unwrap_or(0..0);
-        if self.find.as_ref().is_some_and(|f| f.hits.contains(&cur)) { let t = self.replacement(&cur, cx); self.change(vec![(cur, t)], Kind::Other, cx); self.refind(cx); }
+        if self.find.as_ref().is_some_and(|f| f.hits.contains(&cur)) && let Some((want, with)) = self.swap(cx) {
+            let s = { let b = self.buf.borrow(); want.put(&b.rope.to_string(), b.rope.char_to_byte(cur.start), &with) };
+            self.change(vec![(cur, s)], Kind::Other, cx);
+            self.refind(cx);
+        }
         self.step_find(0, cx);
     }
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let hits = self.find.as_ref().map(|f| f.hits.clone()).unwrap_or_default();
-        let e: Vec<_> = hits.into_iter().map(|h| { let t = self.replacement(&h, cx); (h, t) }).collect();
-        if !e.is_empty() { self.change(e, Kind::Other, cx); let s = self.sels[0]; self.sels = vec![s]; }
+        let Some((want, with)) = self.swap(cx) else { return };
+        // Where there are more than can be shown, the whole text is changed at once.
+        let whole = self.find.as_ref().is_some_and(|f| f.hits.len() >= SHOWN);
+        let e: Vec<_> = { let b = self.buf.borrow(); let t = b.rope.to_string(); if whole { vec![(0..b.len(), want.swap(&t, &with).0)] } else { want.each(&t).map(|m| (b.rope.byte_to_char(m.start)..b.rope.byte_to_char(m.end), want.put(&t, m.start, &with))).collect() } };
+        if e.is_empty() { return; }
+        // The cursor and the view stay where they are.
+        let was = self.sels.last().copied().unwrap_or(Sel::caret(0));
+        let (line, col) = self.buf.borrow().pos(was.head);
+        let now = Sel { head: moved(was.head, &e), anchor: moved(was.anchor, &e), ..was };
+        self.change(e, Kind::Other, cx);
+        self.sels = vec![if whole { Sel::caret(self.buf.borrow().at(line, col)) } else { now }];
+        self.follow = None;
         self.refind(cx);
     }
 
     /// CSS and HTML names have dashes in them.
     fn in_name(&self, c: char) -> bool { class(c) == 0 || c == '-' && matches!(self.buf.borrow().lang.as_str(), "css" | "scss" | "less" | "html") }
     fn prefix(&self) -> (Range<usize>, String) { let b = self.buf.borrow(); let at = self.head(); let mut a = at; while a > 0 && b.char(a - 1).is_some_and(|c| self.in_name(c)) { a -= 1; } (a..at, b.slice(a..at)) }
+    /// Whether what is just before the cursor calls for suggestions, such as a dot.
+    fn opens(&self) -> bool {
+        let (b, at) = (self.buf.borrow(), self.head());
+        let back = |n: usize| at.checked_sub(n).and_then(|i| b.char(i));
+        (self.server.is_some() || crate::css::is(&b.lang)) && back(1).is_some_and(|c| lsp::opens(&b.lang, back(2), c))
+    }
     fn suggest(&mut self, c: char, cx: &mut Context<Self>) {
-        if self.mode != Mode::Full || self.sels.len() > 1 || !Settings::get(cx).bool("editor.quickSuggestions", true) { return; }
+        if self.mode != Mode::Full { return; }
+        let (one, word) = (self.sels.len() == 1, self.in_name(c));
         // In prose, Enter should end the line and not take a suggestion.
-        if matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log") { return; }
-        let word = self.in_name(c);
-        if matches!(c, '(' | ',' | ')') || self.sign.is_some() { self.signature(cx); }
-        if word && self.popup.is_some() { return self.refilter(cx); }
-        let open = { let b = self.buf.borrow(); (self.server.is_some() || crate::css::is(&b.lang)) && lsp::opens(&b.lang, self.head().checked_sub(2).and_then(|i| b.char(i)), c) };
-        if word || open { self.complete(false, cx); } else { self.hush(); }
+        let on = one && Settings::get(cx).bool("editor.quickSuggestions", true) && !matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log");
+        if on && (matches!(c, '(' | ',' | ')') || self.sign.is_some()) { self.signature(cx); }
+        if one && word && self.keep_up(cx) { return; }
+        if on && (word || self.opens()) { self.complete(false, cx); } else { self.hush(); }
+    }
+    /// After the word at the cursor changed: narrows the suggestions down to it, and asks for others where these can't do.
+    /// Says whether there were any, or some on their way.
+    fn keep_up(&mut self, cx: &mut Context<Self>) -> bool {
+        let (range, word) = self.prefix();
+        let coming = self.asking.as_ref().is_some_and(|(a, _)| a.covers(range.start, &word));
+        let Some(p) = &self.popup else { return coming };
+        let fits = p.asked.covers(range.start, &word) && (!p.part || word == p.asked.word);
+        if p.asked.at == range.start { self.refilter(cx); }
+        if !fits && !coming { if word.is_empty() && !self.opens() { self.hush(); } else { self.complete(false, cx); } }
+        true
     }
     fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (range, word) = self.prefix();
-        if !asked && word.chars().next().is_some_and(|c| c.is_ascii_digit()) { return; }
-        self.popup_seq += 1;
+        // One made for another place would go in the wrong one.
+        if self.popup.as_ref().is_some_and(|p| p.asked.at != range.start) { self.popup = None; }
+        self.call_off();
+        if !asked && word.chars().next().is_some_and(|c| c.is_ascii_digit()) { self.hush(); return; }
         let seq = self.popup_seq;
+        let spot = Asked { at: range.start, word: word.clone() };
         let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}"), more: None } }).collect();
         // Snippets start a statement, so none belong behind a dot.
         if range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| matches!(c, '.' | ':')) { items.clear(); }
@@ -951,26 +1019,28 @@ impl Editor {
             if let Some(v) = found {
                 if !word.is_empty() && v.iter().all(|h| h.kind != 10) || word.is_empty() { items.clear(); }
                 items.extend(v.into_iter().map(|h| Item { sort: h.label.clone(), label: h.label, detail: h.detail, kind: h.kind, insert: h.insert, caret: Some(h.caret..h.caret), range: None, extra: vec![], more: None }));
-                if word.is_empty() && !asked && items.iter().any(|i| i.kind == 10) { return; }
-                return self.offer(items, cx);
+                if word.is_empty() && !asked && items.iter().any(|i| i.kind == 10) { self.hush(); return; }
+                return self.offer(items, spot, false, cx);
             }
         }
-        let Some((server, first)) = self.ask(range.end) else {
-            if word.is_empty() && !asked { return; }
+        let Some((server, id, first)) = self.ask(range.end) else {
+            if word.is_empty() && !asked { self.hush(); return; }
             // Without a language server: words from around here.
             let b = self.buf.borrow();
             let l = b.pos(range.start).0;
             let whole = { let r = Self::word_at(&b, range.start); b.slice(r) };
             let near = b.slice(b.at(l.saturating_sub(2000), 0)..b.at(l + 2000, 0));
             let mut seen = std::collections::HashSet::new();
-            for w in near.split(|c: char| class(c) != 0) { if w.chars().count() > 3 && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into(), more: None }); } if seen.len() > 3000 { break; } }
+            // Very long lines were made by a program, and their words are of no use.
+            for w in near.lines().filter(|l| l.len() < 2000).flat_map(|l| l.split(|c: char| class(c) != 0)) { if (4..=64).contains(&w.chars().count()) && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into(), more: None }); } if seen.len() > 3000 { break; } }
             drop(b);
-            return self.offer(items, cx);
+            return self.offer(items, spot, false, cx);
         };
+        self.asking = Some((spot.clone(), id));
         // Say so when it takes a while, but only where a list is expected, not at every word typed.
         let tell = asked || range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| c == '.' || c == ':');
         cx.spawn(async move |this, cx| {
-            let mut call = first;
+            let (mut call, mut spot) = (first, spot);
             loop {
                 let slow = cx.background_executor().timer(Duration::from_millis(400));
                 let v = match futures::future::select(call, slow).await {
@@ -980,60 +1050,91 @@ impl Editor {
                         call.await
                     }
                 };
-                // No answer at all: the server is gone.
-                let Ok(v) = v else { let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = None; cx.notify(); }); return };
+                // No answer at all: the server is gone, or the question was called off.
+                let Ok(mut v) = v else { let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = None; e.asking = None; cx.notify(); }); return };
                 let none = v["items"].as_array().or(v.as_array()).is_none_or(|a| a.is_empty());
                 if v == lsp::ASK_AGAIN || none && server.loading() {
                     let Ok(true) = this.update(cx, |e, cx| { let on = e.popup_seq == seq; if on && tell { e.waiting = Some(server.name); cx.notify(); } on }) else { return };
                     cx.background_executor().timer(Duration::from_millis(500)).await;
-                    let Ok(Some(next)) = this.update(cx, |e, _| if e.popup_seq == seq { e.ask(range.end) } else { None }) else { let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = None; cx.notify(); }); return };
-                    call = next.1;
+                    // The word may have grown meanwhile.
+                    let next = this.update(cx, |e, cx| {
+                        if e.popup_seq != seq { return None; }
+                        let (r, word) = e.prefix();
+                        let next = e.ask(r.end);
+                        e.asking = next.as_ref().map(|n| (Asked { at: r.start, word }, n.1));
+                        if next.is_none() { e.waiting = None; cx.notify(); }
+                        Some((e.asking.clone()?.0, next?.2))
+                    });
+                    let Ok(Some(next)) = next else { return };
+                    (spot, call) = next;
                     continue;
                 }
                 let _ = this.update(cx, |e, cx| {
                     if e.popup_seq != seq { return; }
                     e.waiting = None;
+                    e.asking = None;
                     cx.notify();
-                    if e.head() != range.end { return; }
+                    let (now, typed) = e.prefix();
+                    if !spot.covers(now.start, &typed) { return; }
                     let later = server.can("/completionProvider/resolveProvider");
                     let b = e.buf.borrow();
                     let edit = |x: &Value| Some((lsp_range(&b, x.get("range").or(x.get("replace"))?), x["newText"].as_str()?.to_string()));
-                    for i in v["items"].as_array().or(v.as_array()).into_iter().flatten().take(2000) {
-                        let Some(label) = i["label"].as_str() else { continue };
+                    let mut part = v["isIncomplete"] == true;
+                    let list = if v.is_array() { v.take() } else { v["items"].take() };
+                    let Value::Array(list) = list else { return };
+                    // Some servers name everything there is, whatever was typed.
+                    let mut list = list.into_iter().filter(|i| i["label"].as_str().is_some_and(|l| fuzzy(&spot.word, l.trim_start()).is_some()));
+                    for i in list.by_ref().take(5000) {
+                        let label = i["label"].as_str().unwrap_or_default();
                         let te = edit(&i["textEdit"]);
                         let insert = te.as_ref().map(|t| t.1.clone()).or(i["insertText"].as_str().map(String::from)).unwrap_or(label.into());
                         let (insert, caret) = if i["insertTextFormat"] == 2 { let (t, c) = expand_snippet(&insert); (t, Some(c)) } else { (insert, None) };
                         items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["description"].as_str()).or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: te.map(|t| t.0),
                             extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into(),
-                            more: (later && i["additionalTextEdits"].as_array().is_none_or(|a| a.is_empty())).then(|| Rc::new(i.clone())) });
+                            more: (later && i["additionalTextEdits"].as_array().is_none_or(|a| a.is_empty())).then(|| Rc::new(i)) });
                     }
+                    part |= list.next().is_some();
                     drop(b);
-                    e.offer(items, cx);
+                    // Typing went on while a shortened list was made.
+                    let more = part && typed != spot.word;
+                    e.offer(items, spot, part, cx);
+                    if more { e.complete(false, cx); }
                 });
                 return;
             }
         }).detach();
     }
     /// Asks the server what could go at `at`.
-    fn ask(&self, at: usize) -> Option<(Rc<lsp::Server>, futures::channel::oneshot::Receiver<Value>)> {
+    fn ask(&self, at: usize) -> Option<(Rc<lsp::Server>, i64, futures::channel::oneshot::Receiver<Value>)> {
         let (s, p) = self.server.clone().zip(self.buf.borrow().path.clone())?;
         // SuperHTML says nothing about a tag that is half typed, so it is asked about a finished one.
         let whole = if s.name == "superhtml" { let b = self.buf.borrow(); html_ask(&b.rope.to_string(), at) } else { None };
         let at = whole.as_ref().map_or(at, |w| w.1);
-        match &whole { Some((t, _)) => s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(&p),"version":self.buf.borrow().version + 1},"contentChanges":[{"text":t}]})), None => self.sync(&s) }
+        match &whole { Some((t, _)) => { s.news(&p, u64::MAX); s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(&p),"version":self.buf.borrow().version + 1},"contentChanges":[{"text":t}]})) } None => self.sync(&s) }
         let b = self.buf.borrow();
         let (l, c) = b.to_lsp(at);
         // A server may answer differently, or not at all, depending on the character that asked.
         let typed = at.checked_sub(1).and_then(|i| b.char(i)).filter(|c| !self.in_name(*c) && s.caps_list("/completionProvider/triggerCharacters", *c));
         let context = match typed { Some(c) => json!({"triggerKind":2,"triggerCharacter":c}), None => json!({"triggerKind":1}) };
-        let r = s.request("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c},"context":context}));
+        let (id, r) = s.call("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(&p)},"position":{"line":l,"character":c},"context":context}));
         drop(b);
         if whole.is_some() { self.sync(&s); }
-        Some((s, r))
+        Some((s, id, r))
     }
     /// Closes the suggestions, and stops waiting for any.
-    fn hush(&mut self) -> bool { self.popup_seq += 1; self.waiting.take().is_some() | self.popup.take().is_some() }
-    fn offer(&mut self, all: Vec<Item>, cx: &mut Context<Self>) { self.popup = Some(Popup { all, shown: vec![], at: 0, scroll: UniformListScrollHandle::new() }); self.refilter(cx); }
+    fn hush(&mut self) -> bool { self.call_off(); self.waiting.take().is_some() | self.popup.take().is_some() }
+    /// Takes back the question for suggestions, so that the server need not finish it.
+    fn call_off(&mut self) {
+        self.popup_seq += 1;
+        if let Some((_, id)) = self.asking.take() && let Some(s) = &self.server { s.cancel(id); }
+    }
+    fn offer(&mut self, all: Vec<Item>, asked: Asked, part: bool, cx: &mut Context<Self>) {
+        // One picked with the arrow keys stays picked.
+        let old = self.popup.take().filter(|p| p.at > 0).and_then(|p| Some((p.all[*p.shown.get(p.at)?].label.clone(), p.all[p.shown[p.at]].detail.clone())));
+        self.popup = Some(Popup { all, shown: vec![], at: 0, scroll: UniformListScrollHandle::new(), asked, part });
+        self.refilter(cx);
+        if let Some((l, d)) = old && let Some(p) = &mut self.popup && let Some(n) = p.shown.iter().position(|i| p.all[*i].label == l && p.all[*i].detail == d) { p.at = n; p.scroll.scroll_to_item(n, ScrollStrategy::Nearest); }
+    }
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let (_, q) = self.prefix();
         let Some(p) = &mut self.popup else { return };
@@ -1047,6 +1148,7 @@ impl Editor {
     }
     fn accept(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.popup.take() else { return };
+        self.hush();
         let Some(item) = p.shown.get(p.at).map(|i| p.all[*i].clone()) else { return };
         let (word, _) = self.prefix();
         let (start, end) = (item.range.as_ref().map_or(word.start, |r| r.start.min(word.end)), word.end);
@@ -1097,7 +1199,8 @@ impl Editor {
     /// Tells the server what the file says now.
     pub fn sync(&self, s: &lsp::Server) {
         let b = self.buf.borrow();
-        if let Some(p) = &b.path { s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(p),"version":b.version + 1},"contentChanges":[{"text":b.rope.to_string()}]})); }
+        // The same text once more would make it go through everything again.
+        if let Some(p) = &b.path && s.news(p, b.version) { s.notify("textDocument/didChange", json!({"textDocument":{"uri":lsp::uri(p),"version":b.version + 1},"contentChanges":[{"text":b.rope.to_string()}]})); }
     }
     /// The word at the cursor.
     pub fn word(&self) -> String { let b = self.buf.borrow(); let r = Self::word_at(&b, self.head()); b.slice(r) }
@@ -1188,11 +1291,6 @@ impl Editor {
         }
         None
     }
-}
-pub fn pattern(q: &str, case: bool, word: bool, regex: bool) -> Result<regex::Regex, regex::Error> {
-    let mut p = if regex { q.to_string() } else { regex::escape(q) };
-    if word { p = format!(r"\b(?:{p})\b"); }
-    regex::RegexBuilder::new(&p).case_insensitive(!case).multi_line(true).size_limit(1 << 22).build()
 }
 /// The text without the word being typed at `at`, and with its tag closed; and where that word began.
 fn html_ask(text: &str, at: usize) -> Option<(String, usize)> {
@@ -1504,9 +1602,15 @@ impl Editor {
             let to = to.clamp(0., max);
             // A step of a line is taken at once; a jump glides.
             if motion && full && (to - self.scroll.y).abs() > line_h * 1.5 { self.glide.value = self.scroll.y; self.glide.to(to); } else { self.glide.jump(to); self.scroll.y = to; }
-            if !self.wrap && self.buf.borrow().line_len(hl) <= LONG {
+            if !self.wrap && !full {
+                // The letters of a field aren't all as wide, so it takes the text itself to know where the cursor is.
+                let (text, map) = { let b = self.buf.borrow(); let a = b.at(hl, 0); display(&b.slice(a..a + b.line_len(hl).min(LONG)), self.tab) };
+                let (n, at) = (text.len(), map[hc.min(map.len() - 1)]);
+                let s = window.text_system().shape_line(text.into(), fsize, &[run(n, &fnt, u.text)], None);
+                let (x, was) = (f32::from(s.x_for_index(at)), self.scroll.x);
+                self.scroll.x = if x < was { x - 24. } else if x > was + text_w - 2. { x + 2. - text_w } else { was }.min(f32::from(s.width()) + 2. - text_w).max(0.);
+            } else if !self.wrap && self.buf.borrow().line_len(hl) <= LONG {
                 let x = visual(&self.buf.borrow(), hl, 0, hc, self.tab) as f32 * char_w;
-                let x = if full { x } else { x.min(text_w * 40.) };
                 if x < self.scroll.x { self.scroll.x = (x - char_w * 4.).max(0.); } else if x > self.scroll.x + text_w - char_w * 2. { self.scroll.x = x - text_w + char_w * 6.; }
             } else { self.scroll.x = 0.; }
         }
@@ -1515,13 +1619,17 @@ impl Editor {
 
         let first = (self.scroll.y / line_h) as usize;
         let last = (((self.scroll.y + bh) / line_h).ceil() as usize).min(rows);
-        // Colours for what shows; if there isn't time, the text shows plain and the next frame carries on.
+        // Colours for what shows; if there isn't time, the text shows plain or as a guess, and the next frame carries on.
         if full {
-            let upto = self.row(last.saturating_sub(1)).line;
+            let (from, upto) = (self.row(first.min(last.saturating_sub(1))).line, self.row(last.saturating_sub(1)).line);
             let mut b = self.buf.borrow_mut();
             let b = &mut *b;
             if b.huge() { b.syntax = None; } else if b.syntax.is_none() && b.lang != "text" { b.syntax = Syntax::new(&theme::lang(cx), &b.lang, u.code.clone()); }
-            if let Some(s) = &mut b.syntax && !s.ensure(&b.rope, upto, Instant::now() + Duration::from_millis(8)) { window.request_animation_frame(); }
+            if let Some(s) = &mut b.syntax {
+                let end = Instant::now() + Duration::from_millis(8);
+                s.guess(&b.rope, from..=upto, end);
+                if !s.ensure(&b.rope, upto, end) { window.request_animation_frame(); }
+            }
         }
         if full && map_on { self.color_rest(cx); }
 
@@ -1873,7 +1981,7 @@ impl Editor {
         let f = self.find.as_ref()?;
         let cur = self.sels.last().and_then(|s| f.hits.iter().position(|h| *h == s.range()));
         let empty = f.query.read(cx).buf.borrow().len() == 0;
-        let count = if f.bad { "Bad pattern".into() } else if f.hits.is_empty() { if empty { String::new() } else { "No results".into() } } else { format!("{} of {}", cur.map_or("?".into(), |c| (c + 1).to_string()), f.hits.len()) };
+        let count = if f.bad { "Bad pattern".into() } else if f.hits.is_empty() { if empty { String::new() } else { "No results".into() } } else { format!("{} of {}{}", cur.map_or("?".into(), |c| (c + 1).to_string()), f.hits.len(), if f.hits.len() >= SHOWN { "+" } else { "" }) };
         let toggle = |id: &'static str, ic: &'static str, tip: &'static str, on: bool, set: fn(&mut FindBar)| div().id(id).p(px(2.)).rounded(px(4.)).when(on, |d| d.bg(u.accent.opacity(0.25))).hover(|s| s.bg(u.hover)).child(icon(ic, 15., if on { u.fg } else { u.dim }))
             .tooltip(crate::workspace::tip(tip)).on_click(cx.listener(move |e, _, _, cx| { if let Some(f) = &mut e.find { set(f); } e.refind(cx); }));
         let button = |id: &'static str, ic: &'static str, tip: &'static str, go: fn(&mut Self, &mut Window, &mut Context<Self>)| div().id(id).p(px(3.)).rounded(px(4.)).hover(|s| s.bg(u.hover)).child(icon(ic, 15., u.text)).tooltip(crate::workspace::tip(tip)).on_click(cx.listener(move |e, _, w, cx| go(e, w, cx)));
@@ -1944,7 +2052,7 @@ impl Render for Editor {
             DeleteToStart => |e, _, cx| e.erase(cx, |_, b, at| { let (l, c) = b.pos(at); if c == 0 { at.saturating_sub(1)..at } else { b.at(l, 0)..at } });
             Newline => |e, _, cx| { if e.popup.is_some() { return e.accept(cx); } if e.mode == Mode::Full { e.newline(cx) } else { cx.emit(Event::Submit) } };
             HardNewline => |e, _, cx| if e.mode == Mode::Line { cx.emit(Event::Submit) } else { e.newline(cx) };
-            Outdent => |e, w, cx| if e.mode == Mode::Full { e.indent(true, cx) } else { w.focus_prev(cx) };
+            Outdent => |e, w, cx| if e.mode == Mode::Full { e.indent(true, cx) } else if e.focus.tab_stop { w.focus_prev(cx) };
             Escape => |e, w, cx| { if e.hush() | e.sign.take().is_some() || e.hover.take().is_some() { return cx.notify(); } if e.mode == Mode::Full && e.find.is_some() { return e.close_find(w, cx); } if e.sels.len() > 1 || e.mode == Mode::Full && !e.sels[0].is_empty() { let s = e.sels[0]; return e.select(vec![if e.sels.len() > 1 { s } else { Sel::caret(s.head) }], cx); } cx.emit(Event::Cancel); };
             SelectAll => |e, _, cx| { let n = e.buf.borrow().len(); e.sels = vec![Sel::new(0, n)]; cx.emit(Event::Moved); cx.notify(); };
         }
@@ -2017,10 +2125,39 @@ pub fn keys() -> Vec<KeyBinding> {
     }
 }
 
+/// Where a place in the text is once these edits, which are in order, are made.
+fn moved(at: usize, edits: &[(Range<usize>, String)]) -> usize {
+    let mut to = at;
+    for (r, s) in edits.iter().take_while(|e| e.0.start < at) {
+        let (n, old) = (s.chars().count(), r.end.min(at) - r.start);
+        to = to - old + if r.end <= at { n } else { n.min(old) };
+    }
+    to
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn keeps_its_place() {
+        let e = [(2..4, "é".to_string()), (6..9, "longer".into()), (12..12, "x".into())];
+        assert_eq!([0, 2, 3, 4, 5, 6, 8, 9, 12, 13].map(|p| moved(p, &e)), [0, 2, 3, 3, 4, 5, 7, 11, 14, 16]);
+    }
+    /// The quick way for plain letters has to rank as the other one does.
+    #[test]
+    fn finds_where_a_name_stands() {
+        assert_eq!(named_at("class ThreadPool(Base):", "ThreadPool"), 6);
+        assert_eq!(named_at("@née\ndef go(go2):", "go"), 9);
+        assert_eq!(named_at("func (s *Server) Close() error {", "(*Server).Close"), 17);
+        assert_eq!(named_at("step3(p)", "step3()"), 0);
+        assert_eq!((named_at("let logs = log;", "log"), named_at("x", "y"), named_at("x", "")), (11, 0, 0));
+    }
+    #[test]
+    fn ranks_names_alike() {
+        let names = ["src/vs/editor/editorService.ts", "README.md", "a-b_c.TS", "lib/HTTPServer.java", "x", "IEditorService", "node.test-Edge.js"];
+        for q in ["e", "es", "EdS", "service", "a_c", "htt", "x", "tsx", "readme.md", "e.j"] { for n in names { assert_eq!(fuzzy(q, n).map(|s| s + (n.len() as i32) / 4), fuzzy(q, &format!("{n}\u{e9}")).map(|s| s + (n.len() as i32 + 1) / 4), "{q} in {n}"); } }
+    }
     #[test]
     fn html_is_finished() {
         let ask = |t: &str| { let at = t.find('|').unwrap(); html_ask(&t.replace('|', ""), at) };
