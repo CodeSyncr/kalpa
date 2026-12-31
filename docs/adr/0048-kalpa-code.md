@@ -43,7 +43,7 @@ Node's own modules were written for this, in JavaScript (`code/assets/node.js`) 
 (`code/src/node.rs`): files, programs, sockets, web requests, streams, hashes, compression and so on. AWS's LLRT has many of them for
 QuickJS, but in a beta that needs an older engine and an async runtime. Where an extension starts Node itself, as those with a language
 server do, it gets this program in Node's place, with the same line for messages. Each module was compared with the real Node on
-the same scripts. In this list now: Auto Rename Tag, language server included, and Todo Tree. There may be 768 MB for these, as large
+the same scripts. In this list now: Auto Rename Tag, language server included, Todo Tree and Tailwind CSS IntelliSense. There may be 768 MB for these, as large
 extensions need it.
 
 **Side panels of extensions are drawn by the app.** (`code/src/views.rs`) The helper keeps what the rows of a tree stand for, and sends
@@ -57,6 +57,12 @@ TypeScript 7 (Go), ty and ruff (Rust) and SuperHTML (Zig) do TypeScript, JavaScr
 Node. The app offers to download them, each at a version and SHA-256 fixed in `code/src/tools.rs`, so updating
 one means changing it there. A `tsc` on the PATH is never used, since it may be an older one that needs Node.
 No native server for CSS was found, so its suggestions come from data in the app.
+
+**Tailwind's language server runs beside the file's own.** (`code/src/tailwind.rs`) Only the server of the Tailwind CSS IntelliSense
+extension is run, by the editor itself and in the process for allowed extensions; the rest of the extension only passes messages on.
+It starts when the extension is allowed and the project uses Tailwind (`package.json`, a `tailwind.*` file or a stylesheet says so).
+Suggestions, hovers, warnings and fixes of both servers are put together. `tailwindCSS.lint.suggestCanonicalClasses` is off unless
+the user turns it on: with it the first list took 17 seconds and 430 MB, without it 2 seconds and 180 MB.
 
 **Debugging speaks the debug adapter protocol** to adapters that need no Node: Apple's `lldb-dap` from Xcode's
 tools for Rust, C, C++ and Swift, Delve for Go and debugpy for Python. The last two are downloaded on request,
@@ -153,6 +159,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 - The process for allowed extensions holds 23 MB with Auto Rename Tag, and its language server 21 MB more, for each window.
 - Todo Tree's process holds 32 MB in a small project, and 65 MB with 12,000 comments, which take it about 11 seconds to list. By its own default it stops at 200 KB of search results, some 2,000 comments;
   `todo-tree.ripgrep.ripgrepMaxBuffer` raises that. What it sets for a workspace goes into the user's settings, as there are no others here.
+- Tailwind's server holds about 220 MB in the largest project tried, for each window with a Tailwind project, and is idle after 5 seconds.
+- Tailwind's server gives as many suggestions as with the real Node in four projects (versions 3 and 4). It can't load
+  `@tailwindcss/oxide`, a native add-on, so it doesn't work out by itself which files belong to which stylesheet.
+  A change in a file that a Tailwind config imports is seen after a restart.
 - Panels of extensions show trees only. Those with web pages, views inside the Explorer, drag and drop and checkboxes are missing.
 - ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
   `vscode` module (suggestions, language servers, web pages), and to be tried.

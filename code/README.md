@@ -60,7 +60,7 @@ Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your V
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
 | JavaScript of indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler | Runs, without Node |
-| JavaScript of Auto Rename Tag and Todo Tree | Runs, without Node, once you allow it |
+| JavaScript of Auto Rename Tag, Todo Tree and Tailwind CSS IntelliSense | Runs, without Node, once you allow it |
 | Other JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
 
 JavaScript runs on QuickJS, in a small process beside the app that starts only when an extension needs it. It can read files,
@@ -70,6 +70,10 @@ others go on; `Developer: Restart Extension Host` starts it again.
 Some extensions need more than that. Kalpa Code asks once for each of them, and none of its code runs before you choose Allow.
 From then on it can change files, start programs and use the network, as every extension can in VS Code. The page of the
 extension has a button to change your answer, and uninstalling it forgets the answer.
+
+Tailwind CSS IntelliSense works in projects that use Tailwind: class suggestions with their colors, the CSS of a class under the
+pointer, warnings with fixes, and "Tailwind CSS: Sort Selection" in the command palette. The check that proposes shorter class names
+is off, as it makes the start slow; `"tailwindCSS.lint.suggestCanonicalClasses": "suggestion"` in the settings turns it on.
 
 An extension with a side panel, such as Todo Tree, has its icon under the others at the left, and its menus and buttons in the panel.
 What it wants to find again, such as folders you closed, is kept in `extension-data` in the app's folder.

@@ -76,9 +76,9 @@ fn border(s: &str) -> (Option<[f32; 4]>, String, Option<Hsla>) {
 type Looks = Rc<[Look; 2]>;
 /// What was marked in one way in one editor: from where to where, in order, by character.
 #[derive(Clone)]
-pub struct Layer { pub editor: u64, style: u64, looks: Looks, pub at: Vec<(u32, u32)>, longest: u32 }
+pub struct Layer { pub editor: u64, pub style: u64, looks: Looks, pub at: Vec<(u32, u32)>, longest: u32 }
 impl Layer {
-    fn new(editor: u64, style: u64, looks: Looks, at: Vec<(u32, u32)>) -> Self { let longest = longest(&at); Layer { editor, style, looks, at, longest } }
+    pub fn new(editor: u64, style: u64, looks: Looks, at: Vec<(u32, u32)>) -> Self { let longest = longest(&at); Layer { editor, style, looks, at, longest } }
     pub fn look(&self, dark: bool) -> &Look { &self.looks[dark as usize] }
     /// The text changed at `at`: `del` characters went, and `ins` came.
     pub fn moved(&mut self, at: usize, del: usize, ins: usize) { moved(&mut self.at, &mut self.longest, Cut { at, del, ins }); }
@@ -179,7 +179,7 @@ impl Helper {
 }
 
 /// The installed extensions that have code which runs here.
-pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs).cloned().collect() }
+pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs && e.id() != crate::tailwind::ID).cloned().collect() }
 /// Things that come from the helper with more rights have numbers from here on.
 const FREE: u64 = 1 << 40;
 fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
@@ -240,6 +240,7 @@ fn pieces(s: &str) -> Vec<Result<&str, &str>> {
 impl Workspace {
     /// Looks at what is installed, and starts or restarts the helper if other extensions with code are there now.
     pub fn plugins_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wind_turned(cx);
         let all = cx.global::<Installed>();
         self.plugins.seen = all.0.as_ptr() as usize;
         let set: Vec<String> = running(all).iter().map(|e| format!("{} {} {}", e.id(), e.text("version"), extensions::needs_leave(&e.id()) && extensions::leave(&e.id()) == Some(true))).collect();
@@ -269,7 +270,7 @@ impl Workspace {
         for v in gone { p.views.remove(v); }
         if free { p.facts.clear(); }
         self.toasts.retain(|t| t.ask.as_ref().is_none_or(|a| !a.answer.of(free)));
-        for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); let n = b.layers.len(); b.layers.retain(|l| (l.style >= FREE) != free); if b.layers.len() != n { cx.notify(); } }); }
+        for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); let n = b.layers.len(); b.layers.retain(|l| l.style >= crate::tailwind::TINT || (l.style >= FREE) != free); if b.layers.len() != n { cx.notify(); } }); }
         cx.notify();
     }
     /// Starts the extensions that want to run from the beginning. Others wait for their commands.
@@ -292,7 +293,7 @@ impl Workspace {
         self.plugins.say(free, json!({"t":"wake","id":id}));
     }
     /// Asks whether an extension may do what programs may, and then starts it, with the command it was wanted for if there is one.
-    fn ask_leave(&mut self, id: &str, name: &str, then: Option<(String, Vec<Value>)>, cx: &mut Context<Self>) {
+    pub fn ask_leave(&mut self, id: &str, name: &str, then: Option<(String, Vec<Value>)>, cx: &mut Context<Self>) {
         // One question is enough. A command that was chosen asks again.
         if !self.plugins.asked.insert(id.into()) && then.is_none() { return; }
         let (this, id, by) = (cx.entity().downgrade(), id.to_string(), SharedString::from(name.to_string()));
@@ -324,6 +325,7 @@ impl Workspace {
     pub fn leave_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (id, then) in std::mem::take(&mut self.plugins.leave) {
             if extensions::leave(&id) != Some(true) { continue; }
+            if id == crate::tailwind::ID { self.wind_turned(cx); continue; }
             // The helper knows its extensions from its start.
             self.end_plugins(true, cx);
             self.look_at_offer(cx);

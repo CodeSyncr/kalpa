@@ -27,7 +27,7 @@ fn readies(token: &str) -> bool { !token.contains("flycheck") }
 pub type Spec = (&'static str, &'static [&'static str], &'static str);
 pub fn servers_for(lang: &str) -> &'static [Spec] {
     const TS: &[&str] = &["--lsp", "--stdio"];
-    match lang {
+    match crate::theme::lang_id(lang) {
         "rust" => &[("rust-analyzer", &[], "rust")],
         "go" => &[("gopls", &[], "go")],
         "c" => &[("clangd", &["--function-arg-placeholders=0"], "c")],
@@ -48,6 +48,7 @@ pub fn servers_for(lang: &str) -> &'static [Spec] {
 }
 /// Answers a server that asks for its settings.
 fn settings(name: &str, section: &str) -> Value {
+    if name == crate::tailwind::NAME { return crate::tailwind::settings(section); }
     // Rename a thing where it is defined too, and not just give it another name in this file.
     if name == "typescript" && matches!(section, "js/ts" | "typescript" | "javascript") { return json!({"preferences":{"useAliasesForRenames":false}}); }
     Value::Null
@@ -59,6 +60,7 @@ pub fn helps(name: &str) -> bool { name == "ruff" }
 pub fn minds(name: &str, p: &Path) -> bool {
     let Some(e) = p.extension().and_then(|e| e.to_str()).filter(|e| !e.bytes().all(|b| b.is_ascii_digit())) else { return true };
     match name {
+        crate::tailwind::NAME => crate::tailwind::minds(p),
         "gopls" => matches!(e, "go" | "mod" | "sum" | "work" | "s" | "h" | "c"),
         "rust-analyzer" => matches!(e, "rs" | "toml" | "lock"),
         "typescript" => matches!(e, "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "json"),
@@ -71,7 +73,7 @@ pub fn asks_for_errors(name: &str) -> bool { name == "typescript" }
 
 /// Whether typing `c` after `before` should open suggestions. Not after every `:`, or Enter behind `def f():` would take one.
 pub fn opens(lang: &str, before: Option<char>, c: char) -> bool {
-    match lang {
+    match crate::theme::lang_id(lang) {
         "css" | "scss" | "less" => matches!(c, ':' | ' ' | '@' | '('),
         "html" => matches!(c, '<' | ' ' | '"' | '/'),
         "typescript" | "javascript" => matches!(c, '.' | '"' | '\'' | '/' | '@'),
@@ -133,7 +135,12 @@ pub fn read(r: &mut impl BufRead) -> Option<Value> {
 impl Server {
     pub fn start(name: &'static str, args: &[&str], root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
         let bin = crate::tools::find(name).ok_or_else(|| anyhow::anyhow!("{name} is not installed"))?;
-        let mut child = config::command(bin).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut c = config::command(bin);
+        c.args(args);
+        Self::start_as(name, c, root, notes)
+    }
+    pub fn start_as(name: &'static str, mut program: std::process::Command, root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
+        let mut child = program.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         crate::output::say("Language servers", &format!("{name} started for {}", root.display()));
         let stderr = child.stderr.take().unwrap();
         std::thread::spawn(move || for l in BufReader::new(stderr).split(b'\n') { let Ok(l) = l else { break }; crate::output::say("Language servers", &format!("[{name}] {}", String::from_utf8_lossy(&l))); });
@@ -252,6 +259,11 @@ mod tests {
         let p = Path::new("/a b/é#%.rs");
         assert_eq!(uri(p), "file:///a%20b/%C3%A9%23%25.rs");
         assert_eq!(from_uri(&uri(p)).unwrap(), p);
+    }
+    #[test]
+    fn react_files_have_their_server() {
+        for (l, id) in [("tsx", "typescriptreact"), ("jsx", "javascriptreact")] { assert_eq!(servers_for(l), [("typescript", &["--lsp", "--stdio"][..], id)]); }
+        assert!(opens("tsx", None, '<'));
     }
     #[test]
     fn dropped_questions() {

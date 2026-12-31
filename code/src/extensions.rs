@@ -48,7 +48,7 @@ fn id_of(m: &Value) -> String { format!("{}.{}", m["publisher"].as_str().unwrap_
 /// Extensions whose code has been tried here, and runs.
 const TRIED: &[&str] = &["oderwat.indent-rainbow", "wayou.vscode-todo-highlight", "dzhavat.bracket-pair-toggler"];
 /// The same for those that change files, start programs or use the network. They only run once someone allowed it.
-const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree"];
+const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree", crate::tailwind::ID];
 /// Whether an extension needs to be allowed before it runs.
 pub fn needs_leave(id: &str) -> bool { TRIED_OPEN.iter().any(|t| t.eq_ignore_ascii_case(id)) }
 /// What was answered for each extension that asked, by its name.

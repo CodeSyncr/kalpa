@@ -66,6 +66,7 @@ impl Workspace {
     }
     /// Tells the language servers what became of files that other programs changed.
     pub fn tell_servers(&mut self, v: &[(PathBuf, Fate)], cx: &mut Context<Self>) {
+        self.wind_files(v, cx);
         let mut ask = false;
         for s in self.running() {
             // One that may be new may also have been there before, and hold something else now. Said in this order, it is taken as both.

@@ -73,7 +73,7 @@ impl Workspace {
     }
     fn holds(&self, s: &str, view: &str, item: Option<&str>, cx: &App) -> bool { s.is_empty() || when::holds(s, &|k| self.fact(k, view, item, cx)) }
     /// Whether an extension keeps a command out of the list of commands just now.
-    pub fn palette_hides(&self, id: &str, cx: &App) -> bool { self.plugins.offer.menus.iter().any(|m| m.place == PLACES[2] && m.command == id && !self.holds(&m.when, "", None, cx)) }
+    pub fn palette_hides(&self, id: &str, cx: &App) -> bool { id.starts_with("tailwindCSS.") && !self.wind_here() || self.plugins.offer.menus.iter().any(|m| m.place == PLACES[2] && m.command == id && !self.holds(&m.when, "", None, cx)) }
     fn views_of<'a>(&'a self, s: &'a Shelf, cx: &'a App) -> impl Iterator<Item = &'a (&'static str, String, String)> + 'a { s.views.iter().filter(|v| self.holds(&v.2, v.0, None, cx)) }
     /// The panels that have something to show.
     fn shelves<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a Shelf> + 'a { self.plugins.offer.shelves.iter().filter(|s| self.views_of(s, cx).next().is_some()) }

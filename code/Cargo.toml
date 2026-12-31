@@ -19,7 +19,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 ignore = "0.4"
 globset = "0.4"
-rquickjs = "0.15"
+rquickjs = { version = "0.15", features = ["loader"] }
 regex = "1"
 notify = "8"
 futures = "0.3"

@@ -64,7 +64,7 @@ pub struct Workspace {
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
     pub palette: Option<Palette>, /// What was chosen in a list where several can be.
     pub ticked: Option<Vec<usize>>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
-    servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
+    pub servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, pub wind: crate::tailwind::Wind, pub dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, pub notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     pub keeper: crate::recover::Keeper, pub keys_page: Option<crate::shortcuts::Page>, pub task_state: crate::tasks::Tasks,
     pub plugins: crate::plugins::Plugins, pub toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
@@ -128,7 +128,7 @@ impl Workspace {
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
-            terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            wind: Default::default(), terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), plugins: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -448,7 +448,7 @@ impl Workspace {
                 { let b = e.read(cx).buf.clone(); let mut b = b.borrow_mut(); b.path = Some(p.clone()); b.mark_unsaved(); b.lang = theme::lang(cx).detect_language(&name_of(&p)).unwrap_or("text".into()); b.syntax = None; }
                 let lang = e.read(cx).buf.borrow().lang.clone();
                 let rules = theme::rules(cx, &lang);
-                e.update(cx, |e, _| { e.rules = rules; e.server = None; e.helper = None; });
+                e.update(cx, |e, _| { e.rules = rules; e.server = None; e.helper = None; e.wind = None; });
                 if w.write(&e, true, window, cx) { w.serve(&e, cx); if let Some(t) = then { t(w, window, cx) } }
             });
         }).detach();
@@ -478,7 +478,7 @@ impl Workspace {
         cx.notify();
         true
     }
-    pub fn reload_settings(&mut self, cx: &mut Context<Self>) { let s = Settings::load(); let (t, i) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string()); cx.set_global(s); let f = FileIcons::load(cx, &i); cx.set_global(f); theme::apply(cx, &t); self.recolor(cx); }
+    pub fn reload_settings(&mut self, cx: &mut Context<Self>) { let s = Settings::load(); let (t, i) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string()); cx.set_global(s); let f = FileIcons::load(cx, &i); cx.set_global(f); theme::apply(cx, &t); self.recolor(cx); self.wind_settings(cx); }
     pub fn recolor(&mut self, cx: &mut Context<Self>) { for e in self.editors() { e.read(cx).buf.borrow_mut().syntax = None; } cx.refresh_windows(); }
 
     /// Takes in settings that were changed outside, and shortcuts if they were.
@@ -554,7 +554,7 @@ impl Workspace {
     }
     fn split(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tab().cloned() else { return };
-        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } Tab::Claude(_) => { let c = self.make_claude(true, window, cx); Tab::Claude(c) } t => t };
+        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone(), r.wind.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper, n.wind) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } Tab::Claude(_) => { let c = self.make_claude(true, window, cx); Tab::Claude(c) } t => t };
         self.groups.insert(self.group + 1, Group { tabs: vec![t], ..Default::default() });
         self.group += 1;
         self.focus_tab(window, cx);
@@ -613,6 +613,7 @@ impl Workspace {
             s.notify("textDocument/didOpen", json!({"textDocument":{"uri":lsp::uri(&path),"languageId":id,"version":v,"text":text}}));
             e.update(cx, |e, _| if lsp::helps(name) { e.helper = Some(s) } else { e.server = Some(s) });
         }
+        self.blow(e, cx);
         self.pull_errors(cx);
         self.offer_tools(&lang, cx);
     }
@@ -638,7 +639,7 @@ impl Workspace {
             lsp::Note::Edit(v) => self.server_edit(v, cx),
             lsp::Note::Diagnostics(by, p, v) => { let v = crate::tasks::once(lsp::merge(self.diags.get(&p).map_or(&[], |d| &d[..]), by, v)); for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
             lsp::Note::Status(k, s) => { if s.is_empty() { self.said.remove(k); } else { self.said.insert(k, s); } }
-            lsp::Note::Gone(k) => if self.servers.keys().any(|s| s.0 == k) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
+            lsp::Note::Gone(k) => if self.servers.keys().any(|s| s.0 == k) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } if e.wind.as_ref().is_some_and(|s| s.name == k) { e.wind = None; e.untint(); } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
         }
     }
 

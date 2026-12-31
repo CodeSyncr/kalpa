@@ -57,6 +57,7 @@ impl Host {
             let mut l = lost.borrow_mut();
             if handled { l.retain(|(p, _)| p.clone().restore(&cx).is_ok_and(|p| p != promise)); } else { l.push((Persistent::save(&cx, promise), Persistent::save(&cx, why))); }
         } })));
+        if free { rt.set_loader(Import, Import); }
         let cx = Context::full(&rt)?;
         let things = node::Things::default();
         let module = cx.with(|cx| {
@@ -124,6 +125,21 @@ impl Host {
 
 fn told<'js>(m: &Object<'js>, name: &str, e: Value<'js>) {
     if let Err(e) = m.get::<_, Function>(name).and_then(|f| f.call::<_, ()>((e,))).catch(m.ctx()) { eprintln!("{name}: {e}"); }
+}
+/// What `import` finds, which `vscode.js` works out.
+struct Import;
+impl Import {
+    fn ask<'js, A: IntoArgs<'js>>(cx: &Ctx<'js>, what: &str, args: A) -> rquickjs::Result<String> { cx.globals().get::<_, Object>("__import")?.get::<_, Function>(what)?.call(args) }
+}
+impl rquickjs::loader::Resolver for Import {
+    fn resolve<'js>(&mut self, cx: &Ctx<'js>, base: &str, name: &str, _: Option<rquickjs::loader::ImportAttributes<'js>>) -> rquickjs::Result<String> { Self::ask(cx, "resolve", (base, name)) }
+}
+impl rquickjs::loader::Loader for Import {
+    fn load<'js>(&mut self, cx: &Ctx<'js>, name: &str, _: Option<rquickjs::loader::ImportAttributes<'js>>) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        let m = rquickjs::Module::declare(cx.clone(), name, Self::ask(cx, "code", (name,))?)?;
+        if name.starts_with('/') { m.meta()?.set("url", crate::lsp::uri(Path::new(name.split('?').next().unwrap_or(name))))?; }
+        Ok(m)
+    }
 }
 /// The way Node runs a file, inside a function. The outer one brings what belongs to the extension alone.
 fn compile<'js>(cx: Ctx<'js>, file: String, code: String) -> rquickjs::Result<Value<'js>> {

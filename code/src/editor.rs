@@ -1,5 +1,5 @@
 //! The text editor, and every other text field in the app: one view with three shapes.
-use crate::{find::Want, anim::Spring, buffer::*, config::Settings, icons::icon, lsp, theme::{self, LangRules, ui}};
+use crate::{find::Want, anim::Spring, buffer::*, config::Settings, icons::icon, lsp, tailwind, theme::{self, LangRules, ui}};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::{BTreeSet, HashMap}, ops::Range, rc::Rc, time::{Duration, Instant}};
@@ -8,7 +8,7 @@ actions!(editor, [Left, Right, Up, Down, SelLeft, SelRight, SelUp, SelDown, Word
     Home, End, SelHome, SelEnd, DocStart, DocEnd, SelDocStart, SelDocEnd, PageUp, PageDown, SelPageUp, SelPageDown,
     Backspace, Delete, DeleteWord, DeleteWordRight, DeleteToStart, Newline, NewlineBelow, NewlineAbove, HardNewline, Tab, Outdent, Escape, SelectAll, Copy, Cut, Paste, Undo, Redo,
     ToggleComment, BlockComment, LineUp, LineDown, CopyLineUp, CopyLineDown, DeleteLine, NextMatch, AllMatches, CursorAbove, CursorBelow,
-    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature]);
+    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature, SortClasses]);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Full, Line, Auto }
@@ -21,7 +21,8 @@ pub struct Row { pub line: usize, pub start: usize, pub end: usize }
 
 #[derive(Clone)]
 pub struct Item { pub label: String, pub detail: String, pub kind: u64, pub insert: String, pub caret: Option<Range<usize>>, pub range: Option<Range<usize>>, pub extra: Vec<(Range<usize>, String)>, sort: String, /// As the server sent it, when it may still have imports to add.
-    more: Option<Rc<Value>> }
+    more: Option<Rc<Value>>, /// For the name of a colour.
+    tint: Option<Hsla> }
 struct Popup { all: Vec<Item>, shown: Vec<usize>, at: usize, scroll: UniformListScrollHandle, asked: Asked, part: bool }
 /// Where suggestions were asked for: the start of the word, and how it read then.
 #[derive(Clone)]
@@ -32,6 +33,8 @@ impl Asked {
 }
 /// The call around the cursor: its text, the argument being typed, and where the cursor was.
 struct Sign { label: String, on: Range<usize>, about: String, at: usize }
+/// How far back from the cursor to look for what it is in.
+const BACK: usize = 5000;
 /// The most matches that are marked in one file.
 const SHOWN: usize = 20_000;
 struct FindBar { query: Entity<Editor>, with: Entity<Editor>, replace: bool, case: bool, word: bool, regex: bool, hits: Vec<Range<usize>>, version: u64, bad: bool, _subs: Vec<Subscription> }
@@ -81,7 +84,8 @@ pub struct Editor {
     margin: Option<usize>,
     pub server: Option<Rc<lsp::Server>>,
     /// A second server, for formatting and style.
-    pub helper: Option<Rc<lsp::Server>>,
+    pub helper: Option<Rc<lsp::Server>>, /// Tailwind's server, and what the suggestions at the cursor are for if they are its own.
+    pub wind: Option<Rc<lsp::Server>>, windy: Option<tailwind::Place>, tinting: Task<()>,
     painted: Option<Painted>,
     drag: Drag,
     marked: Option<Range<usize>>,
@@ -91,7 +95,7 @@ pub struct Editor {
     popup: Option<Popup>,
     popup_seq: usize,
     /// The suggestions still on their way, and the number to call them off by.
-    asking: Option<(Asked, i64)>,
+    asking: Option<(Asked, i64, Rc<lsp::Server>)>,
     /// The server whose suggestions are taking a while.
     waiting: Option<&'static str>,
     hover: Option<(usize, String)>,
@@ -159,7 +163,7 @@ impl Editor {
         let version = buf.borrow().version;
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
-            tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
+            tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, wind: None, windy: None, tinting: Task::ready(()), painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
             popup: None, popup_seq: 0, asking: None, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -354,6 +358,7 @@ impl Editor {
         self.preview = false;
         self.pulse = Instant::now();
         self.tidy();
+        self.tint(Duration::from_millis(600), cx);
         self.follow = Some(false);
         self.hover = None;
         if self._blink.is_some() { self.start_blink(cx); }
@@ -1004,9 +1009,16 @@ impl Editor {
         self.refind(cx);
     }
 
+    /// What Tailwind may have something to suggest for at the cursor.
+    fn breeze(&self) -> Option<tailwind::Place> {
+        self.wind.as_ref()?;
+        let (at, zone) = (self.head(), self.zone());
+        let b = self.buf.borrow();
+        tailwind::place(&b.slice(at.saturating_sub(BACK)..at), &b.lang, zone)
+    }
     /// CSS and HTML names have dashes in them.
     fn in_name(&self, c: char) -> bool { class(c) == 0 || c == '-' && matches!(self.buf.borrow().lang.as_str(), "css" | "scss" | "less" | "html") }
-    fn prefix(&self) -> (Range<usize>, String) { let b = self.buf.borrow(); let at = self.head(); let mut a = at; while a > 0 && b.char(a - 1).is_some_and(|c| self.in_name(c)) { a -= 1; } (a..at, b.slice(a..at)) }
+    fn prefix(&self) -> (Range<usize>, String) { let b = self.buf.borrow(); let at = self.head(); if let Some(p) = self.windy { let n = tailwind::name(&b.slice(at.saturating_sub(BACK)..at), p); return (at - n..at, b.slice(at - n..at)); } let mut a = at; while a > 0 && b.char(a - 1).is_some_and(|c| self.in_name(c)) { a -= 1; } (a..at, b.slice(a..at)) }
     /// Whether what is just before the cursor calls for suggestions, such as a dot.
     fn opens(&self) -> bool {
         let (b, at) = (self.buf.borrow(), self.head());
@@ -1033,21 +1045,137 @@ impl Editor {
         // What opens suggestions in code is only a full stop or a quote in a comment.
         let on = on && Settings::get(cx).map.get("editor.quickSuggestions") != Some(&Value::Bool(false)) && (zone != Zone::Comment || c == '@');
         if on && (matches!(c, '(' | ',' | ')') || self.sign.is_some()) { self.signature(cx); }
+        let more = quick && word || on && self.opens();
+        self.windy = if on && self.mode == Mode::Full { self.breeze() } else { None };
+        if self.windy.is_some() {
+            // The quote that ends a list of names, or what isn't part of one, asks for nothing.
+            if !self.keep_up(cx) { self.gust(false, more, cx); }
+            return;
+        }
         if one && word && self.keep_up(cx) { return; }
-        if quick && word || on && self.opens() { self.complete(false, cx); } else { self.hush(); }
+        if more { self.complete(false, cx); } else { self.hush(); }
     }
     /// After the word at the cursor changed: narrows the suggestions down to it, and asks for others where these can't do.
     /// Says whether there were any, or some on their way.
     fn keep_up(&mut self, cx: &mut Context<Self>) -> bool {
         let (range, word) = self.prefix();
-        let coming = self.asking.as_ref().is_some_and(|(a, _)| a.covers(range.start, &word));
+        let coming = self.asking.as_ref().is_some_and(|(a, ..)| a.covers(range.start, &word));
         let Some(p) = &self.popup else { return coming };
         let fits = p.asked.covers(range.start, &word) && (!p.part || word == p.asked.word);
         if p.asked.at == range.start { self.refilter(cx); }
-        if !fits && !coming { if word.is_empty() && !self.opens() { self.hush(); } else { self.complete(false, cx); } }
+        if !fits && !coming { if self.windy.is_none() && word.is_empty() && !self.opens() { self.hush(); } else { self.complete(false, cx); } }
         true
     }
     fn complete(&mut self, asked: bool, cx: &mut Context<Self>) {
+        self.windy = self.breeze();
+        if self.windy.is_some() { self.gust(asked, true, cx); } else { self.complete_plain(asked, cx); }
+    }
+    /// Asks Tailwind. If it has nothing here, the others are asked, as long as they would be without it.
+    fn gust(&mut self, asked: bool, others: bool, cx: &mut Context<Self>) {
+        let Some(server) = self.wind.clone() else { return };
+        let (range, word) = self.prefix();
+        if self.popup.as_ref().is_some_and(|p| p.asked.at != range.start) { self.popup = None; }
+        self.call_off();
+        let (seq, spot) = (self.popup_seq, Asked { at: range.start, word });
+        let Some((id, call)) = self.ask_of(&server, range.end) else { return };
+        self.asking = Some((spot.clone(), id, server.clone()));
+        cx.spawn(async move |this, cx| {
+            let v = match futures::future::select(call, cx.background_executor().timer(Duration::from_millis(700))).await {
+                futures::future::Either::Left((v, _)) => v,
+                futures::future::Either::Right((_, call)) => {
+                    let _ = this.update(cx, |e, cx| if e.popup_seq == seq { e.waiting = Some(server.name); cx.notify(); });
+                    call.await
+                }
+            };
+            let _ = this.update(cx, |e, cx| {
+                if e.popup_seq != seq { return; }
+                (e.waiting, e.asking) = (None, None);
+                cx.notify();
+                let mut v = v.unwrap_or_default();
+                let list = if v.is_array() { v.take() } else { v["items"].take() };
+                let none = Vec::new();
+                let list = if let Value::Array(a) = list { a } else { none };
+                if list.is_empty() {
+                    e.windy = None;
+                    if others { e.complete_plain(asked, cx); }
+                    return;
+                }
+                let (now, typed) = e.prefix();
+                if !spot.covers(now.start, &typed) { return; }
+                let b = e.buf.borrow();
+                let items = list.into_iter().filter_map(|i| {
+                    let label = i["label"].as_str()?;
+                    fuzzy(&typed, label)?;
+                    // All of them begin at the same place, which is most often the one that was asked about.
+                    let r = &i["textEdit"]["range"];
+                    let start = lsp_range(&b, r).start;
+                    let insert = i["textEdit"]["newText"].as_str().or(i["insertText"].as_str()).unwrap_or(label);
+                    let (insert, caret) = if i["insertTextFormat"] == 2 { let (t, c) = expand_snippet(insert); (t, Some(c)) } else { (insert.to_string(), None) };
+                    Some(Item { label: label.into(), detail: i["detail"].as_str().unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: r.is_object().then_some(start..spot.at.max(start)), extra: vec![],
+                        sort: i["sortText"].as_str().unwrap_or(label).into(), tint: i["documentation"].as_str().filter(|_| i["kind"] == 16).and_then(crate::css::color), more: Some(Rc::new(i)) })
+                }).collect::<Vec<_>>();
+                drop(b);
+                e.offer(items, spot, false, cx);
+            });
+        }).detach();
+    }
+    /// Asks what the class that is picked stands for. The list comes without that.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
+        let Some((s, p)) = self.wind.clone().filter(|_| self.windy.is_some()).zip(self.popup.as_ref()) else { return };
+        let Some(i) = p.shown.get(p.at).copied().filter(|i| p.all[*i].detail.is_empty()) else { return };
+        let Some(v) = p.all[i].more.clone() else { return };
+        let (seq, label) = (self.popup_seq, p.all[i].label.clone());
+        let r = s.request("completionItem/resolve", (*v).clone());
+        cx.spawn(async move |this, cx| {
+            let v = r.await.unwrap_or_default();
+            let Some(d) = v["detail"].as_str().filter(|d| !d.is_empty()).map(String::from) else { return };
+            let _ = this.update(cx, |e, cx| if e.popup_seq == seq && let Some(x) = e.popup.as_mut().and_then(|p| p.all.get_mut(i)).filter(|x| x.label == label) { x.detail = d; cx.notify(); });
+        }).detach();
+    }
+    /// Puts the classes that are selected in the order Tailwind writes them in.
+    fn sort_classes(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.wind.clone() else { return };
+        let (v, sels) = (self.buf.borrow().version, self.sels.iter().map(Sel::range).filter(|r| !r.is_empty()).collect::<Vec<_>>());
+        if sels.is_empty() { return; }
+        self.sync(&s);
+        let q = { let b = self.buf.borrow(); let Some(p) = &b.path else { return }; json!({"uri":lsp::uri(p),"classLists":sels.iter().map(|r| b.slice(r.clone())).collect::<Vec<_>>()}) };
+        let r = s.request("@/tailwindCSS/sortSelection", q);
+        cx.spawn(async move |this, cx| {
+            let a = r.await.unwrap_or_default();
+            let _ = this.update(cx, |e, cx| {
+                let Some(l) = a["classLists"].as_array().filter(|l| l.len() == sels.len() && e.buf.borrow().version == v) else { return };
+                let edits = sels.into_iter().zip(l).filter_map(|(r, t)| Some((r, t.as_str()?.to_string()))).filter(|(r, t)| e.buf.borrow().slice(r.clone()) != *t).collect::<Vec<_>>();
+                if !edits.is_empty() { e.apply(edits, cx); }
+            });
+        }).detach();
+    }
+    /// Asks which colours the names in the file stand for, once it has been still for a moment.
+    pub fn tint(&mut self, after: Duration, cx: &mut Context<Self>) {
+        let Some(s) = self.wind.clone() else { return };
+        self.tinting = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let Ok(Some((v, r))) = this.update(cx, |e, _| {
+                e.sync(&s);
+                let b = e.buf.borrow();
+                Some((b.version, s.request("textDocument/documentColor", json!({"textDocument":{"uri":lsp::uri(b.path.as_ref()?)}}))))
+            }) else { return };
+            let Ok(a) = r.await else { return };
+            let _ = this.update(cx, |e, cx| {
+                // It is asked again after each change.
+                if e.buf.borrow().version != v { return; }
+                let l = tailwind::layers(cx.entity_id().as_u64(), { let b = e.buf.borrow(); tailwind::tints(&a, |r| Some(lsp_range(&b, r))) });
+                e.untint_of(cx.entity_id().as_u64());
+                let mut b = e.buf.borrow_mut();
+                b.layers.extend(l);
+                b.layers.sort_by_key(|l| (l.style, l.editor));
+                drop(b);
+                cx.notify();
+            });
+        });
+    }
+    fn untint_of(&self, me: u64) { self.buf.borrow_mut().layers.retain(|l| l.style < tailwind::TINT || l.editor != me); }
+    pub fn untint(&mut self) { self.tinting = Task::ready(()); self.buf.borrow_mut().layers.retain(|l| l.style < tailwind::TINT); }
+    fn complete_plain(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (range, word) = self.prefix();
         // One made for another place would go in the wrong one.
         if self.popup.as_ref().is_some_and(|p| p.asked.at != range.start) { self.popup = None; }
@@ -1055,7 +1183,7 @@ impl Editor {
         if !asked && word.chars().next().is_some_and(|c| c.is_ascii_digit()) { self.hush(); return; }
         let seq = self.popup_seq;
         let spot = Asked { at: range.start, word: word.clone() };
-        let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}"), more: None } }).collect();
+        let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}"), more: None, tint: None } }).collect();
         // Snippets start a statement, so none belong behind a dot.
         if range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| matches!(c, '.' | ':')) || !asked && self.zone() != Zone::Code { items.clear(); }
         let lang = self.buf.borrow().lang.clone();
@@ -1065,9 +1193,10 @@ impl Editor {
                 let near = 200_000;
                 crate::css::complete(&b.slice(range.end.saturating_sub(near)..range.end), &b.slice(range.end..range.end + near), &lang)
             };
-            if let Some(v) = found {
+            if let Some(mut v) = found {
+                if self.wind.is_some() && range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)) == Some('@') { v.extend(tailwind::directives()); }
                 if !word.is_empty() && v.iter().all(|h| h.kind != 10) || word.is_empty() { items.clear(); }
-                items.extend(v.into_iter().map(|h| Item { sort: h.label.clone(), label: h.label, detail: h.detail, kind: h.kind, insert: h.insert, caret: Some(h.caret..h.caret), range: None, extra: vec![], more: None }));
+                items.extend(v.into_iter().map(|h| Item { sort: h.label.clone(), label: h.label, detail: h.detail, kind: h.kind, insert: h.insert, caret: Some(h.caret..h.caret), range: None, extra: vec![], more: None, tint: None }));
                 if word.is_empty() && !asked && items.iter().any(|i| i.kind == 10) { self.hush(); return; }
                 return self.offer(items, spot, false, cx);
             }
@@ -1081,11 +1210,11 @@ impl Editor {
             let near = b.slice(b.at(l.saturating_sub(2000), 0)..b.at(l + 2000, 0));
             let mut seen = std::collections::HashSet::new();
             // Very long lines were made by a program, and their words are of no use.
-            for w in near.lines().filter(|l| l.len() < 2000).flat_map(|l| l.split(|c: char| class(c) != 0)) { if (4..=64).contains(&w.chars().count()) && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into(), more: None }); } if seen.len() > 3000 { break; } }
+            for w in near.lines().filter(|l| l.len() < 2000).flat_map(|l| l.split(|c: char| class(c) != 0)) { if (4..=64).contains(&w.chars().count()) && w != word && w != whole && !w.starts_with(|c: char| c.is_ascii_digit()) && seen.insert(w) { items.push(Item { label: w.into(), detail: String::new(), kind: 1, insert: w.into(), caret: None, range: None, extra: vec![], sort: w.into(), more: None, tint: None }); } if seen.len() > 3000 { break; } }
             drop(b);
             return self.offer(items, spot, false, cx);
         };
-        self.asking = Some((spot.clone(), id));
+        self.asking = Some((spot.clone(), id, server.clone()));
         // Say so when it takes a while, but only where a list is expected, not at every word typed.
         let tell = asked || range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| c == '.' || c == ':');
         cx.spawn(async move |this, cx| {
@@ -1110,7 +1239,7 @@ impl Editor {
                         if e.popup_seq != seq { return None; }
                         let (r, word) = e.prefix();
                         let next = e.ask(r.end);
-                        e.asking = next.as_ref().map(|n| (Asked { at: r.start, word }, n.1));
+                        e.asking = next.as_ref().map(|n| (Asked { at: r.start, word }, n.1, n.0.clone()));
                         if next.is_none() { e.waiting = None; cx.notify(); }
                         Some((e.asking.clone()?.0, next?.2))
                     });
@@ -1140,7 +1269,7 @@ impl Editor {
                         let (insert, caret) = if i["insertTextFormat"] == 2 { let (t, c) = expand_snippet(&insert); (t, Some(c)) } else { (insert, None) };
                         items.push(Item { label: label.into(), detail: i["detail"].as_str().or(i["labelDetails"]["description"].as_str()).or(i["labelDetails"]["detail"].as_str()).unwrap_or("").into(), kind: i["kind"].as_u64().unwrap_or(1), insert, caret, range: te.map(|t| t.0),
                             extra: i["additionalTextEdits"].as_array().into_iter().flatten().filter_map(edit).collect(), sort: i["sortText"].as_str().unwrap_or(label).into(),
-                            more: (later && i["additionalTextEdits"].as_array().is_none_or(|a| a.is_empty())).then(|| Rc::new(i)) });
+                            more: (later && i["additionalTextEdits"].as_array().is_none_or(|a| a.is_empty())).then(|| Rc::new(i)), tint: None });
                     }
                     part |= list.next().is_some();
                     drop(b);
@@ -1170,12 +1299,18 @@ impl Editor {
         if whole.is_some() { self.sync(&s); }
         Some((s, id, r))
     }
+    fn ask_of(&self, s: &lsp::Server, at: usize) -> Option<(i64, futures::channel::oneshot::Receiver<Value>)> {
+        self.sync(s);
+        let b = self.buf.borrow();
+        let (l, c) = b.to_lsp(at);
+        Some(s.call("textDocument/completion", json!({"textDocument":{"uri":lsp::uri(b.path.as_ref()?)},"position":{"line":l,"character":c},"context":{"triggerKind":1}})))
+    }
     /// Closes the suggestions, and stops waiting for any.
     fn hush(&mut self) -> bool { self.call_off(); self.waiting.take().is_some() | self.popup.take().is_some() }
     /// Takes back the question for suggestions, so that the server need not finish it.
     fn call_off(&mut self) {
         self.popup_seq += 1;
-        if let Some((_, id)) = self.asking.take() && let Some(s) = &self.server { s.cancel(id); }
+        if let Some((_, id, s)) = self.asking.take() { s.cancel(id); }
     }
     fn offer(&mut self, all: Vec<Item>, asked: Asked, part: bool, cx: &mut Context<Self>) {
         // One picked with the arrow keys stays picked.
@@ -1193,6 +1328,7 @@ impl Editor {
         p.at = 0;
         p.scroll.scroll_to_item(0, ScrollStrategy::Top);
         if p.shown.is_empty() || p.shown.len() == 1 && p.all[p.shown[0]].insert == q { self.popup = None; }
+        self.look_up(cx);
         cx.notify();
     }
     fn accept(&mut self, cx: &mut Context<Self>) {
@@ -1207,7 +1343,10 @@ impl Editor {
         let caret = item.caret.as_ref().map(|c| (shown(c.start), shown(c.end)));
         let len = text.chars().count();
         // Asked before the text changes, so the positions in the answer are the ones from before.
-        let more = item.more.as_ref().zip(self.server.as_ref()).map(|(i, s)| s.request("completionItem/resolve", (**i).clone()));
+        let from = if self.windy.is_some() { &self.wind } else { &self.server };
+        // A variant is followed by what it is for.
+        let on = self.windy.is_some() && item.insert.ends_with(':');
+        let more = item.more.as_ref().zip(from.as_ref()).map(|(i, s)| s.request("completionItem/resolve", (**i).clone()));
         let style = item.kind == 10 && item.caret.is_some() && crate::css::is(&self.buf.borrow().lang) && item.insert.ends_with(": ;");
         let mut edits = item.extra;
         edits.retain(|(r, _)| r.end <= start || r.start >= end);
@@ -1222,7 +1361,7 @@ impl Editor {
         self.popup = None;
         if text_calls { self.signature(cx); }
         // The values of a CSS property follow at once.
-        if style { self.complete(false, cx); }
+        if style || on { self.complete(false, cx); }
         if let Some(r) = more { cx.spawn(async move |this, cx| {
             let v = r.await.unwrap_or_default();
             let _ = this.update(cx, |e, cx| {
@@ -1253,7 +1392,7 @@ impl Editor {
     }
     /// The word at the cursor.
     pub fn word(&self) -> String { let b = self.buf.borrow(); let r = Self::word_at(&b, self.head()); b.slice(r) }
-    pub fn servers(&self) -> impl Iterator<Item = Rc<lsp::Server>> + use<> { self.server.clone().into_iter().chain(self.helper.clone()) }
+    pub fn servers(&self) -> impl Iterator<Item = Rc<lsp::Server>> + use<> { self.server.clone().into_iter().chain(self.helper.clone()).chain(self.wind.clone()) }
     pub fn sync_all(&self) { for s in self.servers() { self.sync(&s); } }
     pub fn position(&self, at: usize) -> Option<(Rc<lsp::Server>, Value)> {
         let s = self.server.clone()?;
@@ -1275,10 +1414,10 @@ impl Editor {
         let mut said: Vec<String> = { let b = self.buf.borrow(); self.diags.iter().filter(|d| (b.from_lsp(d.start.0, d.start.1)..b.from_lsp(d.end.0, d.end.1).max(b.from_lsp(d.start.0, d.start.1) + 1)).contains(&at)).map(|d| d.message.clone()).collect() };
         // While the program is stopped, what a name holds matters more than what it is.
         let value = self.peek.clone().and_then(|p| { let n = self.expression(at); (!n.is_empty()).then(|| (n.clone(), p(n))) });
-        let call = self.position(at).map(|(s, p)| s.request("textDocument/hover", p));
+        let calls: Vec<_> = self.wind.iter().chain(self.server.iter()).filter_map(|s| { self.sync(s); let b = self.buf.borrow(); let (l, c) = b.to_lsp(at); Some(s.request("textDocument/hover", json!({"textDocument":{"uri":lsp::uri(b.path.as_ref()?)},"position":{"line":l,"character":c}}))) }).collect();
         cx.spawn(async move |this, cx| {
             if let Some((n, r)) = value && let Ok(Some(v)) = r.await { let t: String = v.chars().take(1500).collect(); let _ = this.update(cx, |e, cx| { e.hover = Some((at, format!("{n} = {t}"))); cx.notify(); }); return; }
-            if let Some(r) = call {
+            for r in calls {
                 let v = r.await.unwrap_or_default();
                 let c = &v["contents"];
                 let one = |c: &Value| c.as_str().or(c["value"].as_str()).unwrap_or("").to_string();
@@ -2011,7 +2150,7 @@ impl Editor {
                     let on = i == p.at;
                     let (ic, col) = match it.kind { 2 | 3 | 4 => ("symbol-method", u.ansi[13]), 5 | 10 => ("symbol-field", u.info), 6 => ("symbol-variable", u.info), 7 | 22 | 23 => ("symbol-class", u.warn), 8 => ("symbol-interface", u.info), 9 => ("symbol-namespace", u.dim), 13 | 20 => ("symbol-enum", u.warn), 14 => ("symbol-keyword", u.dim), 15 => ("symbol-snippet", u.dim), 21 => ("symbol-constant", u.info), _ => ("symbol-key", u.dim) };
                     div().id(("item", i)).w_full().h(px(22.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
-                        .child(icon(ic, 14., col))
+                        .map(|d| match it.tint { Some(c) => d.child(div().flex_none().size(px(14.)).p(px(1.)).child(div().size_full().rounded(px(3.)).border_1().border_color(u.widget_border).bg(c))), None => d.child(icon(ic, 14., col)) })
                         .child(div().flex_none().max_w(px(260.)).truncate().font_family("Geist Mono").text_color(if on { u.active_fg } else { u.fg }).child(SharedString::from(it.label.trim().to_string())))
                         .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(11.)).text_color(u.dim).child(SharedString::from(it.detail.replace('\n', " "))))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, cx| { if let Some(p) = &mut e.popup { p.at = i; } e.accept(cx); cx.stop_propagation(); }))
@@ -2115,8 +2254,8 @@ impl Render for Editor {
             Right => |e, _, cx| e.shift(false, cx, |_, b, s| (if s.is_empty() { Self::right(b, s.head) } else { s.end() }, None));
             SelLeft => |e, _, cx| e.shift(true, cx, |_, b, s| (Self::left(b, s.head), None));
             SelRight => |e, _, cx| e.shift(true, cx, |_, b, s| (Self::right(b, s.head), None));
-            Up => |e, _, cx| { if let Some(p) = &mut e.popup { p.at = p.at.checked_sub(1).unwrap_or(p.shown.len() - 1); p.scroll.scroll_to_item(p.at, ScrollStrategy::Nearest); return cx.notify(); } if e.mode == Mode::Line { return cx.emit(Event::Up); } if e.mode == Mode::Auto && e.row_count() == 1 { cx.emit(Event::Up); } e.shift(false, cx, |e, b, s| e.vertical(b, s, -1)) };
-            Down => |e, _, cx| { if let Some(p) = &mut e.popup { p.at = (p.at + 1) % p.shown.len(); p.scroll.scroll_to_item(p.at, ScrollStrategy::Nearest); return cx.notify(); } if e.mode == Mode::Line { return cx.emit(Event::Down); } if e.mode == Mode::Auto && e.row_count() == 1 { cx.emit(Event::Down); } e.shift(false, cx, |e, b, s| e.vertical(b, s, 1)) };
+            Up => |e, _, cx| { if let Some(p) = &mut e.popup { p.at = p.at.checked_sub(1).unwrap_or(p.shown.len() - 1); p.scroll.scroll_to_item(p.at, ScrollStrategy::Nearest); e.look_up(cx); return cx.notify(); } if e.mode == Mode::Line { return cx.emit(Event::Up); } if e.mode == Mode::Auto && e.row_count() == 1 { cx.emit(Event::Up); } e.shift(false, cx, |e, b, s| e.vertical(b, s, -1)) };
+            Down => |e, _, cx| { if let Some(p) = &mut e.popup { p.at = (p.at + 1) % p.shown.len(); p.scroll.scroll_to_item(p.at, ScrollStrategy::Nearest); e.look_up(cx); return cx.notify(); } if e.mode == Mode::Line { return cx.emit(Event::Down); } if e.mode == Mode::Auto && e.row_count() == 1 { cx.emit(Event::Down); } e.shift(false, cx, |e, b, s| e.vertical(b, s, 1)) };
             SelUp => |e, _, cx| e.shift(true, cx, |e, b, s| e.vertical(b, s, -1));
             SelDown => |e, _, cx| e.shift(true, cx, |e, b, s| e.vertical(b, s, 1));
             WordLeft => |e, _, cx| e.shift(false, cx, |_, b, s| (Self::word_left(b, s.head), None));
@@ -2170,7 +2309,7 @@ impl Render for Editor {
                 FoldAll => |e, _, cx| e.fold_all(true, cx);
                 UnfoldAll => |e, _, cx| e.fold_all(false, cx);
                 Definition => |e, _, cx| e.definition(cx);
-                Complete => |e, _, cx| e.complete(true, cx);
+                Complete => |e, _, cx| e.complete(true, cx); SortClasses => |e, _, cx| e.sort_classes(cx);
                 Hover => |e, _, cx| { let at = e.head(); e.show_hover(at, cx) };
                 FormatDoc => |e, _, cx| e.format(cx).detach();
                 WordWrap => |e, _, cx| { e.wrap = !e.wrap; e.rows_key.0 = u64::MAX; cx.notify() };

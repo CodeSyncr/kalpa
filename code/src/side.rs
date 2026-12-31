@@ -273,7 +273,7 @@ impl Workspace {
             b.borrow_mut().path = Some(new);
             let l = b.borrow().lang.clone();
             let r = theme::rules(cx, &l);
-            e.update(cx, |e, cx| { e.rules = r; e.server = None; e.helper = None; cx.notify(); });
+            e.update(cx, |e, cx| { e.rules = r; e.server = None; e.helper = None; e.wind = None; cx.notify(); });
         }
     }
     fn delete(&mut self, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

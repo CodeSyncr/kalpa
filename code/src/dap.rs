@@ -141,7 +141,7 @@ pub fn guess(file: Option<&Path>, lang: &str, roots: &[PathBuf]) -> Result<Value
     let cfg = |v: Value| Ok(v);
     if let Some(f) = file {
         let (dir, s) = (f.parent().unwrap_or(f), f.display().to_string());
-        match lang {
+        match crate::theme::lang_id(lang) {
             "rust" => return match up(dir, "Cargo.toml") { Some(d) => cargo(d, Some(f)), None => cfg(json!({"name": name_of(f), "type": "lldb", "request": "launch", "compile": s})) },
             "c" | "cpp" | "swift" if up(dir, "Package.swift").is_none() => return cfg(json!({"name": name_of(f), "type": "lldb", "request": "launch", "compile": s})),
             "python" => return cfg(json!({"name": name_of(f), "type": "debugpy", "request": "launch", "program": s})),

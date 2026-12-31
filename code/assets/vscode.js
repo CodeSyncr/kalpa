@@ -588,9 +588,10 @@
     };
     require.resolve = name => builtin(name) ? name : resolve(name, folder(from));
     require.resolve.paths = () => [];
-    require.cache = ext.cache ??= Object.create(null); require.main = ext.main; require.extensions = Object.create(null);
+    require.cache = ext.cache ??= Object.create(null); require.main = ext.main; require.extensions = endings;
     return require;
   }
+  const endings = Object.assign(Object.create(null), { '.js'(m, f) { m._compile(host.source(f).replace(/^\uFEFF/, ''), f); }, '.json'(m, f) { m.exports = JSON.parse(host.source(f)); }, '.node'(m, f) { host.source(f); } }), usual = new Set(Object.values(endings));
   function run(ext, file, parent) {
     const had = ext.modules.get(file);
     if (had) return had;
@@ -601,16 +602,39 @@
     const require = m.require = asks(ext, file, m);
     require.cache[file] = m;
     try {
-      const code = host.source(file).replace(/^\uFEFF/, '');
-      if (file.endsWith('.json')) m.exports = JSON.parse(code);
+      // A script can say how files with some ending are read.
+      const kind = endings[/\.[^./]*$/.exec(file)?.[0]], other = kind && !usual.has(kind);
+      if (other) m._compile = (code, f) => modules.prototype._compile.call(m, code, f);
+      const code = other ? '' : host.source(file).replace(/^\uFEFF/, '');
+      if (other) kind(m, file);
+      else if (file.endsWith('.json')) m.exports = JSON.parse(code);
       else host.compile(file, code.replace(/^#!/, '//'))(...ext.own).call(m.exports, m.exports, require, m, file, folder(file));
     } catch (e) { ext.modules.delete(file); delete require.cache[file]; throw e; }
     m.loaded = true;
     return m;
   }
-  function modules() {}
+  const above = d => { const v = []; for (; ; d = folder(d)) { if (!d.endsWith('/node_modules')) v.push(d + '/node_modules'); if (!d) return v; } };
+  function modules(id = '', parent) { Object.assign(this, { id, path: folder(id), exports: {}, filename: null, loaded: false, children: [], paths: [], parent }); }
+  modules.prototype.require = function (n) { return createRequire(this.filename ?? '/')(n); };
+  modules.prototype._compile = function (code, file) { host.compile(file, code.replace(/^#!/, '//'))(...running.own).call(this.exports, this.exports, createRequire(file), this, file, folder(file)); };
   const createRequire = from => { from = String(from?.href ?? from); return asks(running, from.startsWith('file:') ? Uri.parse(from).fsPath : from); };
-  Object.assign(modules, { Module: modules, createRequire, builtinModules: node?.names ?? [], isBuiltin: n => !!node?.has(n), _resolveFilename: (n, m) => node?.has(n) ? n : resolve(n, folder(m?.filename ?? '/')), _load: (n, m) => createRequire(m?.filename ?? '/')(n), _extensions: Object.create(null), _cache: Object.create(null), _nodeModulePaths: () => [], findPackageJSON: () => undefined, register() {}, syncBuiltinESMExports() {}, enableCompileCache() {} });
+  Object.assign(modules, { Module: modules, createRequire, builtinModules: node?.names ?? [], isBuiltin: n => !!node?.has(n), _resolveFilename: (n, m) => node?.has(n) ? n : resolve(n, folder(m?.filename ?? '/')), _load: (n, m) => createRequire(m?.filename ?? '/')(n), _extensions: endings, _cache: Object.create(null), _pathCache: Object.create(null), _nodeModulePaths: d => above(d === '/' ? '' : d), wrapper: ['(function (exports, require, module, __filename, __dirname) { ', '\n});'], wrap: c => modules.wrapper[0] + c + modules.wrapper[1], findPackageJSON: () => undefined, register() {}, syncBuiltinESMExports() {}, enableCompileCache() {} });
+  // What `import` finds. A file of the new kind is read as it is, and for any other there is a small one that hands on what it exports.
+  if (node) {
+    const bare = n => n.startsWith('node:') ? n.slice(5) : n, isNew = f => { if (f.endsWith('.mjs')) return true; if (!f.endsWith('.js')) return false; for (let d = folder(f); d; d = folder(d)) { const p = packed(d); if (p) return p.type === 'module'; } return false; };
+    const parts = n => { const i = /^(file:|\.|\/)/.test(n) ? n.indexOf('?') : -1; return i < 0 ? [n, ''] : [n.slice(0, i), n.slice(i)]; };
+    const plain = n => { const [f] = parts(n); return asks(main ?? running, '/')(f); };
+    Object.defineProperty(globalThis, '__import', { value: {
+      resolve(base, name) { const [n, q] = parts(name); try { return node.has(n) ? `node:${bare(n)}` : resolve(n, folder(parts(base)[0])) + q; } catch (e) { if (e.code === 'MODULE_NOT_FOUND') e.code = 'ERR_MODULE_NOT_FOUND'; throw e; } },
+      get: plain,
+      code(name) {
+        const [f] = parts(name);
+        if (!node.has(name) && isNew(f)) return host.source(f).replace(/^\uFEFF/, '').replace(/^#!/, '//');
+        const m = plain(name), names = m !== null && (typeof m === 'object' || typeof m === 'function') ? Object.keys(m).filter(k => k !== 'default' && /^[A-Za-z_$][\w$]*$/.test(k)) : [];
+        return `const m = __import.get(${JSON.stringify(name)}); export default m;${names.map((k, i) => `const v${i} = m.${k}; export { v${i} as ${k} };`).join('')}`;
+      },
+    } });
+  }
   // What an extension wants to find again the next time. The app writes it down.
   const memento = (ext, where) => { const m = new Map(Object.entries(ext.kept?.[where] ?? {})); return { setKeysForSync() {}, keys: () => [...m.keys()], get: (k, or) => m.has(k) ? copy(m.get(k)) : or, update: async (k, v) => { if (v === undefined) m.delete(k); else m.set(k, copy(v)); send('keep', { id: ext.id, where, key: k, value: v }); } }; };
   // What a file finds without asking for it, made for each extension so that it's clear whose it is.
