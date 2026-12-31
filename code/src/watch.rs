@@ -16,11 +16,19 @@ fn skip(p: &Path) -> bool {
 /// Whether it is about the repository itself, and not a file in it.
 pub fn of_git(p: &Path) -> bool { p.components().any(|c| c.as_os_str() == ".git") }
 
+/// Whether it is the app's own settings or shortcuts, and not a file of a project.
+pub fn is_own(p: &Path) -> bool { matches!(p.file_name().and_then(|n| n.to_str()), Some("settings.json" | "keybindings.json")) && p.parent() == Some(own()) }
+/// The app's own folder. Whatever else is written there means nothing here.
+fn own() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| { let d = crate::config::data_dir(); std::fs::canonicalize(&d).unwrap_or(d) })
+}
+
 /// What is worth knowing of one event.
 pub fn stirs(e: notify::Event) -> impl Iterator<Item = Stir> {
     let moved = !matches!(e.kind, EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)));
     let read = matches!(e.kind, EventKind::Access(_));
-    e.paths.into_iter().filter(move |p| !read && !skip(p)).map(move |p| (p, moved))
+    e.paths.into_iter().filter(move |p| !read && !skip(p) && (!p.starts_with(own()) || is_own(p))).map(move |p| (p, moved))
 }
 
 /// What became of the files, each named once. A folder that was moved here is one event, so its files are looked up.
@@ -72,5 +80,9 @@ mod tests {
         assert_eq!(v(EventKind::Create(CreateKind::File), "/w/.git/HEAD"), [true]);
         for p in ["/w/node_modules/a/i.js", "/w/target/debug/a", "/w/.git/objects/ab/cd", "/w/.DS_Store"] { assert!(v(EventKind::Create(CreateKind::File), p).is_empty(), "{p}"); }
         assert!(v(EventKind::Access(AccessKind::Read), "/w/a.go").is_empty());
+        // Of the app's own files only what a person may change.
+        let ours = |f: &str| { let p = own().join(f); (stirs(Event::new(EventKind::Create(CreateKind::File)).add_path(p.clone())).count(), is_own(&p)) };
+        assert_eq!([ours("settings.json"), ours("keybindings.json"), ours("state.json"), ours("backups/settings.json")], [(1, true), (1, true), (0, false), (0, false)]);
+        assert!(!is_own(Path::new("/w/.vscode/settings.json")) && v(EventKind::Create(CreateKind::File), "/w/.vscode/settings.json") == [true]);
     }
 }

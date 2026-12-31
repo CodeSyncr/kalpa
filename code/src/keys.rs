@@ -50,6 +50,8 @@ pub fn commands() -> Vec<Cmd> {
         "cursorHome" "Cursor Line Start" Home, "cursorEnd" "Cursor Line End" End, "cursorHomeSelect" "Select to Line Start" SelHome, "cursorEndSelect" "Select to Line End" SelEnd, "cursorTop" "Cursor File Start" DocStart, "cursorBottom" "Cursor File End" DocEnd, "cursorTopSelect" "Select to File Start" SelDocStart, "cursorBottomSelect" "Select to File End" SelDocEnd,
         "cursorPageUp" "Cursor Page Up" PageUp, "cursorPageDown" "Cursor Page Down" PageDown, "cursorPageUpSelect" "Select Page Up" SelPageUp, "cursorPageDownSelect" "Select Page Down" SelPageDown];
     c![TERM, false => "workbench.action.terminal.copySelection" "Terminal: Copy" TermCopy, "workbench.action.terminal.paste" "Terminal: Paste" TermPaste, "workbench.action.terminal.clear" "Terminal: Clear" TermClear, "kalpa.terminal.tab" "Terminal: Send Tab" TermKeyTab, "kalpa.terminal.backTab" "Terminal: Send Shift Tab" TermKeyBackTab];
+    c![None, true => "workbench.action.restartExtensionHost" "Developer: Restart Extension Host" RestartPlugins];
+    v.extend(crate::plugins::commands().into_iter().map(|(id, title)| Cmd { id, title, act: Box::new(RunPlugin(id)), ctx: None, listed: true }));
     v
 }
 /// Other names VS Code has for something here.

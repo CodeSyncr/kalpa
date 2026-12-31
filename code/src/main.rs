@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod find; mod git; mod history; mod hunks; mod icons; mod keys; mod listen; mod lsp; mod markdown; mod menu; mod output; mod palette; mod readme; mod recover; mod refactor; mod shortcuts; mod srcmap; mod side; mod talks; mod tasks; mod terminal; mod theme; mod tools; mod watch; mod workspace;
+mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod listen; mod lsp; mod markdown; mod menu; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod shortcuts; mod srcmap; mod side; mod talks; mod tasks; mod terminal; mod theme; mod tools; mod watch; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -86,6 +86,7 @@ fn start(cx: &mut App) {
     let (theme, icons) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string());
     cx.set_global(s);
     cx.set_global(theme::Lang(hl));
+    plugins::learn(&set);
     cx.set_global(set);
     cx.set_global(theme::RulesCache::default());
     theme::apply(cx, &theme);
@@ -116,6 +117,7 @@ fn quit(cx: &mut App) {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|a| a == host::ARG) { host::run() }
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
     let app = gpui_platform::application();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
@@ -177,9 +179,9 @@ mod shot {
                 let _ = w.update(cx, |_, w, cx| match c {
                     "keys" => for k in a.split(' ') { match Keystroke::parse(k) { Ok(k) => { w.dispatch_keystroke(k, cx); } Err(e) => eprintln!("{e}") } },
                     "type" => for ch in a.chars() { let key = if ch == ' ' { "space".into() } else { ch.to_string() }; w.dispatch_keystroke(Keystroke { modifiers: Modifiers::default(), key, key_char: Some(ch.to_string()) }, cx); },
-                    "click" | "rclick" | "dclick" | "move" => { let mut n = a.split(' ').filter_map(|x| x.parse::<f32>().ok()); let p = point(px(n.next().unwrap_or(0.)), px(n.next().unwrap_or(0.))); let b = if c == "rclick" { MouseButton::Right } else { MouseButton::Left };
+                    "click" | "rclick" | "dclick" | "cclick" | "move" => { let mut n = a.split(' ').filter_map(|x| x.parse::<f32>().ok()); let p = point(px(n.next().unwrap_or(0.)), px(n.next().unwrap_or(0.))); let b = if c == "rclick" { MouseButton::Right } else { MouseButton::Left }; let modifiers = Modifiers { platform: c == "cclick", ..Default::default() };
                         w.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: p, ..Default::default() }), cx);
-                        if c != "move" { for k in 1..=if c == "dclick" { 2 } else { 1 } { w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: b, position: p, click_count: k, ..Default::default() }), cx); w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: b, position: p, click_count: k, ..Default::default() }), cx); } } }
+                        if c != "move" { for k in 1..=if c == "dclick" { 2 } else { 1 } { w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: b, position: p, click_count: k, modifiers, ..Default::default() }), cx); w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: b, position: p, click_count: k, modifiers, ..Default::default() }), cx); } } }
                     "scroll" => { let mut n = a.split(' ').filter_map(|x| x.parse::<f32>().ok()); let p = point(px(n.next().unwrap_or(0.)), px(n.next().unwrap_or(0.)));
                         w.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: p, delta: ScrollDelta::Pixels(point(px(0.), px(n.next().unwrap_or(0.)))), ..Default::default() }), cx); }
                     "drag" | "drop" => { let mut n = a.splitn(3, ' '); let p = point(px(n.next().and_then(|x| x.parse().ok()).unwrap_or(0.)), px(n.next().and_then(|x| x.parse().ok()).unwrap_or(0.)));

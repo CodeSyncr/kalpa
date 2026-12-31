@@ -583,7 +583,7 @@ impl Workspace {
         div().size_full().flex().flex_col().child(self.head("Extensions", u).child(button("vi", "cloud-download", "Import from VS Code", u).on_click(|_, w, cx| w.dispatch_action(Box::new(ImportVsCode), cx))).child(button("vx", "package", "Install from a .vsix file", u).on_click(|_, w, cx| w.dispatch_action(Box::new(InstallVsix), cx))))
             .child(div().px(px(12.)).pb(px(8.)).flex().flex_col().gap(px(8.)).child(boxed(&self.ext_query, u)).when_some(self.ext_busy.clone(), |d, t| d.child(div().text_size(px(12.)).text_color(u.dim).child(SharedString::from(t))))
                 .when(!asked, |d| d.child(div().flex().gap(px(6.)).children(["Themes", "Icons", "Snippets"].map(|t| div().id(t).px(px(9.)).py(px(3.)).rounded(px(12.)).border_1().border_color(u.input_border).text_size(px(12.)).hover(|s| s.bg(u.hover)).child(t).on_click(cx.listener(move |w, _, _, cx| { let q = match t { "Icons" => "icon theme", "Themes" => "theme", _ => "snippets" }; w.ext_query.clone().update(cx, |e, cx| e.set_text(q, cx)); w.find_extensions(cx); })))))))
-            .when(none, |d| d.child(div().px(px(16.)).text_size(px(12.5)).text_color(u.dim).child("Themes, icons, snippets and languages from VS Code extensions work here. Nothing is installed yet.")))
+            .when(none, |d| d.child(div().px(px(16.)).text_size(px(12.5)).text_color(u.dim).child("Nothing is installed yet. VS Code extensions with themes, icons, snippets or languages work here, and so do some that run code. A badge says which.")))
             .child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().map(|(i, f)| {
                 let has = Self::installed(&f.id, cx).is_some();
                 let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
@@ -647,7 +647,7 @@ impl Workspace {
         let s = Settings::get(cx);
         let row = |t: &'static str, d: &'static str| div().flex().items_center().gap(px(20.)).py(px(11.)).border_b_1().border_color(u.border).child(div().flex_1().min_w_0().child(div().child(t)).when(!d.is_empty(), |x| x.child(div().text_size(px(12.)).text_color(u.dim).child(d))));
         let set = |k: &'static str, v: Value| cx.listener(move |_: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| { Settings::set(cx, k, v.clone()); cx.refresh_windows(); });
-        let toggle = |k: &'static str, or: bool| { let on = s.bool(k, or); div().id(k).flex_none().w(px(36.)).h(px(21.)).p(px(2.)).rounded(px(11.)).bg(if on { u.accent } else { u.input_border }).child(div().size(px(17.)).rounded_full().bg(white()).ml(px(if on { 15. } else { 0. }))).on_click(set(k, json!(!on))) };
+        let toggle = |k: &'static str, or: bool| { let on = s.bool(k, or); div().id(k).flex_none().w(px(36.)).h(px(21.)).p(px(2.)).rounded(px(11.)).bg(if on { u.accent } else { u.input_border }).child(div().size(px(17.)).rounded_full().bg(white()).ml(px(if on { 15. } else { 0. }))).on_click(set(k, if on == or { json!(!on) } else { Value::Null })) };
         let step = |k: &'static str, or: f64, lo: f64, hi: f64| { let n = s.num(k, or); div().flex().flex_none().items_center().gap(px(3.)).child(button(SharedString::from(format!("{k}-")), "remove", "Less", u).on_click(set(k, json!((n - 1.).max(lo))))).child(div().w(px(30.)).text_center().child(format!("{n}"))).child(button(SharedString::from(format!("{k}+")), "add", "More", u).on_click(set(k, json!((n + 1.).min(hi))))) };
         let choice = |k: &'static str, or: &'static str, opts: &[(&'static str, &'static str)]| { let now = s.str(k, or).to_string(); div().flex().flex_none().p(px(2.)).rounded(px(8.)).bg(u.input_bg).border_1().border_color(u.input_border).children(opts.iter().map(|(v, t)| div().id(SharedString::from(format!("{k}{v}"))).px(px(10.)).py(px(2.)).rounded(px(6.)).text_size(px(12.)).when(*v == now, |d| d.bg(u.active).text_color(u.active_fg)).child(*t).on_click(set(k, json!(v))))) };
         let group = |t: &'static str| div().mt(px(26.)).mb(px(2.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(t);
@@ -664,6 +664,7 @@ impl Workspace {
             .child(row("Indent with spaces", "").child(toggle("editor.insertSpaces", true)))
             .child(row("Word wrap", "").child(choice("editor.wordWrap", "off", &[("off", "Off"), ("on", "On")])))
             .child(row("Minimap", "").child(toggle("editor.minimap.enabled", true)))
+            .child(row("Color brackets by depth", "").child(toggle("editor.bracketPairColorization.enabled", true)))
             .child(row("Suggestions while typing", "").child(toggle("editor.quickSuggestions", true)))
             .child(row("Close brackets for me", "").child(choice("editor.autoClosingBrackets", "always", &[("always", "On"), ("never", "Off")])))
             .child(group("Files"))

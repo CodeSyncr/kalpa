@@ -1,8 +1,9 @@
 //! The text of one file: a rope, its undo history, and its colours.
+use crate::plugins::Layer;
 use gpui::Hsla;
-use irosashi::{Highlighter, Session, StateStack, Theme, TokenizeOptions};
+use irosashi::{Highlighter, ScopeListId, Session, StateStack, Theme, TokenizeOptions};
 use ropey::Rope;
-use std::{collections::{BTreeSet, HashMap}, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::{Duration, Instant, SystemTime}};
+use std::{collections::{BTreeSet, HashMap, VecDeque}, ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::{Duration, Instant, SystemTime}};
 
 /// A cursor, or a selection when its two ends differ. Offsets are in characters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +31,17 @@ impl Break { pub fn new(line: usize) -> Self { Break { line, on: true, cond: Str
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict { pub start: usize, pub base: Option<usize>, pub mid: usize, pub end: usize }
 
+/// A change: where it was, how much went away there and how much came. It counts the way JavaScript does, in UTF-16.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cut { pub at: usize, pub del: usize, pub ins: usize }
+impl Cut {
+    /// This change and the next one, as a single change.
+    fn then(self, n: Cut) -> Cut {
+        let (at, end) = (self.at.min(n.at), (self.at + self.ins).max(n.at + n.del));
+        Cut { at, del: end - self.ins + self.del - at, ins: end - n.del + n.ins - at }
+    }
+}
+
 pub struct Buffer {
     pub rope: Rope,
     pub path: Option<PathBuf>,
@@ -49,12 +61,18 @@ pub struct Buffer {
     pub long: bool,
     /// Kept in order. They move with the text.
     pub breaks: Vec<Break>,
+    /// What extensions marked. It moves with the text too.
+    pub layers: Vec<Layer>,
+    /// The latest changes, with the version that each led to. Those up to `forgot` are no longer there.
+    log: VecDeque<(u64, Cut)>, forgot: u64,
 }
 
 /// A line longer than this is drawn plain and always wraps: laying one out whole can take hundreds of megabytes.
 pub const LONG: usize = 10_000;
 /// Colouring a line of up to this length is always quick.
 const SHORT: usize = 1_000;
+/// How many changes are remembered.
+const LOG: usize = 500;
 /// How much of a very long word is looked at, at each end.
 const WORD: usize = 100;
 
@@ -72,7 +90,7 @@ impl Buffer {
         let crlf = text.contains("\r\n");
         let rope = if crlf { Rope::from_str(&text.replace("\r\n", "\n")) } else { Rope::from_str(text) };
         let long = text.split('\n').any(|l| l.len() > LONG);
-        Buffer { long, breaks: vec![], rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
+        Buffer { long, breaks: vec![], layers: vec![], log: Default::default(), forgot: 0, rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
     }
     pub fn dirty(&self) -> bool { self.state != self.saved }
     pub fn mark_saved(&mut self) {
@@ -147,6 +165,12 @@ impl Buffer {
     fn apply(&mut self, at: usize, del: usize, ins: &str) {
         let line = self.rope.char_to_line(at);
         let gone = self.rope.char_to_line(at + del) - line;
+        let came = ins.chars().count();
+        for l in &mut self.layers { l.moved(at, del, came); }
+        let a = self.rope.char_to_utf16_cu(at);
+        // Changes make a new version once they are all in.
+        self.log.push_back((self.version + 1, Cut { at: a, del: self.rope.char_to_utf16_cu(at + del) - a, ins: ins.encode_utf16().count() }));
+        if self.log.len() > LOG && let Some((v, _)) = self.log.pop_front() { self.forgot = v; }
         self.rope.remove(at..at + del);
         self.rope.insert(at, ins);
         self.long = self.long || self.line_len(line) > LONG || ins.len() > LONG && ins.split('\n').any(|l| l.len() > LONG);
@@ -161,6 +185,10 @@ impl Buffer {
             self.breaks.dedup_by_key(|b| b.line);
         }
     }
+    /// The changes since a version, one after the other. Nothing if some are no longer known.
+    pub fn cuts(&self, version: u64) -> Option<impl Iterator<Item = Cut> + '_> { (version >= self.forgot).then(|| self.log.iter().filter(move |(v, _)| *v > version).map(|(_, c)| *c)) }
+    /// The same as a single change, from the first place that changed to the last.
+    pub fn cut(&self, version: u64) -> Option<Cut> { Some(self.cuts(version)?.reduce(Cut::then).unwrap_or_default()) }
     /// Conflict markers, in the way git writes them.
     pub fn conflicts(&self) -> Vec<Conflict> {
         let (mut out, mut open) = (vec![], None::<(usize, Option<usize>, Option<usize>)>);
@@ -187,6 +215,8 @@ impl Buffer {
     pub fn edit(&mut self, edits: &[(Range<usize>, String)], before: &[Sel], kind: Kind) -> Vec<usize> {
         if edits.iter().all(|(r, s)| r.is_empty() && s.is_empty()) { return edits.iter().map(|(r, _)| r.end).collect(); }
         let mut changes = Vec::with_capacity(edits.len());
+        // Moving a great many marks for each of a great many changes would take too long. Extensions make them anew.
+        if edits.len() * self.layers.iter().map(|l| l.at.len()).sum::<usize>() > 20_000_000 { self.layers.clear(); }
         for (r, ins) in edits.iter().rev() {
             let ins = if ins.contains('\r') { ins.replace("\r\n", "\n").replace('\r', "\n") } else { ins.clone() };
             let del = self.slice(r.clone());
@@ -254,6 +284,25 @@ pub struct Span { pub len: u32, pub color: Hsla, pub italic: bool, pub bold: boo
 
 /// The state at the end of a line, and its colours. A line without any stays plain.
 type Colored = (StateStack, Option<Rc<[Span]>>);
+
+/// The brackets that nest. Where one is among them says what it is: a pair for every two, the closing one second.
+const BRACKETS: &[u8; 8] = b"()[]{}<>";
+/// What a part of a file is. Code inside a text, as in a template, is code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zone { Code, Comment, Text }
+fn zone(scopes: &[&str]) -> Zone {
+    for s in scopes.iter().rev() {
+        if s.starts_with("meta.template.expression") || s.starts_with("meta.embedded") { return Zone::Code; }
+        for w in s.split(['.', '-']) { match w { "comment" => return Zone::Comment, "string" | "regex" => return Zone::Text, _ => {} } }
+    }
+    Zone::Code
+}
+/// Whether brackets under these scopes nest: in a comment or a text they don't.
+fn nests(scopes: &[&str]) -> bool {
+    // An arrow, a shift, a tag, and the `x)` of a shell's `case` have no partner.
+    if scopes.iter().any(|s| ["keyword.operator", "storage.type.function.arrow", "punctuation.definition.tag", "meta.brace.angle", "meta.scope.case-pattern"].iter().any(|p| s.starts_with(p))) { return false; }
+    zone(scopes) == Zone::Code
+}
 /// Colours worked out line by line, and again only from an edit to where the state settles.
 pub struct Syntax {
     session: Session,
@@ -269,6 +318,14 @@ pub struct Syntax {
     limit: usize,
     /// Processor time that slow lines have taken so far.
     slow: Duration,
+    /// The kinds of brackets the language nests, a bit for each pair, and whether they do under each list of scopes.
+    nest: u8,
+    zones: HashMap<ScopeListId, bool>,
+    /// The brackets of each line that was read: the byte it is at, times 8, and which it is.
+    brackets: Vec<Box<[u32]>>,
+    found: Vec<u32>,
+    /// What is open where some of the lines start, so that it needn't be counted from the top.
+    marks: Vec<(usize, Vec<u8>)>,
 }
 
 /// Leaves out the middle of words longer than any real one, and notes where and how much. Source maps and pictures
@@ -288,7 +345,7 @@ fn shorten(text: &mut String, cuts: &mut Vec<(usize, usize)>) {
 }
 
 /// Processor time this thread has used, so that a busy Mac doesn't make a line look slow.
-fn cpu() -> Duration {
+pub fn cpu() -> Duration {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // Safety: it only fills in `t`.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t); }
@@ -296,8 +353,8 @@ fn cpu() -> Duration {
 }
 
 impl Syntax {
-    pub fn new(hl: &Highlighter, lang: &str, theme: Arc<Theme>) -> Option<Self> {
-        Some(Syntax { session: hl.session(lang).ok()?, theme, colors: vec![], states: vec![], spans: vec![], guessed: HashMap::new(), stale: BTreeSet::new(), limit: LONG, slow: Duration::ZERO })
+    pub fn new(hl: &Highlighter, lang: &str, nest: u8, theme: Arc<Theme>) -> Option<Self> {
+        Some(Syntax { session: hl.session(lang).ok()?, theme, colors: vec![], states: vec![], spans: vec![], guessed: HashMap::new(), stale: BTreeSet::new(), limit: LONG, slow: Duration::ZERO, nest, zones: HashMap::new(), brackets: vec![], found: vec![], marks: vec![] })
     }
     fn edited(&mut self, line: usize, gone: usize, came: usize) {
         self.guessed.clear();
@@ -307,6 +364,8 @@ impl Syntax {
         let fill = self.states[line].clone();
         self.states.splice(line + 1..cut, std::iter::repeat_n(fill, came));
         self.spans.splice(line + 1..cut, std::iter::repeat_n(None, came));
+        self.brackets.splice(line + 1..cut, std::iter::repeat_n(Box::default(), came));
+        self.marks.truncate(self.marks.partition_point(|m| m.0 <= line));
         let old = std::mem::take(&mut self.stale);
         self.stale = old.into_iter().filter_map(|l| if l <= line { Some(l) } else if l <= line + gone { None } else { Some(l - gone + came) }).collect();
         // The line after the edit had its state from a line that may be gone.
@@ -328,12 +387,14 @@ impl Syntax {
                 let same = self.states[i] == state;
                 (self.states[i], self.spans[i]) = (state, spans);
                 if !same && i + 1 < self.states.len() { self.stale.insert(i + 1); }
-            } else { self.states.push(state); self.spans.push(spans); }
+                if *self.brackets[i] != *self.found { self.brackets[i] = self.found.as_slice().into(); self.marks.truncate(self.marks.partition_point(|m| m.0 <= i)); }
+            } else { self.states.push(state); self.spans.push(spans); self.brackets.push(self.found.as_slice().into()); }
         }
     }
     /// Colours one line that begins in some state. `new` if this is the first time the reading comes by.
     fn color(&mut self, rope: &Rope, i: usize, state: StateStack, new: bool) -> Colored {
         let len = rope.line(i).len_bytes();
+        self.found.clear();
         if len > self.limit { return (state, None); }
         let mut text = rope.line(i).to_string();
         if text.ends_with('\n') { text.pop(); }
@@ -346,6 +407,10 @@ impl Syntax {
         let mut spans: Vec<Span> = Vec::with_capacity(r.tokens.len());
         for t in &r.tokens {
             if t.end <= t.start { continue; }
+            for (k, c) in text.as_bytes()[t.start..t.end.min(text.len())].iter().enumerate() {
+                let Some(b) = BRACKETS.iter().position(|b| b == c).filter(|b| self.nest >> (b / 2) & 1 == 1) else { continue };
+                if *self.zones.entry(t.scopes).or_insert_with(|| nests(&self.session.scope_names(t.scopes))) { self.found.push((real(t.start + k) as u32) << 3 | b as u32); }
+            }
             let st = self.session.style(&self.theme, t.scopes);
             let id = st.color.unwrap_or(self.theme.default_foreground_id());
             let ix = id.as_u32() as usize;
@@ -373,6 +438,19 @@ impl Syntax {
             }
         }
         (r.state, Some(spans.into()))
+    }
+    /// Whether it colours by this theme.
+    pub fn wears(&self, t: &Arc<Theme>) -> bool { Arc::ptr_eq(&self.theme, t) }
+    /// What the character before a place is part of. It counts as code where the reading hasn't got to yet, and in a very long line.
+    pub fn zone(&mut self, rope: &Rope, at: usize) -> Zone {
+        let line = rope.char_to_line(at);
+        let to = rope.char_to_byte(at) - rope.line_to_byte(line);
+        let l = rope.line(line);
+        if to == 0 || l.len_bytes() > SHORT.min(self.limit) || line > self.states.len() || self.stale.range(..line).next().is_some() { return Zone::Code; }
+        let state = match line { 0 => self.session.initial_state(), _ => self.states[line - 1].clone() };
+        let text = l.to_string();
+        let r = self.session.tokenize_line(text.trim_end_matches('\n'), &state, line == 0, TokenizeOptions { max_line_length: Some(LONG) });
+        r.tokens.iter().find(|t| t.start < to && to <= t.end).map_or(Zone::Code, |t| zone(&self.session.scope_names(t.scopes)))
     }
     /// Gives lines colours before the reading gets there, so that the end of a big file isn't plain at first.
     /// They can be wrong inside a long comment or text, until it does. If it is nearly there, it is better to wait.
@@ -403,6 +481,28 @@ impl Syntax {
         }
         for l in above.into_iter().rev() { state = self.color(rope, l, state, false).0; }
         state
+    }
+    /// The brackets that are open where a line starts, outermost first. Nothing if the reading hasn't got there.
+    pub fn open_at(&mut self, line: usize) -> Option<Vec<u8>> {
+        if line > self.brackets.len() { return None; }
+        let i = self.marks.partition_point(|m| m.0 <= line);
+        let (mut l, mut open) = i.checked_sub(1).map_or_else(|| (0, vec![]), |i| self.marks[i].clone());
+        while l < line {
+            self.depths(l, &mut open, |_, _| {});
+            l += 1;
+            if l.is_multiple_of(1000) && self.marks.last().is_none_or(|m| m.0 < l) { self.marks.push((l, open.clone())); }
+        }
+        Some(open)
+    }
+    /// Goes through the brackets of a line that starts with `open`: the byte each is at, and how deep it is.
+    /// One that closes nothing has no depth.
+    pub fn depths(&self, line: usize, open: &mut Vec<u8>, mut each: impl FnMut(usize, Option<usize>)) {
+        for b in self.brackets.get(line).into_iter().flatten() {
+            let (at, pair) = ((b >> 3) as usize, (b >> 1 & 3) as u8);
+            if b & 1 == 0 { each(at, Some(open.len())); open.push(pair); continue; }
+            // It closes the nearest one of its kind, and with it any inside that were left open.
+            match open.iter().rposition(|p| *p == pair) { Some(i) => { open.truncate(i); each(at, Some(i)); } None => each(at, None) }
+        }
     }
     /// Whether every line has its colours.
     pub fn complete(&self, rope: &Rope) -> bool { self.stale.is_empty() && self.states.len() >= rope.len_lines() }
@@ -492,9 +592,9 @@ mod tests {
         let theme = hl.registry().theme("dark-plus").unwrap();
         let one = "class A {\n\tasync go(n: number) {\n\t\tif (n > 1) {\n\n\t\t\tconst s = `a ${n}`; // more\n\t\t\treturn { a: 1, b: 'two' };\n\t\t}\n\t}\n}\n";
         let mut b = Buffer::new(&one.repeat(400));
-        let mut all = Syntax::new(&hl, "typescript", theme.clone()).unwrap();
+        let mut all = Syntax::new(&hl, "typescript", 15, theme.clone()).unwrap();
         assert!(all.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(60)));
-        b.syntax = Syntax::new(&hl, "typescript", theme);
+        b.syntax = Syntax::new(&hl, "typescript", 15, theme);
         let s = b.syntax.as_mut().unwrap();
         s.ensure(&b.rope, 20, Instant::now() + Duration::from_secs(60));
         assert!(s.line(3000).is_none());
@@ -536,7 +636,7 @@ mod tests {
     #[test]
     fn colours_around_very_long_words() {
         let hl = Highlighter::new().unwrap();
-        let color = |text: &str| { let b = Buffer::new(text); let mut s = Syntax::new(&hl, "javascript", hl.registry().theme("dark-plus").unwrap()).unwrap(); s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(60)); s };
+        let color = |text: &str| { let b = Buffer::new(text); let mut s = Syntax::new(&hl, "javascript", 15, hl.registry().theme("dark-plus").unwrap()).unwrap(); s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(60)); s };
         let map = "eyJ2ZXJzaW9uIjozLCJmaWxlIjoi".repeat(100);
         let from = cpu();
         let s = color(&format!("eval(\"let é = 1;\\n//# {map}\\n\"); // {map} é\nlet b = 2;"));
@@ -550,10 +650,70 @@ mod tests {
         assert!(s.line(1).unwrap().len() > 1);
     }
     #[test]
+    fn brackets_know_how_deep_they_are() {
+        let hl = Highlighter::new().unwrap();
+        let theme = hl.registry().theme("dark-plus").unwrap();
+        // Each bracket of the text with its depth, or `!` if it closes nothing.
+        let show = |b: &Buffer, s: &mut Syntax, from: usize| {
+            let mut open = s.open_at(from).unwrap();
+            (from..b.lines()).map(|l| { let (t, mut o) = (b.line_text(l), String::new()); s.depths(l, &mut open, |at, d| { o.push(t.as_bytes()[at] as char); o += &d.map_or("!".into(), |d| d.to_string()); }); o }).collect::<Vec<_>>().join(" ")
+        };
+        let read = |lang: &str, nest: u8, t: &str| { let b = Buffer::new(t); let mut s = Syntax::new(&hl, lang, nest, theme.clone()).unwrap(); s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(9)); show(&b, &mut s, 0) };
+        assert_eq!(read("typescript", 15, "f(a[1], { b: (2) })"), "(0[1]1{1(2)2}1)0");
+        // Not in a text or a comment, but in the code inside a text. An arrow and a comparison close nothing.
+        assert_eq!(read("typescript", 15, "g(\")\", `(${h(1)}`) // )"), "(0{1(2)2}1)0");
+        assert_eq!(read("typescript", 15, "const m: Map<string, X[]> = a < b ? c : () => d >> 1"), "<0[1]1>0(0)0");
+        assert_eq!(read("typescript", 15, "f(]) }"), "(0]!)0}!");
+        // One left open doesn't take the brackets around it along.
+        assert_eq!(read("rust", 7, "f({ ( }) g()"), "(0{1(2}1)0(0)0");
+        assert_eq!(read("json", 6, "{\"a(\": [1, {}]}"), "{0[1{2}2]1}0");
+        // From any line, and again after an edit far above it.
+        let text = format!("fn a() {{\n{}}}\n", "    b(c[0]);\n".repeat(2500));
+        let mut b = Buffer::new(&text);
+        b.syntax = Syntax::new(&hl, "rust", 7, theme.clone());
+        let all = |b: &mut Buffer| { let mut s = b.syntax.take().unwrap(); s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(9)); let r = (show(b, &mut s, 2499), show(b, &mut s, 2400).len(), s.marks.len()); b.syntax = Some(s); r };
+        let (end, len, marks) = all(&mut b);
+        assert_eq!((end.as_str(), marks), ("(1[2]2)1 (1[2]2)1 }0 ", 2));
+        assert_eq!(b.syntax.as_mut().unwrap().open_at(2504), None);
+        b.edit(&[(0..0, "{\n".into())], &[], Kind::Other);
+        let (after, len2, _) = all(&mut b);
+        assert_eq!((after.as_str(), len2), ("(2[3]3)2 (2[3]3)2 (2[3]3)2 }1 ", len + 9));
+        b.undo();
+        assert_eq!(all(&mut b).0, end);
+    }
+    #[test]
+    fn knows_comments_and_texts() {
+        let hl = Highlighter::new().unwrap();
+        let theme = hl.registry().theme("dark-plus").unwrap();
+        // What the character before each `¦` is part of: a comment, a text, or code.
+        let at = |lang: &str, t: &str| {
+            let b = Buffer::new(&t.replace('¦', ""));
+            let mut s = Syntax::new(&hl, lang, 15, theme.clone()).unwrap();
+            s.ensure(&b.rope, usize::MAX - 1, Instant::now() + Duration::from_secs(9));
+            t.match_indices('¦').enumerate().map(|(n, (i, _))| match s.zone(&b.rope, t[..i].chars().count() - n) { Zone::Code => '.', Zone::Comment => '/', Zone::Text => '"' }).collect::<String>()
+        };
+        assert_eq!(at("typescript", "¦// on¦e\nlet é¦ = \"a¦b\"; // tw¦o\n/* x\n y¦ */ z¦"), "./.\"//.");
+        assert_eq!(at("typescript", "`a¦ ${b¦} c¦`;¦ x = /a¦b/"), "\".\".\"");
+        assert_eq!(at("json", "{\"a¦\": tr¦ue}"), "\".");
+        assert_eq!(at("python", "\"\"\"a¦\n b¦\"\"\"\nc¦ # d¦"), "\"\"./");
+        // A line whose start isn't known yet counts as code.
+        let mut b = Buffer::new("a\nb // c\n");
+        b.syntax = Syntax::new(&hl, "typescript", 15, theme.clone());
+        let zone = |b: &mut Buffer, at| { let mut s = b.syntax.take().unwrap(); let z = s.zone(&b.rope, at); b.syntax = Some(s); z };
+        assert_eq!(zone(&mut b, 8), Zone::Code);
+        let mut s = b.syntax.take().unwrap(); s.ensure(&b.rope, 9, Instant::now() + Duration::from_secs(9)); b.syntax = Some(s);
+        assert_eq!(zone(&mut b, 8), Zone::Comment);
+        // The letter just typed.
+        b.edit(&[(8..8, "d".into())], &[], Kind::Other);
+        assert_eq!(zone(&mut b, 9), Zone::Comment);
+        b.edit(&[(0..0, "/*".into())], &[], Kind::Other);
+        assert_eq!((zone(&mut b, 3), zone(&mut b, 11)), (Zone::Comment, Zone::Code));
+    }
+    #[test]
     fn slow_lines_lose_their_colours() {
         let hl = Highlighter::new().unwrap();
         let mut b = Buffer::new(&"let b = 2;\n".repeat(3));
-        let mut s = Syntax::new(&hl, "javascript", hl.registry().theme("dark-plus").unwrap()).unwrap();
+        let mut s = Syntax::new(&hl, "javascript", 15, hl.registry().theme("dark-plus").unwrap()).unwrap();
         // As if this file had used up its time already.
         s.slow = Duration::from_secs(3);
         // Words just short enough to be read whole.
@@ -570,7 +730,7 @@ mod tests {
         let hl = Highlighter::new().unwrap();
         let mut b = Buffer::new(&format!("let a = 1;\n{}\nlet b = 2;\n", "x".repeat(LONG + 1)));
         assert!(b.long);
-        let mut s = Syntax::new(&hl, "rust", hl.registry().theme("dark-plus").unwrap()).unwrap();
+        let mut s = Syntax::new(&hl, "rust", 7, hl.registry().theme("dark-plus").unwrap()).unwrap();
         assert!(s.ensure(&b.rope, usize::MAX - 1, Instant::now() + std::time::Duration::from_secs(60)) && s.complete(&b.rope));
         assert!(s.line(0).is_some() && s.line(1).is_none() && s.line(2).is_some());
         b = Buffer::new("short\n");
@@ -584,7 +744,7 @@ mod tests {
         let theme = hl.registry().theme("dark-plus").unwrap();
         let src = "fn main() {\n    let s = \"a\";\n    /* c\n    d */\n    println!(\"{s}\");\n}\nstruct A;\n";
         let mut b = Buffer::new(src);
-        b.syntax = Syntax::new(&hl, "rust", theme.clone());
+        b.syntax = Syntax::new(&hl, "rust", 7, theme.clone());
         let far = Instant::now() + std::time::Duration::from_secs(60);
         let edits = [(12, 0, "/*"), (12, 2, ""), (3, 4, "x\ny\nz"), (0, 0, "\"\n\n"), (0, 3, ""), (20, 30, "\n"), (5, 1, "/*\n*/")];
         for (at, del, ins) in edits {
@@ -598,7 +758,7 @@ mod tests {
             let mut s = b.syntax.take().unwrap();
             assert!(!s.complete(&b.rope));
             s.ensure(&b.rope, usize::MAX - 1, far);
-            let mut fresh = Syntax::new(&hl, "rust", theme.clone()).unwrap();
+            let mut fresh = Syntax::new(&hl, "rust", 7, theme.clone()).unwrap();
             fresh.ensure(&b.rope, usize::MAX - 1, far);
             assert_eq!(s.states.len(), b.lines());
             for l in 0..b.lines() { assert!(s.line(l) == fresh.line(l), "line {l} after {ins:?}: {:?}", b.line_text(l)); }

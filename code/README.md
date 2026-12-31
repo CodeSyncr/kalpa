@@ -18,7 +18,7 @@ start needs right-click ▸ Open.
 ## What works
 
 - **Workspaces:** one or several folders, `.code-workspace` files, session restore, recent folders.
-- **Editing:** several cursors, folding, minimap, split editors, colours for about 260 languages. Find and replace, in one file or
+- **Editing:** several cursors, folding, minimap, split editors, colours for about 260 languages, brackets coloured by depth. Find and replace, in one file or
   in all of them, take patterns and `$1`, `\n` or `\u$1` in the replacement as in VS Code.
 - **Claude Code:** a panel that drives the `claude` program you have, laid out like Claude's own extension. You
   approve each edit, or only some of its changes, and can review and undo everything a conversation changed.
@@ -54,14 +54,21 @@ Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your V
 | --- | --- |
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
-| JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run |
+| JavaScript of indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler | Runs, without Node |
+| Other JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
+
+JavaScript runs on QuickJS, in a small process beside the app that starts only when an extension needs it. It can read files,
+but not write any, start programs or use the network. An extension that hangs or takes too much memory is stopped and the
+others go on; `Developer: Restart Extension Host` starts it again. Commands of extensions are in the palette and can have
+shortcuts. Their settings go in `settings.json`, under the names they have in VS Code.
 
 Each extension has a badge, Supported or Not supported, in the list and on its page.
 
 ## Files
 
 Settings are in `~/Library/Application Support/Kalpa Code/settings.json`, with `keybindings.json` and the copies of unsaved
-work (`backups`) beside it. `KALPA_CODE_HOME` moves that folder.
+work (`backups`) beside it. Changes to settings and shortcuts count as soon as they are saved, whichever program saved them.
+`KALPA_CODE_HOME` moves that folder.
 
 ## Tests
 

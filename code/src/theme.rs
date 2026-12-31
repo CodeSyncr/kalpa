@@ -20,7 +20,8 @@ pub fn parse_color(s: &str) -> Option<Hsla> {
 macro_rules! ui {
     ($($field:ident = $key:literal, $dark:literal, $light:literal;)*) => {
         #[derive(Clone)]
-        pub struct Ui { pub name: String, pub dark: bool, pub ansi: [Hsla; 16], pub code: Arc<Theme>, $(pub $field: Hsla,)* }
+        pub struct Ui { pub name: String, pub dark: bool, pub ansi: [Hsla; 16], /// Brackets by how deep they are, over and over.
+            pub brackets: Vec<Hsla>, pub code: Arc<Theme>, $(pub $field: Hsla,)* }
         impl Ui {
             fn build(name: String, dark: bool, code: Arc<Theme>, c: &Map<String, Value>) -> Ui {
                 let get = |keys: &str, d: &str, l: &str| keys.split('|')
@@ -33,7 +34,11 @@ macro_rules! ui {
                     let key = format!("terminal.ansi{}{}", if i > 7 { "Bright" } else { "" }, names[i % 8]);
                     get(&key, d[i], l[i])
                 });
-                Ui { name, dark, ansi, code, $($field: get($key, $dark, $light),)* }
+                // The last three are clear unless the theme sets them, and clear ones are left out.
+                let d = ["#ffd700", "#da70d6", "#179fff"];
+                let l = ["#0431fa", "#319331", "#7b3814"];
+                let brackets = (0..6).map(|i| get(&format!("editorBracketHighlight.foreground{}", i + 1), d.get(i).unwrap_or(&"#0000"), l.get(i).unwrap_or(&"#0000"))).filter(|c| c.a > 0.).collect();
+                Ui { name, dark, ansi, brackets, code, $($field: get($key, $dark, $light),)* }
             }
         }
     };
@@ -76,6 +81,7 @@ ui! {
     guide = "editorIndentGuide.background1|editorIndentGuide.background", "#40404080", "#d3d3d380";
     guide_on = "editorIndentGuide.activeBackground1|editorIndentGuide.activeBackground", "#707070", "#939393";
     cursor = "editorCursor.foreground", "#aeafad", "#000000";
+    stray = "editorBracketHighlight.unexpectedBracket.foreground", "#ff1212cc", "#ff1212cc";
     find = "editor.findMatchHighlightBackground", "#ea5c0055", "#ea5c0055";
     find_on = "editor.findMatchBackground", "#9e6a03", "#a8ac94";
     widget = "editorWidget.background|quickInput.background", "#202020", "#f8f8f8";
@@ -153,15 +159,19 @@ pub fn apply(cx: &mut App, label: &str) {
 
 /// VS Code's language rules: comments, brackets and the like, read once for each language.
 #[derive(Default, Clone)]
-pub struct LangRules { pub line: Option<String>, pub block: Option<(String, String)>, pub pairs: Vec<(char, char)> }
+pub struct LangRules { pub line: Option<String>, pub block: Option<(String, String)>, pub pairs: Vec<(char, char)>, /// The brackets that are coloured by depth, a bit for each of `()`, `[]`, `{}` and `<>`.
+    pub nest: u8 }
 #[derive(Default)]
 pub struct RulesCache(HashMap<String, Rc<LangRules>>);
 impl Global for RulesCache {}
 
+/// VS Code's name for a language.
+pub fn lang_id(lang: &str) -> &str {
+    match lang { "tsx" => "typescriptreact", "jsx" => "javascriptreact", "shell" | "bash" | "sh" | "zsh" => "shellscript", "make" => "makefile", "docker" => "dockerfile", "text" => "plaintext", l => l }
+}
 pub fn rules(cx: &mut App, lang: &str) -> Rc<LangRules> {
     if let Some(r) = cx.global::<RulesCache>().0.get(lang) { return r.clone(); }
-    let id = match lang { "tsx" => "typescriptreact", "jsx" => "javascriptreact", "shell" | "bash" | "sh" | "zsh" => "shellscript",
-        "make" => "makefile", "docker" => "dockerfile", "objective-cpp" => "objective-cpp", l => l };
+    let id = lang_id(lang);
     let file = cx.global::<crate::extensions::Installed>().0.iter().find_map(|e| {
         e.contrib("languages").iter().find(|l| l["id"] == id && l["configuration"].is_string())
             .map(|l| e.dir.join(l["configuration"].as_str().unwrap()))
@@ -170,7 +180,9 @@ pub fn rules(cx: &mut App, lang: &str) -> Rc<LangRules> {
     let text = |v: &Value| v.as_str().or(v["comment"].as_str()).map(String::from);
     let block = &v["comments"]["blockComment"];
     let mut r = LangRules { line: text(&v["comments"]["lineComment"]),
-        block: block[0].as_str().zip(block[1].as_str()).map(|(a, b)| (a.into(), b.into())), pairs: vec![] };
+        block: block[0].as_str().zip(block[1].as_str()).map(|(a, b)| (a.into(), b.into())), pairs: vec![], nest: 0 };
+    let bit = |p: &Value| ["()", "[]", "{}", "<>"].iter().position(|k| Some(k.split_at(1)) == p[0].as_str().zip(p[1].as_str())).map_or(0, |i| 1 << i);
+    r.nest = match v["colorizedBracketPairs"].as_array().or(v["brackets"].as_array()) { Some(a) => a.iter().map(bit).fold(0, |a, b| a | b), None if v.is_object() || matches!(lang, "text" | "log" | "diff") => 0, None => 7 };
     for p in v["autoClosingPairs"].as_array().into_iter().flatten() {
         let (a, b) = if p.is_array() { (&p[0], &p[1]) } else { (&p["open"], &p["close"]) };
         let one = |v: &Value| { let mut c = v.as_str()?.chars(); c.next().filter(|_| c.next().is_none()) };

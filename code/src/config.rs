@@ -49,6 +49,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     done
 }
 
+/// The settings this app knows, as they are when nobody changed them, for extensions that ask.
+pub const DEFAULTS: &str = r#"{"editor.autoClosingBrackets":"languageDefined","editor.bracketPairColorization.enabled":true,"editor.detectIndentation":true,"editor.fontFamily":"Geist Mono","editor.fontLigatures":true,
+    "editor.fontSize":13,"editor.formatOnSave":false,"editor.insertSpaces":true,"editor.lineHeight":0,"editor.minimap.enabled":true,"editor.quickSuggestions":true,"editor.tabSize":4,"editor.wordWrap":"off",
+    "files.autoSave":"off","files.autoSaveDelay":1000,"files.exclude":{"**/.git":true,"**/.svn":true,"**/.hg":true,"**/.DS_Store":true,"**/Thumbs.db":true},"files.insertFinalNewline":false,"files.trimTrailingWhitespace":false,
+    "kalpa.languageServers":true,"kalpa.offerLanguageTools":true,"kalpa.reduceMotion":false,"task.saveBeforeRun":"always","terminal.integrated.fontSize":12,"workbench.colorTheme":"Kalpa Comet","workbench.iconTheme":"vs-seti"}"#;
+
 pub struct Settings { pub map: Map<String, Value> }
 impl Global for Settings {}
 
@@ -70,17 +76,18 @@ impl Settings {
     }
     pub fn motion(&self) -> bool { !self.bool("kalpa.reduceMotion", false) }
 
-    /// Changes one setting. A file with comments is edited only when it parses.
+    /// Changes one setting, or with null takes it out of the file. A file with comments is edited only when it parses.
     pub fn set(cx: &mut App, key: &str, value: Value) {
         let path = Self::path();
         let fresh = Settings::load().map;
         let unreadable = path.exists() && read_jsonc(&path).is_none()
             && std::fs::read_to_string(&path).is_ok_and(|s| !s.trim().is_empty());
         let s = cx.global_mut::<Settings>();
-        s.map.insert(key.into(), value.clone());
+        let put = |m: &mut Map<String, Value>, v: Value| if v.is_null() { m.shift_remove(key); } else { m.insert(key.into(), v); };
+        put(&mut s.map, value.clone());
         if unreadable { return; }
         let mut out = fresh;
-        out.insert(key.into(), value);
+        put(&mut out, value);
         let _ = write_atomic(&path, serde_json::to_string_pretty(&out).unwrap_or_default().as_bytes());
     }
 }
@@ -135,4 +142,27 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.envs(shell_env());
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_defaults_are_the_ones_in_use() {
+        let all: Map<String, Value> = serde_json::from_str(DEFAULTS).unwrap();
+        let ask = regex::Regex::new(r#"\.(bool|num|str)\("([a-zA-Z.]+)", ([^()]+)\)"#).unwrap();
+        let (mut n, mut seen) = (0, std::collections::HashSet::new());
+        for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap().flatten() {
+            let t = std::fs::read_to_string(f.path()).unwrap();
+            for c in ask.captures_iter(&t) {
+                let v = &all[&c[2]];
+                let same = match &c[1] { "num" => v.as_f64() == c[3].parse().ok(), "bool" => v.as_bool() == c[3].parse().ok(), _ if &c[3] == "theme::DEFAULT" => v == crate::theme::DEFAULT, _ => c[3].trim_matches('"') == v };
+                assert!(same, "{} is {v} in the table and {} in {}", &c[2], &c[3], f.path().display());
+                n += 1;
+                seen.insert(c[2].to_string());
+            }
+        }
+        assert!(n > 20);
+        assert_eq!(all.keys().filter(|k| !seen.contains(*k)).collect::<Vec<_>>(), ["files.exclude"]);
+    }
 }

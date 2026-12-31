@@ -1,5 +1,5 @@
 //! One window: its folders, tabs, side bars, panel and status bar, laid out as VS Code is.
-use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, menu::{Items, Menu}, output, palette::Palette, terminal::{Exited, Terminal}, theme::{self, Ui, ui}, watch};
+use crate::{anim::Spring, buffer::Buffer, claude::{Claude, Out}, comet::{Comet, Mood}, config::{self, Settings}, editor::{self, Editor, Event as EdEvent, Mode}, extensions::{self, Found}, git, icons::{FileIcons, file_icon, icon}, lsp, menu::{Items, Menu}, output, palette::Palette, side::text_button, terminal::{Exited, Terminal}, theme::{self, Ui, ui}, watch};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -7,11 +7,15 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf},
 
 actions!(kalpa, [GitHistory, GitStashes, FileHistory, GitStash, GitAmend, GitUndo, GitClone, ToggleBlame, ShowRun, DebugGo, DebugStop, DebugRestart, DebugPause, StepOver, StepInto, StepOut, ToggleBreak, PickLaunch, EditLaunch, NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
     ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, ClaudeTab, AskSelection,
-    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
+    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, RestartPlugins, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
 /// Runs the named task, or asks which.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = kalpa, no_json)]
 pub struct RunTask(pub Option<SharedString>);
+/// Runs a command of an extension.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = kalpa, no_json)]
+pub struct RunPlugin(pub &'static str);
 
 pub struct Tip(SharedString);
 impl Render for Tip { fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { let u = ui(cx); let menu = window.root::<Workspace>().flatten().is_some_and(|w| w.read(cx).menu.is_some()); /* A menu that is open would be covered. */ div().when(!menu, |d| d.pt(px(6.)).pl(px(6.)).child(div().px(px(8.)).py(px(4.)).bg(u.widget).border_1().border_color(u.widget_border).rounded(px(6.)).shadow_md().text_size(px(12.)).text_color(u.text).font_family("Geist").child(self.0.clone()))) } }
@@ -37,7 +41,9 @@ pub struct Naming { pub at: PathBuf, pub new_dir: Option<bool>, pub field: Entit
 #[derive(Clone)]
 pub struct Hit { pub path: PathBuf, pub line: usize, pub col: usize, pub len: usize, pub mark: std::ops::Range<usize>, pub text: String }
 pub type Act = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
-struct Toast { id: u64, text: String, bad: bool }
+pub struct Toast { id: u64, text: String, bad: bool, pub ask: Option<Ask> }
+/// What an extension wants to know, and the buttons for it.
+pub struct Ask { pub by: SharedString, pub items: Vec<SharedString>, pub answer: Rc<crate::plugins::Answer> }
 
 pub struct Workspace {
     pub focus: FocusHandle,
@@ -58,7 +64,7 @@ pub struct Workspace {
     pub palette: Option<Palette>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
     servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     pub keeper: crate::recover::Keeper, pub keys_page: Option<crate::shortcuts::Page>, pub task_state: crate::tasks::Tasks,
-    toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
+    pub plugins: crate::plugins::Plugins, pub toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
 }
 
@@ -90,6 +96,10 @@ impl Workspace {
                 let mut v = vec![p];
                 cx.background_executor().timer(Duration::from_millis(180)).await;
                 while let Ok(p) = wrx.try_recv() { v.push(p); }
+                // Settings changed in another editor count as soon as they are written there.
+                let own: Vec<_> = v.extract_if(.., |s| watch::is_own(&s.0)).collect();
+                if !own.is_empty() && this.update(cx, |w, cx| w.own_changed(own.iter().any(|s| s.0.ends_with("keybindings.json")), cx)).is_err() { return; }
+                if v.is_empty() { continue; }
                 let (git, files) = (v.iter().any(|s| watch::of_git(&s.0)), v.iter().any(|s| !watch::of_git(&s.0)));
                 let moved = v.iter().any(|s| s.1 && !watch::of_git(&s.0));
                 // After a switch to another branch these can be thousands.
@@ -102,11 +112,13 @@ impl Workspace {
                     w.refresh_git(cx);
                 }).is_err() { return; }
             }),
+            // Extensions with code can wait until the window is there.
+            cx.spawn_in(window, async move |this, cx| { cx.background_executor().timer(Duration::from_millis(900)).await; let _ = this.update_in(cx, |w, window, cx| w.plugins_changed(window, cx)); }),
         ];
         let log = { let mut b = Buffer::new(""); b.lang = "log".into(); cx.new(|cx| { let mut e = Editor::new(Mode::Full, Rc::new(RefCell::new(b)), window, cx); e.read_only = true; e }) };
         let (comet, big) = (cx.new(|cx| Comet::new(17., cx)), cx.new(|cx| Comet::new(168., cx)));
         let debug = crate::debug::Debug::new(window, cx);
-        let subs = subs.into_iter().chain([cx.on_app_quit(|w, cx| { w.keep_or_forget(cx); w.debug_quit(); async {} })]).collect();
+        let subs = subs.into_iter().chain([cx.subscribe_in(&log, window, |w, _, e, window, cx| if let EdEvent::GoTo(v) = e { w.go_to(v, window, cx) }), cx.on_app_quit(|w, cx| { w.keep_or_forget(cx); w.debug_quit(); async {} })]).collect();
         let me = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| me.update(cx, |w, cx| w.may_close(window, cx)).unwrap_or(true));
         let mut w = Workspace { focus: cx.focus_handle(), roots: vec![], file: None, groups: vec![Group::default()], group: 0, closed: vec![], side: Side::Files, side_open: true, side_w: 264., side_s: Spring::new(264., 24.), rail: Spring::new(0., 26.),
@@ -115,7 +127,7 @@ impl Workspace {
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
             terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
-            keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
+            keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), plugins: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
         for f in files { w.open(&f, None, false, window, cx); }
@@ -151,6 +163,7 @@ impl Workspace {
         let tx = self.watch_tx.clone();
         let Ok(mut w) = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Ok(e) = e { for s in watch::stirs(e) { let _ = tx.unbounded_send(s); } }) else { return };
         for r in &self.roots { let _ = notify::Watcher::watch(&mut w, r, notify::RecursiveMode::Recursive); }
+        let _ = notify::Watcher::watch(&mut w, &config::data_dir(), notify::RecursiveMode::NonRecursive);
         self.watcher = Some(w);
     }
     fn remember(&self, cx: &mut Context<Self>) {
@@ -294,7 +307,7 @@ impl Workspace {
             let all = self.editors();
             let Some(e) = all.iter().find(|e| e.entity_id() == id) else { continue };
             let buf = e.read(cx).buf.clone();
-            if !all.iter().any(|o| self.shown.contains(&o.entity_id()) && Rc::ptr_eq(&o.read(cx).buf, &buf)) { buf.borrow_mut().syntax = None; }
+            if !all.iter().any(|o| self.shown.contains(&o.entity_id()) && Rc::ptr_eq(&o.read(cx).buf, &buf)) { let mut b = buf.borrow_mut(); b.syntax = None; b.layers.clear(); }
         }
         self.tidy = Some(cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(1500)).await; cx.background_spawn(async { config::release_memory() }).await; }));
     }
@@ -330,7 +343,7 @@ impl Workspace {
         let sub = cx.subscribe_in(&e, window, |w, e, ev, window, cx| match ev {
             EdEvent::Changed => w.edited(e, window, cx),
             EdEvent::Moved => { w.tell_claude(cx); cx.notify(); }
-            EdEvent::GoTo(v) => { let r = v.get("targetSelectionRange").or(v.get("range")).cloned().unwrap_or_default(); if let Some(p) = v["targetUri"].as_str().or(v["uri"].as_str()).and_then(lsp::from_uri) { let e = w.open(&p, None, true, window, cx); if let Some(e) = e { e.update(cx, |e, cx| { let at = editor::lsp_range(&e.buf.borrow(), &r); e.go_to_range(at, cx); }); } } }
+            EdEvent::GoTo(v) => w.go_to(v, window, cx),
             EdEvent::Break(l) => w.toggle_break(e, *l, cx),
             EdEvent::BreakMenu(l, at) => w.break_menu(e, *l, *at, window, cx),
             EdEvent::Rename | EdEvent::References | EdEvent::QuickFix => w.on_refactor(e, ev, window, cx),
@@ -340,6 +353,12 @@ impl Workspace {
         // Lives as long as the editor does.
         cx.observe_release(&e, move |_, _, _| drop(sub)).detach();
         e
+    }
+    /// Goes to a place, as a language server names it.
+    fn go_to(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let r = v.get("targetSelectionRange").or(v.get("range")).cloned().unwrap_or_default();
+        let Some(p) = v["targetUri"].as_str().or(v["uri"].as_str()).and_then(lsp::from_uri) else { return };
+        if let Some(e) = self.open(&p, None, true, window, cx) { e.update(cx, |e, cx| { let at = editor::lsp_range(&e.buf.borrow(), &r); e.go_to_range(at, cx); }); }
     }
     /// Opens a file, or shows it if it is open. A preview is replaced by the next one.
     pub fn open(&mut self, path: &Path, at: Option<(usize, usize)>, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
@@ -460,6 +479,13 @@ impl Workspace {
     pub fn reload_settings(&mut self, cx: &mut Context<Self>) { let s = Settings::load(); let (t, i) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string()); cx.set_global(s); let f = FileIcons::load(cx, &i); cx.set_global(f); theme::apply(cx, &t); self.recolor(cx); }
     pub fn recolor(&mut self, cx: &mut Context<Self>) { for e in self.editors() { e.read(cx).buf.borrow_mut().syntax = None; } cx.refresh_windows(); }
 
+    /// Takes in settings that were changed outside, and shortcuts if they were.
+    fn own_changed(&mut self, keys: bool, cx: &mut Context<Self>) {
+        self.check_disk(cx);
+        // What this app writes itself is known already, and what can't be read is still being written.
+        if let Some(Value::Object(m)) = config::read_jsonc(&Settings::path()) && m != Settings::get(cx).map { self.reload_settings(cx); }
+        if keys { crate::keys::apply(cx); cx.refresh_windows(); }
+    }
     /// Takes in changes other programs made to open files.
     pub fn check_disk(&mut self, cx: &mut Context<Self>) {
         for e in self.editors() {
@@ -616,15 +642,18 @@ impl Workspace {
 
     // ---- side things ----
 
-    pub fn toast(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
+    pub fn toast(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) { self.put_toast(text.into(), bad, None, cx) }
+    /// With buttons it stays until one is chosen, or it is closed.
+    pub fn put_toast(&mut self, text: String, bad: bool, ask: Option<Ask>, cx: &mut Context<Self>) {
         self.toast_id += 1;
         let id = self.toast_id;
-        let text: String = text.into();
         output::say("Kalpa Code", &text);
-        self.toasts.push(Toast { id, text, bad });
+        let stay = ask.as_ref().is_some_and(|a| !a.items.is_empty());
+        self.toasts.push(Toast { id, text, bad, ask });
         if self.toasts.len() > 4 { self.toasts.remove(0); }
-        cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(if bad { 9 } else { 5 })).await; let _ = this.update(cx, |w, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }); }).detach();
         cx.notify();
+        if stay { return; }
+        cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(if bad { 9 } else { 5 })).await; let _ = this.update(cx, |w, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }); }).detach();
     }
     pub fn show_side(&mut self, s: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.side_open && self.side == s && s != Side::Search { self.side_open = false; self.focus_tab(window, cx); }
@@ -763,7 +792,7 @@ if all.is_empty() { return; }
         for c in all { let ctx = ctx.clone(); c.update(cx, |c, cx| { c.context = ctx; cx.notify(); }); }
     }
     pub fn focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.palette = None; self.focus_tab(window, cx); }
-    pub fn rescan_extensions(&mut self, cx: &mut Context<Self>) { let set = extensions::scan(); extensions::load_grammars(&set, &theme::lang(cx)); cx.set_global(set); self.look_at_installed(cx); self.reload_settings(cx); cx.notify(); }
+    pub fn rescan_extensions(&mut self, cx: &mut Context<Self>) { let set = extensions::scan(); extensions::load_grammars(&set, &theme::lang(cx)); let new = crate::plugins::learn(&set); cx.set_global(set); if new { crate::keys::apply(cx); } self.look_at_installed(cx); self.reload_settings(cx); cx.notify(); }
     pub fn pick_paths(&mut self, dirs: bool, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static) {
         let ask = cx.prompt_for_paths(PathPromptOptions { files: !dirs, directories: dirs, multiple: true, prompt: None });
         cx.spawn_in(window, async move |this, cx| if let Ok(Ok(Some(v))) = ask.await { let _ = this.update_in(cx, |w, window, cx| f(w, v, window, cx)); }).detach();
@@ -852,6 +881,10 @@ if all.is_empty() { return; }
         self.open(p, None, false, window, cx);
     }
     pub fn end_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) { if !self.terms.is_empty() { let i = self.term; self.close_terminal(i, window, cx) } }
+    /// The names of the output channels: the app's own first, then those of extensions.
+    fn channels(&self) -> Vec<SharedString> { output::CHANNELS.iter().map(|c| (*c).into()).chain(self.plugins.said.iter().map(|c| c.name.clone().into())).collect() }
+    /// Shows what an extension wrote.
+    pub fn show_said(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) { self.channel = output::CHANNELS.len() + i; self.show_pane(Pane::Output, window, cx); }
     /// Fills the Output panel now, and again whenever something is said while it is open.
     fn show_output(&mut self, i: usize, cx: &mut Context<Self>) {
         self.channel = i;
@@ -863,10 +896,11 @@ if all.is_empty() { return; }
         cx.notify();
     }
     fn fill_output(&mut self, cx: &mut Context<Self>) {
-        let now = (self.channel, output::rev(self.channel));
+        let own = self.channel.checked_sub(output::CHANNELS.len()).map(|i| self.plugins.said.get(i));
+        let now = (self.channel, match own { None => output::rev(self.channel), Some(c) => c.map_or(0, |c| c.rev) });
         if self.output_rev == now { return; }
         self.output_rev = now;
-        let t = output::text(self.channel);
+        let t = match own { None => output::text(self.channel), Some(c) => c.map_or(String::new(), |c| c.text.clone()) };
         self.output.update(cx, |e, cx| { e.read_only = false; e.set_text(&t, cx); e.buf.borrow_mut().forget(); e.read_only = true; let last = e.buf.borrow().lines() - 1; e.go_to(last, 0, cx); });
     }
     pub fn show_pane(&mut self, p: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -968,9 +1002,9 @@ if all.is_empty() { return; }
         div().size_full().flex().flex_col().bg(u.panel_bg).border_t_1().border_color(u.border)
             .child(div().flex().flex_none().items_center().h(px(34.)).px(px(6.)).text_size(px(12.5))
                 .child(t("pp", "Problems", Pane::Problems).when(total > 0, |d| d.child(badge(total, u)))).child(t("po", "Output", Pane::Output)).child(t("pd", "Debug Console", Pane::Debug)).child(t("pt", "Terminal", Pane::Terminal)).child(div().flex_1())
-                .when(self.pane == Pane::Output, |d| d.child(div().id("chan").flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded(px(6.)).border_1().border_color(u.input_border).bg(u.input_bg).hover(|s| s.bg(u.hover)).child(output::CHANNELS[self.channel]).child(icon("chevron-down", 13., u.dim))
-                        .on_click(cx.listener(|w, e: &ClickEvent, window, cx| { let m = output::CHANNELS.iter().enumerate().fold(Items::default(), |m, (i, c)| m.add(*c, move |w, _, cx| w.show_output(i, cx))); w.open_menu(e.position(), m, window, cx); })))
-                    .child(button("co", "clear-all", "Clear the output", u).on_click(cx.listener(|w, _, _, cx| { output::clear(w.channel); w.fill_output(cx); }))))
+                .when(self.pane == Pane::Output, |d| d.child(div().id("chan").flex().items_center().gap(px(5.)).h(px(24.)).px(px(8.)).rounded(px(6.)).border_1().border_color(u.input_border).bg(u.input_bg).hover(|s| s.bg(u.hover)).child(self.channels().get(self.channel).cloned().unwrap_or_default()).child(icon("chevron-down", 13., u.dim))
+                        .on_click(cx.listener(|w, e: &ClickEvent, window, cx| { let m = w.channels().into_iter().enumerate().fold(Items::default(), |m, (i, c)| m.add(c, move |w, _, cx| w.show_output(i, cx))); w.open_menu(e.position(), m, window, cx); })))
+                    .child(button("co", "clear-all", "Clear the output", u).on_click(cx.listener(|w, _, _, cx| { match w.channel.checked_sub(output::CHANNELS.len()) { None => output::clear(w.channel), Some(i) => if let Some(c) = w.plugins.said.get_mut(i) { c.text.clear(); c.rev += 1; } } w.fill_output(cx); }))))
                 .when(self.pane == Pane::Debug, |d| d.child(button("cd", "clear-all", "Clear the console", u).on_click(cx.listener(|w, _, _, cx| w.debug_clear(cx)))))
                 .when(self.pane == Pane::Terminal, |d| d.children(self.terms.iter().enumerate().filter(|_| self.terms.len() > 1).map(|(i, t)| { let on = i == self.term; div().id(("tt", i)).group("tt").flex().items_center().gap(px(5.)).h(px(24.)).px(px(7.)).max_w(px(150.)).rounded(px(5.)).when(on, |d| d.bg(u.active)).hover(|s| s.bg(u.hover)).child(icon("terminal", 13., u.dim)).child(div().truncate().child(SharedString::from(t.read(cx).title.clone())))
                         .child(div().id("k").opacity(0.).group_hover("tt", |s| s.opacity(1.)).child(icon("close", 12., u.dim)).on_click(cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.close_terminal(i, window, cx) }))).on_click(cx.listener(move |w, _, window, cx| { w.term = i; window.focus(&w.terms[i].read(cx).focus.clone(), cx); cx.notify(); })) }))
@@ -1003,8 +1037,10 @@ if all.is_empty() { return; }
             .when_some(self.git.as_ref(), |d, g| d.child(item("branch").child(icon("git-branch", 14., u.status_fg)).child(SharedString::from(format!("{}{}", g.branch, if g.changes.is_empty() && g.staged.is_empty() { "" } else { "*" }))).tooltip(tip("Switch branch")).on_click(cx.listener(|w, _, window, cx| Palette::open(w, "branch ", window, cx))))
                 .when(g.upstream && (g.ahead > 0 || g.behind > 0), |d| d.child(item("sync").child(SharedString::from(format!("{}↓ {}↑", g.behind, g.ahead))).tooltip(tip("Open source control")).on_click(cx.listener(|w, _, window, cx| if !(w.side_open && w.side == Side::Git) { w.show_side(Side::Git, window, cx) })))))
             .child(item("probs").child(icon("error", 14., if e > 0 { u.error } else { u.status_fg })).child(format!("{e}")).child(icon("warning", 14., if w > 0 { u.warn } else { u.status_fg })).child(format!("{w}")).tooltip(tip("Problems (⇧⌘M)")).on_click(cx.listener(|w, _, _, cx| { let on = w.panel_open && w.pane == Pane::Problems; w.pane = Pane::Problems; w.panel_open = !on; cx.notify(); })))
+            .children(self.plugin_items(true, u, cx))
             .when_some(said, |d, s| d.child(div().px(px(7.)).text_color(u.dim).truncate().child(SharedString::from(s))))
             .child(div().flex_1())
+            .children(self.plugin_items(false, u, cx))
             .when_some(ed, |d, (l, c, n, k, ind, eol, lang)| d
                 .child(item("pos").child(SharedString::from(if k > 1 { format!("{k} cursors") } else if n > 0 { format!("Ln {l}, Col {c} ({n} selected)") } else { format!("Ln {l}, Col {c}") })).tooltip(tip("Go to line (⌃G)")).on_click(cx.listener(|w, _, window, cx| Palette::open(w, ":", window, cx))))
                 .child(item("ind").child(SharedString::from(ind)).tooltip(tip("Switch between spaces and tabs")).on_click(cx.listener(|w, _, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| { e.spaces = !e.spaces; cx.notify(); }) })))
@@ -1025,8 +1061,11 @@ if all.is_empty() { return; }
         let work = cx.background_spawn(async { extensions::import_from_vscode(&config::home().join(".vscode/extensions")) });
         cx.spawn_in(window, async move |this, cx| { let n = work.await; let _ = this.update_in(cx, |w, _, cx| {
             let mut k = 0;
-            if let Some(Value::Object(m)) = theirs { let mine = Settings::load().map; for (key, v) in m { if ["editor.", "files.", "workbench.colorTheme", "workbench.iconTheme", "terminal.integrated.fontSize"].iter().any(|p| key.starts_with(p)) && !mine.contains_key(&key) { Settings::set(cx, &key, v); k += 1; } } }
             w.rescan_extensions(cx);
+            // Settings of extensions come too, where their code runs here.
+            let more: HashSet<String> = cx.global::<extensions::Installed>().0.iter().filter(|e| !e.builtin && e.support() == extensions::Support::Runs).flat_map(|e| e.settings()).map(|s| s.0).collect();
+            if let Some(Value::Object(m)) = theirs { let mine = Settings::load().map; for (key, v) in m { if ["editor.", "files.", "workbench.colorTheme", "workbench.iconTheme", "terminal.integrated.fontSize"].iter().any(|p| key.starts_with(p) || more.contains(&key)) && !mine.contains_key(&key) { Settings::set(cx, &key, v); k += 1; } } }
+            w.reload_settings(cx);
             w.toast(format!("Brought over {k} settings{} and {n} extensions from VS Code", if took { ", your shortcuts" } else { "" }), false, cx);
         }); }).detach();
     }
@@ -1040,6 +1079,8 @@ pub fn button(id: impl Into<ElementId>, ic: &str, t: &'static str, u: &Ui) -> St
 impl Focusable for Workspace { fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() } }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("window");
+        self.tell_plugins(false, cx);
+        if self.plugins_stale(cx) { cx.defer_in(window, |w, window, cx| w.plugins_changed(window, cx)); }
         let u = ui(cx);
         let motion = Settings::get(cx).motion();
         self.side_s.to(if self.side_open { self.side_w } else { 0. });
@@ -1139,12 +1180,13 @@ impl Render for Workspace {
             ZoomOut => |w, _, cx| w.zoom(-1., cx);
             ZoomReset => |w, _, cx| w.zoom(0., cx);
             Welcome => |w, window, cx| w.show(Tab::Welcome, window, cx);
+            RestartPlugins => |w, window, cx| w.restart_plugins(window, cx);
             InstallVsix => |w, window, cx| w.pick_paths(false, window, cx, |w, v, _, cx| for p in v { match std::fs::read(&p).map_err(Into::into).and_then(|b| extensions::unpack(&b)) { Ok(id) => { w.rescan_extensions(cx); w.toast(format!("{id} is installed"), false, cx) } Err(e) => w.toast(format!("{}: {e}", name_of(&p)), true, cx) } });
             ToggleMap => |_, _, cx| { let on = Settings::get(cx).bool("editor.minimap.enabled", true); Settings::set(cx, "editor.minimap.enabled", json!(!on)); cx.refresh_windows() };
             RevealInFinder => |w, _, cx| if let Some(p) = w.tab().and_then(|t| w.tab_path(t, cx)) { cx.reveal_path(&p) };
             About => |_, window, cx| { let _ = window.prompt(PromptLevel::Info, "Kalpa Code", Some(concat!("Version ", env!("CARGO_PKG_VERSION"), "\nPart of Kalpa. Native Rust.")), &["OK"], cx); };
         }
-        d.on_action(cx.listener(|w, t: &RunTask, window, cx| w.pick_task(t.0.as_deref(), window, cx))).on_action(cx.listener(|w, _: &InstallTools, window, cx| w.pick_tools(window, cx))).on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(|w, _: &FocusClaude, window, cx| {
+        d.on_action(cx.listener(|w, t: &RunTask, window, cx| w.pick_task(t.0.as_deref(), window, cx))).on_action(cx.listener(|w, c: &RunPlugin, window, cx| w.run_plugin(None, c.0, vec![], window, cx))).on_action(cx.listener(|w, _: &InstallTools, window, cx| w.pick_tools(window, cx))).on_action(cx.listener(Self::new_file)).on_action(cx.listener(Self::split)).on_action(cx.listener(Self::toggle_panel)).on_action(cx.listener(Self::toggle_terminal)).on_action(cx.listener(Self::save_workspace)).on_action(cx.listener(|w, _: &FocusClaude, window, cx| {
                 // Pressed again, it goes back to the code.
                 if w.claudes().iter().any(|c| c.read(cx).has_focus(window, cx)) {
                     let g = w.groups.iter().rposition(|g| matches!(g.tabs.get(g.at), Some(Tab::Editor(_))));
@@ -1159,7 +1201,8 @@ impl Render for Workspace {
                     .when(ph > 0.5, |d| d.child(div().relative().flex_none().w_full().h(px(ph)).child(div().size_full().overflow_hidden().child(div().h(px(self.panel_h)).w_full().child(self.panel(&u, cx)))).child(gp))))
                 .when_some(self.claude.clone().filter(|_| rw > 0.5), |d, c| d.child(div().relative().flex_none().h_full().w(px(rw)).child(div().size_full().overflow_hidden().border_l_1().border_color(u.border).child(div().w(px(self.right_w)).h_full().child(c))).child(gr))))
             .child(self.status_bar(&u, cx))
-            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.offer_view(&u, cx)).children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().child(SharedString::from(t.text.clone()))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
+            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.offer_view(&u, cx)).children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.)).child(SharedString::from(t.text.clone())).when_some(t.ask.as_ref(), |d, a| d.child(div().flex().flex_wrap().items_center().justify_end().gap(px(6.)).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(a.by.clone()))
+                    .children(a.items.iter().enumerate().map(|(i, x)| { let answer = a.answer.clone(); text_button(("answer", i), x.clone(), i == 0, &u).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); answer.give(json!(i)); w.toasts.retain(|t| t.id != id); cx.notify(); })) }))))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
                 .with_animation(("ta", id), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mb(px(-12. * (1. - t)))) })))
             .children(self.debug_bar(&u, cx))
             .child(div().absolute().top(px(38.)).left_0().right_0().children(self.palette_view(&u, cx)))

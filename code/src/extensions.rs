@@ -1,7 +1,7 @@
-//! VS Code extensions, for the parts that are data: themes, icons, snippets and language rules.
+//! VS Code extensions: themes, icons, snippets and language rules, and the few with code that runs here (see `plugins`).
 use crate::{config::{data_dir, read_jsonc}, readme::Piece};
 use gpui::Global;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::HashMap, io::Read, path::{Path, PathBuf}, rc::Rc};
 
 pub struct Extension { pub dir: PathBuf, pub manifest: Value, nls: Value, pub builtin: bool }
@@ -10,7 +10,7 @@ impl Global for Installed {}
 
 /// What an extension can do here.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Support { Data, Server(&'static str, bool), Partly, Code }
+pub enum Support { Data, Server(&'static str, bool), Runs, Partly, Code }
 
 impl Extension {
     fn read(dir: PathBuf, builtin: bool) -> Option<Self> {
@@ -28,13 +28,25 @@ impl Extension {
             None => s.into(),
         }
     }
-    pub fn id(&self) -> String { format!("{}.{}", self.manifest["publisher"].as_str().unwrap_or("vscode"), self.manifest["name"].as_str().unwrap_or("")).to_lowercase() }
+    pub fn id(&self) -> String { id_of(&self.manifest) }
+    /// Its settings, as they are when nobody changed them.
+    pub fn settings(&self) -> Vec<(String, Value)> {
+        let c = &self.manifest["contributes"]["configuration"];
+        c.as_array().map_or(std::slice::from_ref(c), Vec::as_slice).iter().filter_map(|c| c["properties"].as_object()).flatten().map(|(k, p)| {
+            let kind = p["type"].as_str().or(p["type"][0].as_str());
+            (k.clone(), p.get("default").cloned().unwrap_or_else(|| match kind { Some("boolean") => json!(false), Some("number" | "integer") => json!(0), Some("string") => json!(""), Some("array") => json!([]), Some("object") => json!({}), _ => Value::Null }))
+        }).collect()
+    }
     pub fn name(&self) -> String { self.nls(self.manifest["displayName"].as_str().or(self.manifest["name"].as_str()).unwrap_or("")) }
     pub fn text(&self, key: &str) -> String { self.nls(self.manifest[key].as_str().unwrap_or("")) }
     pub fn support(&self) -> Support { support(&self.id(), &self.manifest) }
     pub fn file(&self, name: &str) -> Option<PathBuf> { std::fs::read_dir(&self.dir).ok()?.flatten().find(|f| f.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|f| f.path()) }
 }
 
+fn id_of(m: &Value) -> String { format!("{}.{}", m["publisher"].as_str().unwrap_or("vscode"), m["name"].as_str().unwrap_or("")).to_lowercase() }
+
+/// Extensions whose code has been tried here, and runs.
+const TRIED: &[&str] = &["oderwat.indent-rainbow", "wayou.vscode-todo-highlight", "dzhavat.bracket-pair-toggler"];
 /// Language servers that run as their own programs, by the extension people know them by.
 const SERVERS: &[(&str, &str)] = &[
     ("rust-lang.rust-analyzer", "rust-analyzer"), ("golang.go", "gopls"), ("llvm-vs-code-extensions.vscode-clangd", "clangd"),
@@ -46,6 +58,7 @@ pub fn support(id: &str, manifest: &Value) -> Support {
     if let Some((_, bin)) = SERVERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(id)) {
         return Support::Server(bin, crate::tools::find(bin).is_some());
     }
+    if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) { return Support::Runs; }
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match (code, data) { (false, _) => Support::Data, (true, true) => Support::Partly, _ => Support::Code }
@@ -56,7 +69,7 @@ pub fn support(id: &str, manifest: &Value) -> Support {
 pub fn supported(id: &str, m: &Value) -> bool {
     let has = |kinds: &[&str]| kinds.iter().any(|k| m["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match support(id, m) {
-        Support::Server(..) => true,
+        Support::Server(..) | Support::Runs => true,
         Support::Data => has(&["themes", "iconThemes", "grammars", "snippets", "languages"]),
         Support::Partly => has(&["themes", "iconThemes", "snippets"]) && m["categories"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(|c| matches!(c.as_str(), Some("Themes" | "Snippets" | "Other")))),
         Support::Code => false,
@@ -200,14 +213,16 @@ pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
     let _ = std::fs::remove_dir_all(&tmp);
     let done = (|| {
         let mut total = 0u64;
+        let m: Value = zip.by_name("extension/package.json").ok().and_then(|f| { let mut v = vec![]; f.take(4 << 20).read_to_end(&mut v).ok()?; serde_json::from_slice(&irosashi::jsonc_to_json(&v)).ok() }).unwrap_or_default();
+        let runs = support(&id_of(&m), &m) == Support::Runs;
         for i in 0..zip.len() {
             let mut f = zip.by_index(i)?;
             // `enclosed_name` refuses paths that climb out of the folder.
             let Some(name) = f.enclosed_name() else { continue };
             let Ok(rel) = name.strip_prefix("extension") else { continue };
-            // Code never runs here, so it isn't kept.
+            // Code is only kept where it runs.
             if f.is_dir() || f.is_symlink() || rel.components().any(|c| c.as_os_str() == "node_modules") { continue; }
-            if matches!(rel.extension().and_then(|e| e.to_str()), Some("js" | "cjs" | "mjs" | "map" | "node" | "wasm" | "ts")) { continue; }
+            if matches!(rel.extension().and_then(|e| e.to_str()), Some("map" | "node" | "wasm" | "ts")) || !runs && is_code(rel) { continue; }
             let to = tmp.join(rel);
             std::fs::create_dir_all(to.parent().unwrap())?;
             total += std::io::copy(&mut (&mut f).take(MAX_VSIX), &mut std::fs::File::create(to)?)?;
@@ -224,6 +239,7 @@ pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
     let _ = std::fs::remove_dir_all(&tmp);
     done
 }
+fn is_code(p: &Path) -> bool { matches!(p.extension().and_then(|e| e.to_str()), Some("js" | "cjs" | "mjs")) }
 fn safe_id(id: &str) -> bool { !id.starts_with('.') && !id.contains("..") && id.len() < 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) }
 
 pub fn uninstall(e: &Extension) -> std::io::Result<()> {
@@ -231,26 +247,27 @@ pub fn uninstall(e: &Extension) -> std::io::Result<()> {
     std::fs::remove_dir_all(&e.dir)
 }
 
-/// Copies the data parts of the extensions VS Code has on this Mac. Gives how many came across.
+/// Copies the extensions VS Code has on this Mac, without their code where it doesn't run. Gives how many came across.
 pub fn import_from_vscode(root: &Path) -> usize {
     let mut n = 0;
     for d in std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
         let Some(e) = Extension::read(d.clone(), false) else { continue };
         let id = e.id();
         // Microsoft's own extensions are licensed for its products only.
-        if id.starts_with("ms-") || !safe_id(&id) || !matches!(e.support(), Support::Data | Support::Partly) { continue; }
+        let runs = e.support() == Support::Runs;
+        if id.starts_with("ms-") || !safe_id(&id) || !runs && !matches!(e.support(), Support::Data | Support::Partly) { continue; }
         let to = dir().join(&id);
         if to.exists() { continue; }
-        if copy_data(&d, &to, 0).is_ok() { n += 1; } else { let _ = std::fs::remove_dir_all(&to); }
+        if copy_parts(&d, &to, runs, 0).is_ok() { n += 1; } else { let _ = std::fs::remove_dir_all(&to); }
     }
     n
 }
-fn copy_data(from: &Path, to: &Path, depth: u8) -> std::io::Result<()> {
+fn copy_parts(from: &Path, to: &Path, code: bool, depth: u8) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for f in std::fs::read_dir(from)?.flatten() {
         let (p, t) = (f.path(), f.file_type()?);
-        if t.is_dir() && depth < 8 && f.file_name() != "node_modules" { copy_data(&p, &to.join(f.file_name()), depth + 1)?; }
-        else if t.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "tmLanguage" | "tmTheme" | "svg" | "png" | "ttf" | "woff" | "jsonc" | "md")) { std::fs::copy(&p, to.join(f.file_name()))?; }
+        if t.is_dir() && depth < 8 && f.file_name() != "node_modules" { copy_parts(&p, &to.join(f.file_name()), code, depth + 1)?; }
+        else if t.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "tmLanguage" | "tmTheme" | "svg" | "png" | "ttf" | "woff" | "jsonc" | "md")) || t.is_file() && code && is_code(&p) { std::fs::copy(&p, to.join(f.file_name()))?; }
     }
     Ok(())
 }
@@ -269,10 +286,25 @@ mod tests {
         for (n, t) in [("extension/package.json", r#"{"name":"t","publisher":"me","contributes":{"themes":[{}]},"main":"x.js"}"#), ("extension/x.js", "1"), ("extension/themes/a.json", "{}"), ("extension/../../../evil.json", "{}")] {
             z.start_file(n, o).unwrap(); z.write_all(t.as_bytes()).unwrap();
         }
+        // One that runs keeps its code, but no programs of its own and no packages.
+        let mut r = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (n, t) in [("extension/x.node", "1"), ("extension/package.json", r#"{"name":"Indent-Rainbow","publisher":"oderwat","main":"./dist/x","contributes":{"configuration":[{"properties":{"a.b":{"type":"boolean"}}},{"properties":{"a.c":{"type":["string","null"],"default":"x"}}}]}}"#), ("extension/dist/x.js", "1"), ("extension/node_modules/y.js", "1")] {
+            r.start_file(n, o).unwrap(); r.write_all(t.as_bytes()).unwrap();
+        }
         let id = unpack(&z.finish().unwrap().into_inner()).unwrap();
         assert_eq!(id, "me.t");
         assert!(dir().join("me.t/themes/a.json").exists() && !dir().join("me.t/x.js").exists() && !home.join("evil.json").exists());
         assert_eq!(scan().0[0].support(), Support::Partly);
+        assert_eq!(unpack(&r.finish().unwrap().into_inner()).unwrap(), "oderwat.indent-rainbow");
+        let at = |p: &str| dir().join("oderwat.indent-rainbow").join(p).exists();
+        assert!(at("dist/x.js") && !at("x.node") && !at("node_modules/y.js"));
+        let e = scan().0.into_iter().find(|e| e.id() == "oderwat.indent-rainbow").unwrap();
+        assert_eq!((e.support(), e.settings()), (Support::Runs, vec![("a.b".into(), json!(false)), ("a.c".into(), json!("x"))]));
+        // The same from a folder, as VS Code has them.
+        std::fs::rename(dir().join("oderwat.indent-rainbow"), home.join("theirs")).unwrap();
+        std::fs::create_dir_all(home.join("all")).unwrap();
+        std::fs::rename(home.join("theirs"), home.join("all/oderwat.indent-rainbow-8.4.0")).unwrap();
+        assert!(import_from_vscode(&home.join("all")) == 1 && at("dist/x.js"));
         std::fs::remove_dir_all(home).unwrap();
         // A picture is shrunk once, then read from disk.
         let mut png = std::io::Cursor::new(vec![]);

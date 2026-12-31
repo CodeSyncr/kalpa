@@ -1,6 +1,6 @@
 # ADR-0048: Kalpa Code, a native code editor
 
-**Status:** Accepted · 2026-12-28
+**Status:** Accepted · 2026-12-28 · JavaScript extensions added 2026-12-31
 
 ## Context
 
@@ -16,10 +16,24 @@ reader of VS Code's grammars and themes. The terminal is Alacritty's emulator. T
 colours are worked out only for lines that are shown.
 
 **Extensions are data.** Themes, file icons, snippets, grammars and language rules are read from VS Code
-extensions as they are. JavaScript is never run, and is dropped when an extension is unpacked. The registry
-is Open VSX, because Microsoft's marketplace is only for Microsoft's products; for the same reason `ms-*`
+extensions as they are. JavaScript is run only for extensions that were tried here (see below), and is dropped
+when any other is unpacked. The registry is Open VSX, because Microsoft's marketplace is only for Microsoft's products; for the same reason `ms-*`
 extensions aren't copied when importing from VS Code. Each extension is marked Supported or Not supported:
 supported means that what it is mainly for works here, through its data or a language server.
+
+**JavaScript extensions run on QuickJS**, a small engine written in C. The owner allowed that on 2026-12-29: C may be used
+inside, Node may not. V8, the engine inside Node, is faster but far bigger. The program starts itself a second time with a hidden
+argument (`code/src/host.rs`), once for each window, and only if an installed extension has code that runs here. The `vscode`
+module that extensions ask for was written for this (`code/assets/vscode.js`). It has what the ones tried so far need, and
+most of what is near to that. Whether it is enough can't be told from outside, so an extension is tried first and then added
+to the list in `code/src/extensions.rs`. In it now: indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler.
+Before any of their code runs, the process closes itself off with macOS's sandbox. It can read files, but not write any, start
+programs or use the network, and extensions only get at files in the open folders. The rest the app does for them, such as
+changing a setting it knows.
+Typing never waits for an extension. The helper is sent what changed in a text, and only if some extension listens. What it
+wants marked is meant for the text it knew, so the marks are first moved along with what was typed since. An extension that
+takes ten seconds of processor time in one go, or fills 256 MB, is stopped and named, and the helper starts again without it.
+Marks show over a selection and under what was searched for, as in VS Code.
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
@@ -101,8 +115,13 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   Far down a big file colours are a guess from the indentation until everything above has been read. A guess can be
   wrong inside a long comment or text.
 - Lists with thousands of rows (files, matches, problems, changes) draw only the rows that show.
-- ESLint, GitLens, Prettier and other JavaScript extensions, their debuggers among them, don't work, and won't while
-  this decision stands.
+- The helper for JavaScript extensions holds about 7 MB with an ordinary file open and 19 MB with one of 10,000 lines
+  (three extensions running). Typing a letter there costs the app itself about 0.6 ms more. Without such an extension
+  no helper runs.
+- ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. Many need Node's own
+  modules, which aren't here. Others only need more of the `vscode` module, and to be tried.
+- Settings of extensions are changed in `settings.json` only. Extensions that wait for a language or a file before they start
+  (`onLanguage:`, `workspaceContains:`) aren't started for it yet; none of the three does.
 - macOS asks for a password the first time a program is debugged with lldb or Delve, unless Developer mode is on
   (`sudo DevToolsSecurity -enable`). The app says so if starting takes long, and never turns it on itself.
 - Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see

@@ -887,6 +887,38 @@ impl Editor {
         self.rows_key = key;
     }
 }
+/// The link at a place in a line: a file, as what a language server would say, or an address on the web.
+fn link(t: &str, at: usize) -> Option<Result<Value, String>> {
+    let t: Vec<char> = t.chars().collect();
+    let solid = |c: &&char| !c.is_whitespace() && !matches!(c, '"' | '<' | '>');
+    let at = at.min(t.len());
+    let (a, z) = (at - t[..at].iter().rev().take_while(solid).count(), at + t[at..].iter().take_while(solid).count());
+    let w: String = t[a..z].iter().collect();
+    let w = &w[["file://", "https://", "http://"].iter().find_map(|k| w.find(k))?..];
+    let Some(f) = w.strip_prefix("file://") else { return Some(Err(w.trim_end_matches([')', '.', ',', ';', ':']).into())) };
+    // A line, and maybe a column, can follow: `#12`, `#L12,5` or `:12:5`.
+    let (f, n) = match f.split_once('#') { Some((f, n)) => (f, n.to_string()), None => { let p = f.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); (p, f[p.len()..].to_string()) } };
+    let mut n = n.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<usize>().ok());
+    let p = json!({"line": n.next().unwrap_or(1).max(1) - 1, "character": n.next().unwrap_or(1).max(1) - 1});
+    Some(Ok(json!({"uri": format!("file://{f}"), "range": {"start": p, "end": p}})))
+}
+/// Gives parts of a line another look over the one it has. The parts are in order.
+fn over<T>(runs: Vec<TextRun>, parts: &[(Range<usize>, T)], look: impl Fn(&mut TextRun, &T)) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + parts.len() * 2);
+    let (mut at, mut k) = (0, 0);
+    for r in runs {
+        let end = at + r.len;
+        while at < end {
+            while parts.get(k).is_some_and(|p| p.0.end <= at) { k += 1; }
+            let (to, part) = match parts.get(k) { Some(p) if p.0.start <= at => (p.0.end.min(end), Some(p)), Some(p) => (p.0.start.min(end), None), None => (end, None) };
+            let mut r = TextRun { len: to - at, ..r.clone() };
+            if let Some(p) = part { look(&mut r, &p.1); }
+            out.push(r);
+            at = to;
+        }
+    }
+    out
+}
 fn run(len: usize, font: &Font, color: Hsla) -> TextRun { TextRun { len, font: font.clone(), color, background_color: None, underline: None, strikethrough: None } }
 
 // ---- find, completion, hover ----
@@ -978,14 +1010,28 @@ impl Editor {
         let back = |n: usize| at.checked_sub(n).and_then(|i| b.char(i));
         (self.server.is_some() || crate::css::is(&b.lang)) && back(1).is_some_and(|c| lsp::opens(&b.lang, back(2), c))
     }
+    /// What the text just before the cursor is part of.
+    fn zone(&self) -> Zone { let (at, mut b) = (self.head(), self.buf.borrow_mut()); let b = &mut *b; b.syntax.as_mut().map_or(Zone::Code, |s| s.zone(&b.rope, at)) }
     fn suggest(&mut self, c: char, cx: &mut Context<Self>) {
         if self.mode != Mode::Full { return; }
         let (one, word) = (self.sels.len() == 1, self.in_name(c));
         // In prose, Enter should end the line and not take a suggestion.
-        let on = one && Settings::get(cx).bool("editor.quickSuggestions", true) && !matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log");
+        let on = one && !matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log");
+        let zone = self.zone();
+        let quick = on && {
+            let s = Settings::get(cx);
+            // As in VS Code: not in comments, and in texts only where all of the file is texts.
+            let often = zone == Zone::Code || zone == Zone::Text && matches!(self.buf.borrow().lang.as_str(), "json" | "jsonc" | "yaml");
+            match s.map.get("editor.quickSuggestions") {
+                Some(Value::Object(o)) => o.get(match zone { Zone::Code => "other", Zone::Comment => "comments", Zone::Text => "strings" }).map_or(often, |v| *v == true || v == "on"),
+                v => s.bool("editor.quickSuggestions", true) && (often || v.is_some()),
+            }
+        };
+        // What opens suggestions in code is only a full stop or a quote in a comment.
+        let on = on && Settings::get(cx).map.get("editor.quickSuggestions") != Some(&Value::Bool(false)) && (zone != Zone::Comment || c == '@');
         if on && (matches!(c, '(' | ',' | ')') || self.sign.is_some()) { self.signature(cx); }
         if one && word && self.keep_up(cx) { return; }
-        if on && (word || self.opens()) { self.complete(false, cx); } else { self.hush(); }
+        if quick && word || on && self.opens() { self.complete(false, cx); } else { self.hush(); }
     }
     /// After the word at the cursor changed: narrows the suggestions down to it, and asks for others where these can't do.
     /// Says whether there were any, or some on their way.
@@ -1008,7 +1054,7 @@ impl Editor {
         let spot = Asked { at: range.start, word: word.clone() };
         let mut items: Vec<Item> = self.snippets.iter().map(|(n, p, b)| { let (t, c) = expand_snippet(b); Item { label: p.clone(), detail: n.clone(), kind: 15, insert: t, caret: Some(c), range: None, extra: vec![], sort: format!("~{p}"), more: None } }).collect();
         // Snippets start a statement, so none belong behind a dot.
-        if range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| matches!(c, '.' | ':')) { items.clear(); }
+        if range.start.checked_sub(1).and_then(|i| self.buf.borrow().char(i)).is_some_and(|c| matches!(c, '.' | ':')) || !asked && self.zone() != Zone::Code { items.clear(); }
         let lang = self.buf.borrow().lang.clone();
         if crate::css::is(&lang) {
             let found = {
@@ -1217,6 +1263,7 @@ impl Editor {
     /// The window position just under some text.
     pub fn under(&self, at: usize) -> Option<Point<Pixels>> { let (x, y) = self.screen(at)?; Some(point(px(x), px(y + self.painted.as_ref()?.line_h + 2.))) }
     pub fn definition(&mut self, cx: &mut Context<Self>) {
+        if self.read_only && let Some(l) = { let b = self.buf.borrow(); let (l, c) = b.pos(self.head()); link(&b.line_text(l), c) } { return match l { Ok(v) => cx.emit(Event::GoTo(v)), Err(u) => cx.open_url(&u) }; }
         let Some((s, p)) = self.position(self.head()) else { return };
         let r = s.request("textDocument/definition", p);
         cx.spawn(async move |this, cx| { let v = r.await.unwrap_or_default(); let one = if v.is_array() { v[0].clone() } else { v }; if one.is_object() { let _ = this.update(cx, |_, cx| cx.emit(Event::GoTo(one))); } }).detach();
@@ -1620,15 +1667,18 @@ impl Editor {
         let first = (self.scroll.y / line_h) as usize;
         let last = (((self.scroll.y + bh) / line_h).ceil() as usize).min(rows);
         // Colours for what shows; if there isn't time, the text shows plain or as a guess, and the next frame carries on.
+        // What is open where the line that is drawn first starts, for the colours of the brackets.
+        let mut nest = None;
         if full {
             let (from, upto) = (self.row(first.min(last.saturating_sub(1))).line, self.row(last.saturating_sub(1)).line);
             let mut b = self.buf.borrow_mut();
             let b = &mut *b;
-            if b.huge() { b.syntax = None; } else if b.syntax.is_none() && b.lang != "text" { b.syntax = Syntax::new(&theme::lang(cx), &b.lang, u.code.clone()); }
+            if b.huge() { b.syntax = None; } else if b.lang != "text" && b.syntax.as_ref().is_none_or(|s| !s.wears(&u.code)) { b.syntax = Syntax::new(&theme::lang(cx), &b.lang, self.rules.nest, u.code.clone()); }
             if let Some(s) = &mut b.syntax {
                 let end = Instant::now() + Duration::from_millis(8);
                 s.guess(&b.rope, from..=upto, end);
                 if !s.ensure(&b.rope, upto, end) { window.request_animation_frame(); }
+                if self.rules.nest > 0 && !u.brackets.is_empty() && set.bool("editor.bracketPairColorization.enabled", true) { nest = s.open_at(from).map(|open| (from, open, vec![])); }
             }
         }
         if full && map_on { self.color_rest(cx); }
@@ -1640,6 +1690,13 @@ impl Editor {
         let b = buf.borrow();
         let empty = b.len() == 0;
         let base = if full { u.fg } else { u.text };
+        // What extensions marked, as far as it is in view.
+        let me = cx.entity_id().as_u64();
+        let marked: Vec<(&crate::plugins::Look, Vec<(usize, usize)>)> = if b.layers.is_empty() || last <= first { vec![] } else {
+            let (f, l) = (self.row(first), self.row(last - 1));
+            let (a, z) = (b.at(f.line, f.start), b.at(l.line, l.end));
+            b.layers.iter().filter(|l| l.editor == me).map(|l| (l.look(u.dark), l.within(a, z).collect())).collect()
+        };
         let mut lines: Vec<(Row, ShapedLine, Vec<usize>)> = Vec::with_capacity(last - first);
         for i in first..last {
             let r = self.row(i);
@@ -1668,7 +1725,15 @@ impl Editor {
                     (byte, out) = (end, to);
                 }
                 if out < text.len() { runs.push(run(text.len() - out, &fnt, base)); }
+                if let (Some((next, open, marks)), Some(s)) = (&mut nest, &b.syntax) {
+                    // Lines between that are folded away count too. The rows of one long line share its brackets.
+                    while *next <= r.line { marks.clear(); s.depths(*next, open, |at, depth| marks.push((at, depth.map_or(u.stray, |d| u.brackets[d % u.brackets.len()])))); *next += 1; }
+                    let parts: Vec<_> = marks[marks.partition_point(|m| m.0 < skip)..].iter().map_while(|(at, c)| { let i = ends.binary_search(&(at - skip)).ok()?; Some((map[i]..*map.get(i + 1)?, *c)) }).collect();
+                    if !parts.is_empty() { runs = over(runs, &parts, |r, c| r.color = *c); }
+                }
             } else if !text.is_empty() { runs.push(run(text.len(), &fnt, base)); }
+            let end = from + map.len() - 1;
+            for (k, v) in marked.iter().filter(|m| m.0.letters()) { for (s, e) in v { if *s < end && *e > from { runs = over(runs, &[(map[s.saturating_sub(from)]..map[(*e).min(end) - from], ())], |r, _| k.dress(r)); } } }
             let shaped = window.text_system().shape_line(text.into(), fsize, &runs, None);
             lines.push((r, shaped, map));
         }
@@ -1710,16 +1775,33 @@ impl Editor {
                         while c < *d { let on = c == mine && lines[n].0.line.abs_diff(hl) < 200; window.paint_quad(fill(Bounds::new(point(px((sx + c as f32 * char_w).round()), px(line_y(first + n))), size(px(1.), px(line_h))), if on { u.guide_on } else { u.guide })); c += step; }
                     }
                 }
-                let band = |r: Range<usize>, color: Hsla, round: f32, window: &mut Window| {
+                // Where a part of the text is, row by row, and whether it starts and ends there.
+                let places = |r: Range<usize>| {
                     let ((l0, c0), (l1, c1)) = (b.pos(r.start), b.pos(r.end));
                     let (a, z) = (self.row_of(l0, c0), self.row_of(l1, c1));
+                    let mut v = vec![];
                     for i in a.max(first)..(z + 1).min(last) {
+                        // What is folded away has the row of a line above it, which it isn't part of.
+                        let l = lines[i - first].0.line;
+                        if l < l0 || l > l1 { continue; }
                         let x0 = if i == a { x_at(i, c0) } else { 0. };
-                        let x1 = if i == z { x_at(i, c1) } else { f32::from(lines[i - first].1.width()) + if lines[i - first].0.line != l1 { char_w * 0.5 } else { 0. } };
-                        if x1 > x0 { window.paint_quad(fill(Bounds::new(point(px(sx + x0), px(line_y(i))), size(px(x1 - x0), px(line_h))), color).corner_radii(px(round))); }
+                        let x1 = if i == z && l == l1 { x_at(i, c1) } else { f32::from(lines[i - first].1.width()) + if l != l1 { char_w * 0.5 } else { 0. } };
+                        if x1 > x0 { v.push((Bounds::new(point(px(sx + x0), px(line_y(i))), size(px(x1 - x0), px(line_h))), i == a, i == z)); }
                     }
+                    v
                 };
+                let band = |r: Range<usize>, color: Hsla, round: f32, window: &mut Window| for (at, ..) in places(r) { window.paint_quad(fill(at, color).corner_radii(px(round))); };
                 if let Some(s) = &self.sheet { let (a, z) = (self.row(first).line, self.row(last.saturating_sub(1)).line); let from = s.marks.partition_point(|m| m.0 < a); for (l, r) in s.marks[from..].iter().take_while(|m| m.0 <= z) { let c = if s.kinds.get(*l) == Some(&'-') { u.deleted } else { u.added }; band(b.at(*l, r.start)..b.at(*l, r.end), c.opacity(0.30), 2., window); } }
+                for s in self.sels.iter().filter(|s| !s.is_empty()) { band(s.range(), if focused { u.selection } else { u.selection.opacity(0.5) }, 3., window); }
+                // As in VS Code, marks show in what is selected, and what was searched for shows on top of them.
+                for (k, v) in marked.iter().filter(|m| m.0.back.is_some() || m.0.edge.is_some()) { for (s, e) in v {
+                    let whole = || { let (l0, l1) = (b.pos(*s).0, b.pos(*e).0); let (a, z) = (self.row_of(l0, 0), self.row_of(l1, b.line_len(l1))); (a.max(first)..(z + 1).min(last)).filter(|i| (l0..=l1).contains(&lines[i - first].0.line)).map(|i| (Bounds::new(point(px(text_x - 6.), px(line_y(i))), size(px(bw - gutter - map_w + 6.), px(line_h))), i == a, i == z)).collect() };
+                    for (at, start, end) in if k.whole { whole() } else { places(*s..*e) } {
+                        let [top, right, bottom, left] = k.edge.unwrap_or_default();
+                        let edge = Edges { top: px(top), right: px(if end { right } else { 0. }), bottom: px(bottom), left: px(if start { left } else { 0. }) };
+                        window.paint_quad(quad(at, px(k.round), k.back.unwrap_or(transparent_black()), edge, k.edge_color.or(k.color).unwrap_or(base), if k.dashed { BorderStyle::Dashed } else { BorderStyle::Solid }));
+                    }
+                } }
                 if let Some(f) = &self.find {
                     let (a, z) = (b.at(self.row(first).line, 0), b.at(self.row(last.saturating_sub(1)).line, usize::MAX));
                     let from = f.hits.partition_point(|h| h.end < a);
@@ -1737,7 +1819,6 @@ impl Editor {
                         }
                     }
                 }
-                for s in self.sels.iter().filter(|s| !s.is_empty()) { band(s.range(), if focused { u.selection } else { u.selection.opacity(0.5) }, 3., window); }
                 if let Some(m) = &self.marked { band(m.start.min(b.len())..m.end.min(b.len()), u.accent.opacity(0.2), 2., window); }
 
                 for (n, (_, s, _)) in lines.iter().enumerate() { let _ = s.paint(point(px(sx), px(line_y(first + n))), px(line_h), TextAlign::Left, None, window, cx); }
@@ -1816,6 +1897,11 @@ impl Editor {
             for (r, k) in &self.hunks { mark(r.start, ((r.len().max(1)) as f32 * line_h / total * bh).max(2.), 0., 3., match k { '+' => u.added, '-' => u.deleted, _ => u.modified }); }
             if let Some(f) = &self.find { let mut last = usize::MAX; for h in &f.hits { let l = b.pos(h.start).0; if l != last { mark(l, 2., 3., 5., u.accent); last = l; } } }
             for d in &self.diags { if d.severity < 3 { mark(d.start.0, 3., 8., 3., if d.severity == 1 { u.error } else { u.warn }); } }
+            for l in b.layers.iter().filter(|l| l.editor == me) {
+                let Some((c, lane)) = l.look(u.dark).bar else { continue };
+                let (x, w, mut last) = (lane.trailing_zeros().min(2) as f32 * 3.7, lane.count_ones() as f32 * 3.7, usize::MAX);
+                for r in &l.at { let n = b.pos(r.0 as usize).0; if n != last { mark(n, 3., x, w, c); last = n; } }
+            }
             if max > 0. {
                 let h = (bh / total * bh).max(28.);
                 let y = by + self.scroll.y / max * (bh - h);
@@ -2139,6 +2225,25 @@ fn moved(at: usize, edits: &[(Range<usize>, String)]) -> usize {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn links_in_output() {
+        let go = |t: &str, at| link(t, at).map(|r| r.map(|v| (v["uri"].as_str().unwrap().to_string(), v["range"]["start"]["line"].as_u64().unwrap(), v["range"]["start"]["character"].as_u64().unwrap())));
+        assert_eq!(go("#1\tfile:///a/b%20c.js#12", 9), Some(Ok(("file:///a/b%20c.js".into(), 11, 0))));
+        assert_eq!(go("at file:///a/b.js:3:7", 21), Some(Ok(("file:///a/b.js".into(), 2, 6))));
+        assert_eq!(go("file:///a/b.js", 0), Some(Ok(("file:///a/b.js".into(), 0, 0))));
+        assert_eq!(go("see (https://x.y/z?a=1).", 8), Some(Err("https://x.y/z?a=1".into())));
+        assert!(go("#1 file:///a", 1).is_none() && go("", 0).is_none() && go("plain words", 4).is_none());
+    }
+    #[test]
+    fn looks_go_over_runs() {
+        let f = font("x");
+        let show = |lens: &[usize], parts: &[(Range<usize>, Hsla)]| over(lens.iter().map(|n| run(*n, &f, black())).collect(), parts, |r, c| r.color = *c).iter().map(|r| format!("{}{}", r.len, if r.color == black() { "" } else { "!" })).collect::<Vec<_>>().join(" ");
+        let part = |r: Range<usize>| (r, white());
+        assert_eq!(show(&[3, 4], &[part(1..2), part(2..5)]), "1 1! 1! 2! 2");
+        assert_eq!(show(&[3, 4], &[part(0..7)]), "3! 4!");
+        assert_eq!(show(&[5], &[part(4..9), part(9..12)]), "4 1!");
+        assert_eq!(show(&[5], &[]), "5");
+    }
     #[test]
     fn keeps_its_place() {
         let e = [(2..4, "é".to_string()), (6..9, "longer".into()), (12..12, "x".into())];
