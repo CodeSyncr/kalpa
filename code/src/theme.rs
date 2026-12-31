@@ -21,8 +21,21 @@ macro_rules! ui {
     ($($field:ident = $key:literal, $dark:literal, $light:literal;)*) => {
         #[derive(Clone)]
         pub struct Ui { pub name: String, pub dark: bool, pub ansi: [Hsla; 16], /// Brackets by how deep they are, over and over.
-            pub brackets: Vec<Hsla>, pub code: Arc<Theme>, $(pub $field: Hsla,)* }
+            pub brackets: Vec<Hsla>, pub code: Arc<Theme>, /// All that the theme sets, by VS Code's names.
+            named: Rc<Map<String, Value>>, $(pub $field: Hsla,)* }
         impl Ui {
+            /// A colour by VS Code's name for it, whether the theme sets it or not.
+            pub fn color(&self, id: &str) -> Option<Hsla> {
+                if let Some(c) = self.named.get(id).and_then(Value::as_str).and_then(parse_color) { return Some(c); }
+                $(if $key.split('|').next() == Some(id) { return Some(self.$field); })*
+                let a = |i: usize| Some(self.ansi[i]);
+                match id {
+                    "charts.red" | "errorForeground" | "list.errorForeground" | "problemsErrorIcon.foreground" => Some(self.error), "charts.yellow" | "list.warningForeground" | "problemsWarningIcon.foreground" => Some(self.warn), "charts.blue" | "problemsInfoIcon.foreground" => Some(self.info),
+                    "charts.green" | "testing.iconPassed" => a(2), "charts.orange" => Some(self.modified), "charts.purple" => a(5), "charts.foreground" | "icon.foreground" => Some(self.text), "charts.lines" | "disabledForeground" => Some(self.dim),
+                    "editor.rangeHighlightBackground" | "editor.wordHighlightBackground" => Some(if self.dark { gpui::white().opacity(0.06) } else { self.find }),
+                    _ => id.strip_prefix("terminal.ansi").and_then(|n| { let (b, n) = match n.strip_prefix("Bright") { Some(n) => (8, n), None => (0, n) }; ["Black","Red","Green","Yellow","Blue","Magenta","Cyan","White"].iter().position(|x| *x == n).and_then(|i| a(b + i)) }),
+                }
+            }
             fn build(name: String, dark: bool, code: Arc<Theme>, c: &Map<String, Value>) -> Ui {
                 let get = |keys: &str, d: &str, l: &str| keys.split('|')
                     .find_map(|k| c.get(k).and_then(Value::as_str).and_then(parse_color))
@@ -38,7 +51,7 @@ macro_rules! ui {
                 let d = ["#ffd700", "#da70d6", "#179fff"];
                 let l = ["#0431fa", "#319331", "#7b3814"];
                 let brackets = (0..6).map(|i| get(&format!("editorBracketHighlight.foreground{}", i + 1), d.get(i).unwrap_or(&"#0000"), l.get(i).unwrap_or(&"#0000"))).filter(|c| c.a > 0.).collect();
-                Ui { name, dark, ansi, brackets, code, $($field: get($key, $dark, $light),)* }
+                Ui { name, dark, ansi, brackets, code, named: Rc::new(c.clone()), $($field: get($key, $dark, $light),)* }
             }
         }
     };

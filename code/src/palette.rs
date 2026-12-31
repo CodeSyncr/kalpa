@@ -8,8 +8,9 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 pub struct Item { label: String, detail: String, key: String, icon: Pic, act: Act }
 impl Item { pub fn new(label: String, detail: String, icon: Pic, act: Act) -> Self { Item { label, detail, key: String::new(), icon, act } } }
 #[derive(Clone)]
-pub enum Pic { File(String), Icon(&'static str), None }
-pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, fixed: Vec<Item>, go: Option<Go>, verb: Verb, all: Vec<Named>, /// What the names of the whole project were last asked for, and the question on its way.
+pub enum Pic { File(String), Icon(&'static str), /// One of several that can be chosen together, by its place among them.
+    Tick(usize), None }
+pub struct Palette { kind: String, field: Entity<Editor>, items: Vec<Item>, at: usize, scroll: UniformListScrollHandle, files: Option<Rc<Vec<(String, PathBuf)>>>, symbols: Option<Vec<(String, String, (usize, usize))>>, branches: Vec<String>, theme: String, loading: bool, fixed: Vec<Item>, ticks: Vec<bool>, go: Option<Go>, verb: Verb, all: Vec<Named>, /// What the names of the whole project were last asked for, and the question on its way.
     asked: Option<String>, asking: Option<Task<()>>, _sub: Subscription }
 /// Something with a name, anywhere in the project.
 struct Named { name: String, up: String, path: PathBuf, at: (usize, usize), kind: u64 }
@@ -25,6 +26,16 @@ impl Palette {
     pub fn choose(w: &mut Workspace, hint: &str, items: Vec<Item>, window: &mut Window, cx: &mut Context<Workspace>) {
         Self::open(w, "list ", window, cx);
         if let Some(p) = &mut w.palette { p.fixed = items; let h = hint.to_string(); p.field.update(cx, |f, _| f.placeholder = h.into()); }
+        w.fill_palette(cx);
+    }
+    /// The same, to choose any number. The first line says that it's enough.
+    pub fn choose_some(w: &mut Workspace, hint: &str, items: Vec<(String, String, bool)>, done: impl Fn(Vec<usize>) + 'static, window: &mut Window, cx: &mut Context<Workspace>) {
+        let done = Rc::new(done);
+        let end: Act = Rc::new(move |w, _, _| done(w.ticked.take().unwrap_or_default()));
+        let ticks = items.iter().map(|i| i.2).collect();
+        let all = std::iter::once(Item::new(String::new(), "Return".into(), Pic::Icon("arrow-right"), end)).chain(items.into_iter().enumerate().map(|(n, i)| Item::new(i.0, i.1, Pic::Tick(n), Rc::new(|_, _, _| {})))).collect();
+        Self::choose(w, hint, all, window, cx);
+        if let Some(p) = &mut w.palette { p.kind = "ticks".into(); p.ticks = ticks; }
         w.fill_palette(cx);
     }
     /// Asks for a line of text, starting from `text`.
@@ -49,7 +60,7 @@ impl Palette {
         window.focus(&field.read(cx).focus.clone(), cx);
         let theme = ui(cx).name.clone();
         w.close_menu(window, cx);
-        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, fixed: vec![], go: None, verb: ("", "", false), all: vec![], asked: None, asking: None, _sub: sub });
+        w.palette = Some(Palette { kind: if listing { kind.trim().into() } else { String::new() }, field, items: vec![], at: 0, scroll: UniformListScrollHandle::new(), files: None, symbols: None, branches: vec![], theme, loading: false, fixed: vec![], ticks: vec![], go: None, verb: ("", "", false), all: vec![], asked: None, asking: None, _sub: sub });
         if kind == "branch " && let Some(repo) = w.git.as_ref().map(|g| g.repo.clone()) {
             let work = cx.background_spawn(async move { git::run(&repo, &["branch", "--sort=-committerdate", "--format=%(refname:short)"]).unwrap_or_default() });
             cx.spawn(async move |this, cx| { let s = work.await; let _ = this.update(cx, |w, cx| { if let Some(p) = &mut w.palette { p.branches = s.lines().map(String::from).collect(); } w.fill_palette(cx); }); }).detach();
@@ -122,6 +133,7 @@ impl Workspace {
             ("recent", _) => for (n, r) in Self::recent().into_iter().enumerate() { let l = r.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(" + "); if let Some(s) = editor::fuzzy(&text, &l) { let d = self.relative(&r[0]); v.push((s * 1000 - n as i32, item(l, d, Pic::Icon("folder"), Rc::new(move |w, window, cx| w.go_folder(r.clone(), window, cx))))); } },
             ("lang", _) => for l in theme::lang(cx).languages() { let n = lang_name(&l); if let Some(s) = editor::fuzzy(&text, &n).max(editor::fuzzy(&text, &l)) { v.push((s, item(n, l.clone(), Pic::Icon("symbol-misc"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { let r = theme::rules(cx, &l); e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); b.lang = l.clone(); b.syntax = None; drop(b); e.rules = r; cx.notify(); }); })))); } },
             ("list", _) => for (n, i) in p.fixed.iter().enumerate() { if let Some(s) = editor::fuzzy(&text, &format!("{} {}", i.label, i.detail)) { v.push((if text.is_empty() { 0 } else { s * 1000 } - n as i32, i.clone())); } },
+            ("ticks", _) => { let k = p.ticks.iter().filter(|t| **t).count(); for (n, i) in p.fixed.iter().enumerate() { if n == 0 { v.push((i32::MAX, Item { label: match k { 0 => "Choose nothing".into(), k => format!("Use the {k} chosen") }, ..i.clone() })); } else if let Some(s) = editor::fuzzy(&text, &format!("{} {}", i.label, i.detail)) { v.push((if text.is_empty() { 0 } else { s * 1000 } - n as i32, i.clone())); } } }
             ("ask", _) => { let t = text.trim(); if let Some(go) = p.go.as_ref().filter(|_| !t.is_empty() || p.verb.2) { v.push((0, item(format!("{} {t}", p.verb.0).trim().into(), p.verb.1.into(), Pic::Icon("arrow-right"), go(t.into())))); } }
             ("branch", _) => {
                 let now = self.git.as_ref().map(|g| g.branch.clone()).unwrap_or_default();
@@ -129,7 +141,7 @@ impl Workspace {
                 let t = text.trim().replace(' ', "-");
                 if !t.is_empty() && !t.starts_with('-') && !p.branches.contains(&t) { v.push((i32::MIN + 1, item(format!("Create branch {t}"), format!("from {now}"), Pic::Icon("add"), Rc::new(move |w, window, cx| w.git_do(vec!["switch".into(), "-c".into(), t.clone()], None, window, cx))))); }
             }
-            (_, Some('>')) => for (n, (t, a)) in crate::keys::commands().into_iter().filter(|c| c.listed).map(|c| (c.title, c.act)).enumerate() { if let Some(s) = editor::fuzzy(text[1..].trim(), t) { let key = crate::keys::shown(&*a, cx); v.push((s * 1000 - n as i32, Item { key, ..item(t.into(), String::new(), Pic::None, Rc::new(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))) })); } },
+            (_, Some('>')) => for (n, (t, a)) in crate::keys::commands().into_iter().filter(|c| c.listed && !self.palette_hides(c.id, cx)).map(|c| (c.title, c.act)).enumerate() { if let Some(s) = editor::fuzzy(text[1..].trim(), t) { let key = crate::keys::shown(&*a, cx); v.push((s * 1000 - n as i32, Item { key, ..item(t.into(), String::new(), Pic::None, Rc::new(move |_, window, cx| window.dispatch_action(a.boxed_clone(), cx))) })); } },
             (_, Some(':')) => { let mut n = text[1..].split([':', ',']).map(|s| s.trim().parse::<usize>().unwrap_or(0)); let (l, c) = (n.next().unwrap_or(0), n.next().unwrap_or(1)); if let Some(e) = self.editor() { let max = e.read(cx).buf.borrow().lines(); if l > 0 { v.push((0, item(format!("Go to line {}", l.min(max)), String::new(), Pic::Icon("arrow-right"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| e.go_to(l - 1, c.max(1) - 1, cx)) })))); } else { v.push((0, item(format!("Type a line number from 1 to {max}"), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } } }
             (_, Some('@')) => match &p.symbols { None => need = 2, Some(list) => { if list.is_empty() { v.push((0, item("No symbols: this file has no language server running".into(), String::new(), Pic::None, Rc::new(|_, _, _| {})))); } for (n, (s, up, at)) in list.iter().enumerate() { if let Some(k) = editor::fuzzy(&text[1..], s) { let (at, name) = (*at, s.clone()); v.push((if text.len() == 1 { -(n as i32) } else { k * 1000 - n as i32 }, item(s.clone(), up.clone(), Pic::Icon("symbol-method"), Rc::new(move |w, _, cx| if let Some(e) = w.editor() { e.update(cx, |e, cx| e.go_to_name(at, &name, cx)) })))); } } } },
             (_, Some('#')) => {
@@ -183,6 +195,8 @@ impl Workspace {
     fn pick(&mut self, i: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else { return };
         let Some(it) = p.items.get(i.unwrap_or(p.at)).cloned() else { return };
+        if let Pic::Tick(n) = it.icon { if let Some(p) = &mut self.palette { p.ticks[n] ^= true; p.at = i.unwrap_or(p.at); window.focus(&p.field.read(cx).focus.clone(), cx); } return self.fill_palette(cx); }
+        if p.kind == "ticks" { self.ticked = Some((0..p.ticks.len()).filter(|n| p.ticks[*n]).collect()); }
         let theme = p.kind == "theme";
         self.focus_back(window, cx);
         (it.act)(self, window, cx);
@@ -211,7 +225,7 @@ impl Workspace {
                 // Of a long path the end says the most: the file, and the line.
                 let place = it.detail.rsplit(' ').next().is_some_and(|w| w.contains('/'));
                 Some(div().id(("choice", i)).flex().items_center().gap(px(8.)).h(px(28.)).mx(px(6.)).px(px(9.)).rounded(px(6.)).text_size(px(13.)).when(on, |d| d.bg(u.active).text_color(u.active_fg)).when(!on, |d| d.hover(|s| s.bg(u.hover)))
-                    .map(|d| match &it.icon { Pic::File(n) => d.child(file_icon(cx, n, None)), Pic::Icon(n) => d.child(icon(n, 15., u.dim)), Pic::None => d })
+                    .map(|d| match &it.icon { Pic::File(n) => d.child(file_icon(cx, n, None)), Pic::Icon(n) => d.child(icon(n, 15., u.dim)), Pic::Tick(n) => d.child(if p.ticks.get(*n) == Some(&true) { icon("pass-filled", 15., u.accent) } else { icon("circle-large-outline", 15., u.dim) }), Pic::None => d })
                     .child(div().flex_none().max_w(px(if place { 370. } else { 430. })).truncate().child(StyledText::new(it.label.clone()).with_highlights(marks))).child(div().flex_1().min_w_0().truncate().when(place, |d| d.text_ellipsis_start()).text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.detail.clone())))
                     .when(!it.key.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(u.dim).child(SharedString::from(it.key.clone())))).on_click(cx.listener(move |w, _, window, cx| w.pick(Some(i), window, cx))))
             }).map(|d| div().w_full().flex().flex_col().child(d)).collect()

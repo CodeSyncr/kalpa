@@ -59,12 +59,16 @@ mod sync;
 mod figures;
 #[path = "claude_talk.rs"]
 mod talk;
+#[path = "claude_rewind.rs"]
+mod rewind;
+pub use rewind::{Back, Fork, Part, Seed, Turn};
 pub use figures::{Figures, left_name, short, usage};
 pub use talk::Doing;
 
 #[derive(Clone)]
 pub enum Msg {
-    User(String, Vec<Arc<Image>>),
+    /// The last is its id in the saved conversation.
+    User(String, Vec<Arc<Image>>, Option<String>),
     Text(Vec<Block>, String),
     Thought { text: String, open: bool, since: Instant, took: Option<u64> },
     Tool { id: String, name: String, input: Value, result: Option<String>, error: bool, open: bool },
@@ -84,7 +88,9 @@ impl Drop for Proc { fn drop(&mut self) { let _ = self.child.kill(); let _ = sel
 
 #[derive(Clone, Default)]
 pub struct Context_ { pub file: Option<PathBuf>, pub lines: Option<(usize, usize)>, pub text: String }
-pub enum Out { Open(PathBuf, usize), Busy, Install, SignIn, Terminal(&'static str), Tab(Option<(String, String)>), Diff { path: PathBuf, old: String, new: String, note: &'static str, undo: bool }, Undo(Vec<(PathBuf, Option<String>)>), Say(String), /// A conversation, open or not, gets another name.
+pub enum Out { Open(PathBuf, usize), Busy, Install, SignIn, Terminal(&'static str), Tab(Option<(String, String)>), Diff { path: PathBuf, old: String, new: String, note: &'static str, undo: bool }, Undo(Vec<(PathBuf, Option<String>)>), Say(String), /// A copy of a conversation wants a tab.
+    Fork(Seed), /// Files are to be put back, if nothing speaks against it; and they were.
+    Rewind(Vec<PathBuf>), Rewound, /// A conversation, open or not, gets another name.
     Name(String, String) }
 impl EventEmitter<Out> for Claude {}
 pub struct Past { pub id: String, pub title: String, pub when: SystemTime, pub group: Option<String>, pub away: bool }
@@ -100,15 +106,15 @@ pub enum Was { New, Text(String), Unknown }
 
 /// The list that is open over the panel.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Pop { Sessions, Name, Modes, Models, Slash, Files, Figures }
+pub enum Pop { Sessions, Name, Modes, Models, Slash, Files, Figures, Rewind }
 #[derive(Clone)]
-pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Away, Rename, Attach, Mention, Fresh, Compact, Terminal(&'static str), SignIn, Talk(bool), Show(Pop), More, Copy }
+pub enum Do { Mode(usize), Model(String), Effort(String), Command(String), File(String), Session(String, String), Away, Rename, Attach, Mention, Fresh, Compact, Terminal(&'static str), SignIn, Talk(bool), Show(Pop), More, Copy, Back(usize) }
 #[derive(Clone)]
 pub struct Entry { pub head: Option<String>, /// The head is a group's name.
     pub grouped: bool, pub icon: &'static str, pub label: String, pub detail: String, pub on: bool, pub act: Do }
 
 pub struct Claude {
-    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, asked: u64, pub session: Option<String>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
+    pub cwd: PathBuf, extra: Vec<PathBuf>, proc: Option<Proc>, asked: u64, pub session: Option<String>, pub fork: Option<Fork>, pub turn: Option<Turn>, pub msgs: Vec<Msg>, live: Option<usize>, pub busy: bool, pub since: Instant,
     pub mode: usize, mode_was: usize, pub model: String, pub want: String, pub effort: String, stale: bool, pub used: (u64, u64), pub figures: Figures, spoke: bool,
     pub input: Entity<Editor>, pub find: Entity<Editor>, pub instead: Entity<Editor>, pub ask_focus: FocusHandle, pub choice: usize, pub grab: bool,
     pub list: ListState, pub context: Context_, pub share: bool, pub images: Vec<Arc<Image>>,
@@ -203,6 +209,18 @@ fn mention(t: &str, at: usize) -> Option<(usize, String)> {
     let i = head.iter().rposition(|c| *c == '@')?;
     (i == 0 || head[i - 1].is_whitespace()).then(|| (i, head[i + 1..].iter().collect::<String>())).filter(|(_, w)| !w.contains(char::is_whitespace))
 }
+/// The messages of a saved conversation, without those of agents.
+fn rows_of(file: &Path) -> Vec<Value> {
+    std::fs::File::open(file).map(|f| BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.contains("\"uuid\"")).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["isSidechain"] != true).collect()).unwrap_or_default()
+}
+/// A new id for a message, in the form the program wants.
+fn new_id() -> String {
+    let mut b = [0u8; 16];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
+    (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
+    let h: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
 fn mode_at(name: &str) -> Option<usize> { MODES.iter().position(|m| m.0 == name) }
 
 impl Claude {
@@ -225,7 +243,7 @@ impl Claude {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let (want, effort) = { let s = config::load_state(); let of = |k: &str| s["claude"][k].as_str().unwrap_or("").to_string(); (of("model"), of("effort")) };
-        Claude { cwd, extra, proc: None, asked: 0, session: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: USUAL.lock().unwrap().clone(), want, effort, stale: false, used: (0, 0), figures: figures::base(), spoke: false, menu: false, looked: false, talk: None, _cache: None,
+        Claude { cwd, extra, proc: None, asked: 0, session: None, fork: None, turn: None, msgs: vec![], live: None, busy: false, since: Instant::now(), mode: 0, mode_was: 0, model: USUAL.lock().unwrap().clone(), want, effort, stale: false, used: (0, 0), figures: figures::base(), spoke: false, menu: false, looked: false, talk: None, _cache: None,
             away: false, more: false, folded: None, whole: Default::default(), naming: None, name, name_later: None, input, find, instead, ask_focus: cx.focus_handle(), choice: 0, grab: false, list, context: Default::default(), share: true, images: vec![], pop: None, at: 0, pop_scroll: ScrollHandle::new(), history: None, files: None,
             changed: vec![], reviewing: false, sent: vec![], recall: 0, title: String::new(), installed: None, tab: false, me: cx.entity_id(), follows: None, dirty: Cell::new(usize::MAX), refiled: false, due: false, jump: false, _idle: None, _tick: None, _subs: subs }
     }
@@ -254,6 +272,9 @@ impl Claude {
         let mut c = config::command(bin);
         c.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", MODES[self.mode].0]);
         if let Some(s) = &self.session { c.args(["--resume", s]); }
+        else if let Some(Fork { src, at: Some(at), .. }) = &self.fork { c.args(["--resume", src, "--fork-session", "--resume-session-at", at]); }
+        // Files are kept as they were at each message, to go back to.
+        c.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true");
         if !self.want.is_empty() { c.args(["--model", &self.want]); }
         if !self.effort.is_empty() { c.args(["--effort", &self.effort]); }
         for d in &self.extra { c.arg("--add-dir").arg(d); }
@@ -334,7 +355,8 @@ impl Claude {
     }
     /// Gives the program a message and what goes with it.
     fn put(&mut self, text: String, images: Vec<Arc<Image>>, about: Context_, share: bool, cx: &mut Context<Self>) {
-        self._idle = None;
+        (self._idle, self.turn) = (None, None);
+        let id = new_id();
         let mut content = vec![];
         if share && let Some(f) = &about.file && !text.starts_with('/') {
             let mut s = format!("<ide_context>The user has {} open in Kalpa Code.", f.display());
@@ -343,10 +365,10 @@ impl Claude {
         }
         for i in &images { content.push(json!({"type":"image","source":{"type":"base64","media_type":i.format.mime_type(),"data":base64::engine::general_purpose::STANDARD.encode(&i.bytes)}})); }
         if !text.is_empty() { content.push(json!({"type":"text","text":text})); }
-        self.tell(json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}));
+        self.tell(json!({"type":"user","uuid":id,"message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}));
         if self.title.is_empty() { self.title = if text.is_empty() { "Picture".into() } else { text.lines().next().unwrap_or("").chars().take(60).collect() }; }
         self.spoke = false;
-        self.push(Msg::User(text, images));
+        self.push(Msg::User(text, images, Some(id)));
         self.set_busy(true, cx);
         self.share(cx);
     }
@@ -384,10 +406,11 @@ impl Claude {
     fn drop_asks(&mut self, why: &'static str, which: impl Fn(&Ask) -> bool) {
         for (k, m) in self.msgs.iter_mut().enumerate() { if let Msg::Ask(a) = m && a.answer.is_none() && which(a) { a.answer = Some(why); self.dirty.set(self.dirty.get().min(k)); } }
     }
-    pub fn fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.clear(cx); self.load_history(cx); self.focus(window, cx); }
+    fn clear(&mut self, cx: &mut Context<Self>) {
         self.hand_over(cx);
         self.let_go();
-        (self.follows, self.name_later) = (None, None);
+        (self.follows, self.name_later, self.fork, self.turn) = (None, None, None, None);
         self.dirty.set(usize::MAX);
         (self.session, self.live, self.pop) = (None, None, None);
         self.title.clear();
@@ -397,10 +420,8 @@ impl Claude {
         (self.used, self.figures, self._cache, self.talk, self.reviewing) = ((0, 0), figures::base(), None, None, false);
         self.list.reset(0);
         if self.busy { self.set_busy(false, cx); self._idle = None; }
-        self.load_history(cx);
-        self.focus(window, cx);
     }
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { let f = if self.asking().is_some() { self.ask_focus.clone() } else { self.input.read(cx).focus.clone() }; window.focus(&f, cx); cx.notify(); }
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) { let f = if self.asking().is_some() || self.turn.is_some() { self.ask_focus.clone() } else { self.input.read(cx).focus.clone() }; window.focus(&f, cx); cx.notify(); }
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool { self.ask_focus.is_focused(window) || [&self.input, &self.find, &self.instead].iter().any(|e| e.read(cx).focus.is_focused(window)) }
     pub fn set_mode(&mut self, m: usize, cx: &mut Context<Self>) {
         if let Some(p) = self.leader(cx) { return p.update(cx, |p, cx| p.set_mode(m, cx)); }
@@ -462,6 +483,7 @@ impl Claude {
                     let of = |k: &str| r["response"][k].as_array().cloned().unwrap_or_default();
                     if !of("models").is_empty() { *OFFERS.lock().unwrap() = (of("models"), of("commands")); }
                     self.count();
+                } else if self.back(r, cx) {
                 } else if self.figure(r) {
                 } else if r["subtype"] == "error" {
                     if r["error"].as_str().is_some_and(|e| e.contains("mode")) { self.mode = self.mode_was; }
@@ -761,7 +783,7 @@ impl Claude {
         if self.join(cx) { return; }
         let work = cx.background_spawn(async move {
             let title = if title.is_empty() { named(&file).unwrap_or_default() } else { title };
-            let v: Vec<Value> = std::fs::File::open(file).map(|f| BufReader::new(f).lines().map_while(Result::ok).filter(|l| l.contains("\"type\":\"user\"") || l.contains("\"type\":\"assistant\"")).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["isSidechain"] != true).collect()).unwrap_or_default();
+            let v = rows_of(&file);
             (title, v)
         });
         cx.spawn(async move |this, cx| {
@@ -770,20 +792,26 @@ impl Claude {
                 // Something else was opened, or said, meanwhile.
                 if c.session.as_deref() != Some(&id) || !c.msgs.is_empty() { return; }
                 c.title = title;
-                for v in v {
-                    match v["type"].as_str() {
-                        Some("assistant") => { if let Some(m) = v["message"]["model"].as_str().filter(|m| m.starts_with("claude")) { c.model = m.into(); let u = &v["message"]["usage"]; c.was_used(u, v["timestamp"].as_str().and_then(figures::when), cx); } for b in v["message"]["content"].as_array().into_iter().flatten() { c.block(b); } }
-                        Some("user") => { if v["isCompactSummary"] == true { c.compacted(cx); } else if let Some(t) = typed(&v) { c.push(Msg::User(t, vec![])); } c.note_change(&v["toolUseResult"], false, cx); c.as_made(&v); c.patched(&v["toolUseResult"], &v["message"]["content"]); for b in v["message"]["content"].as_array().into_iter().flatten() { c.result(b); } }
-                        _ => {}
-                    }
-                }
-                c.dirty.set(usize::MAX);
-                for t in &mut c.changed { t.work_back(); }
-                if !c.changed.is_empty() { c.recount(cx); }
-                c.list.scroll_to_end();
+                c.read_back(v, cx);
                 cx.notify();
             });
         }).detach();
+    }
+
+    /// Shows what a saved conversation says.
+    fn read_back(&mut self, v: Vec<Value>, cx: &mut Context<Self>) {
+        let c = self;
+        for v in v {
+            match v["type"].as_str() {
+                Some("assistant") => { if let Some(m) = v["message"]["model"].as_str().filter(|m| m.starts_with("claude")) { c.model = m.into(); let u = &v["message"]["usage"]; c.was_used(u, v["timestamp"].as_str().and_then(figures::when), cx); } for b in v["message"]["content"].as_array().into_iter().flatten() { c.block(b); } }
+                Some("user") => { if v["isCompactSummary"] == true { c.compacted(cx); } else if let Some(t) = typed(&v) { c.push(Msg::User(t, vec![], v["uuid"].as_str().map(String::from))); } c.note_change(&v["toolUseResult"], false, cx); c.as_made(&v); c.patched(&v["toolUseResult"], &v["message"]["content"]); for b in v["message"]["content"].as_array().into_iter().flatten() { c.result(b); } }
+                _ => {}
+            }
+        }
+        c.dirty.set(usize::MAX);
+        for t in &mut c.changed { t.work_back(); }
+        if !c.changed.is_empty() { c.recount(cx); }
+        c.list.scroll_to_end();
     }
 
     // ---- names, groups and the archive ----
@@ -851,6 +879,7 @@ impl Claude {
             Pop::Figures => { self.look_up(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); }
             Pop::Modes | Pop::Models => { self.more = false;  self.know(cx); let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); if p == Pop::Modes { self.at = self.mode; } }
             Pop::Files => self.load_files(cx),
+            Pop::Rewind => { let f = self.input.read(cx).focus.clone(); window.focus(&f, cx); }
             Pop::Name => { let f = self.name.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         cx.notify();
@@ -876,6 +905,7 @@ impl Claude {
         let mut v: Vec<Entry> = match self.pop {
             None | Some(Pop::Name) => vec![],
             Some(Pop::Figures) => vec![e("fold", "Compact the conversation", "", false, Do::Compact)],
+            Some(Pop::Rewind) => self.stops_at().into_iter().enumerate().map(|(n, (i, t))| { let mut e = e("", &t, "", false, Do::Back(i)); if n == 0 { e.head = Some("Rewind to before".into()); } e }).collect(),
             Some(Pop::Modes) => MODES.iter().enumerate().filter(|(i, _)| *i < 3 || self.can_auto()).map(|(i, m)| e(m.2, m.1, m.3, i == self.mode, Do::Mode(i))).collect(),
             Some(Pop::Models) => {
                 let on = self.row_of().map(|m| m["value"].clone());
@@ -900,6 +930,7 @@ impl Claude {
                     ("Context", "attach file image", e("", "Attach file…", "", false, Do::Attach)),
                     ("Context", "mention file", e("", "Mention file from this project…", "", false, Do::Mention)),
                     ("Session", "resume past conversations sessions history", e("", "Resume session", "Past conversations", false, Do::Show(Pop::Sessions))),
+                    ("Session", "rewind back undo checkpoint", e("", "Rewind", "Code and conversation", false, Do::Show(Pop::Rewind))),
                     ("Session", "rename title", e("", "Rename session", "Give it another name", false, Do::Rename)),
                     ("Session", "compact conversation", e("", "Compact session", "Make room in the context", false, Do::Compact)),
                     ("Session", "export copy session text", e("", "Export session", "Copy as text", false, Do::Copy)),
@@ -967,7 +998,7 @@ impl Claude {
         match self.entries(cx).get(self.at).cloned() { Some(e) => self.act(e.act, window, cx), None => { let t = self.input.read(cx).text(); if self.pop == Some(Pop::Slash) && t.len() > 1 { self.send(cx) } } }
     }
     fn as_text(&self) -> String {
-        self.msgs.iter().filter_map(|m| match m { Msg::User(t, _) => Some(format!("You: {t}")), Msg::Text(_, t) => Some(format!("Claude: {t}")), Msg::Tool { name, input, .. } => { let (a, b) = gist(name, input, &self.cwd); Some(format!("[{a} {b}]")) } _ => None }).collect::<Vec<_>>().join("\n\n")
+        self.msgs.iter().filter_map(|m| match m { Msg::User(t, ..) => Some(format!("You: {t}")), Msg::Text(_, t) => Some(format!("Claude: {t}")), Msg::Tool { name, input, .. } => { let (a, b) = gist(name, input, &self.cwd); Some(format!("[{a} {b}]")) } _ => None }).collect::<Vec<_>>().join("\n\n")
     }
     pub fn act(&mut self, d: Do, window: &mut Window, cx: &mut Context<Self>) {
         // What was typed to find this isn't part of a message.
@@ -980,6 +1011,7 @@ impl Claude {
             Do::Command(c) => self.put_text(format!("/{c} "), usize::MAX, cx),
             Do::File(f) => { let (t, at) = self.text_at(cx); let i = mention(&t, at).map_or(at, |m| m.0); let c: Vec<char> = t.chars().collect(); let word = format!("@{f} "); let to = i + word.chars().count(); self.put_text(c[..i].iter().collect::<String>() + &word + &c[at..].iter().collect::<String>(), to, cx); }
             Do::Session(id, title) => return self.resume(id, title, window, cx),
+            Do::Back(i) => { self.turn_to(i, Back::Session, cx); }
             Do::More => { self.more = true; self.pop = Some(Pop::Models); return cx.notify(); }
             Do::Copy => { let t = self.as_text(); cx.emit(Out::Say(if t.is_empty() { "There is nothing to copy yet" } else { "Copied the session as text" }.into())); if !t.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(t)); } }
             Do::Away => { self.away = !self.away; self.pop = Some(Pop::Sessions); return cx.notify(); }

@@ -36,6 +36,9 @@ similar = "2"
 base64 = "0.22"
 unicode-segmentation = "1"
 libc = "0.2"
+grep-regex = { version = "0.1", default-features = false }
+grep-searcher = { version = "0.1", default-features = false }
+grep-printer = { version = "0.3", default-features = false }
 
 # For the microphone and the voices of the Mac. The window toolkit uses the same.
 [target.'cfg(target_os = "macos")'.dependencies]

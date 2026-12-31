@@ -419,6 +419,67 @@ mod tests {
         l.host.stop();
         assert_eq!(l.quiet()[0]["text"], "bye 1 {\"a\":1}");
     }
+    #[test]
+    fn a_tree_is_sent_as_it_is_seen() {
+        let l = Lab::new("tree", &[r##"
+            const v = require('vscode'), e = new v.EventEmitter(), kids = { a: ['b', 'c'], b: ['d'] }, up = { b: 'a', c: 'a', d: 'b' }, log = v.window.createOutputChannel('log');
+            let calls = 0, all = v.TreeItemCollapsibleState.Collapsed;
+            exports.activate = c => {
+                const t = v.window.createTreeView('t', { treeDataProvider: { onDidChangeTreeData: e.event, getParent: x => up[x], getChildren: async x => { calls++; return x ? kids[x] : ['a', 'z', 'z']; },
+                    getTreeItem: x => Object.assign(new v.TreeItem(x, kids[x] ? all : 0), { contextValue: 'k' + x, description: 'about ' + x, iconPath: x === 'z' ? new v.ThemeIcon('check', new v.ThemeColor('charts.red')) : 'no-icon', command: x === 'd' ? { command: 'go', arguments: [x, new v.Position(1, 2)] } : undefined }) } });
+                t.onDidExpandElement(x => log.append('+' + x.element)); t.onDidCollapseElement(x => log.append('-' + x.element)); t.onDidChangeVisibility(x => log.append(x.visible ? 'seen ' : 'away '));
+                v.commands.registerCommand('go', (x, p) => log.append(`go ${x} ${p instanceof v.Position}`)); v.commands.registerCommand('on', x => log.append('on ' + x));
+                v.commands.registerCommand('all', () => { all = 2; for (let i = 0; i < 9; i++) e.fire(); });
+                v.commands.registerCommand('find', () => t.reveal('d', { focus: true })); v.commands.registerCommand('lost', () => { for (const k in up) delete up[k]; return t.reveal('d'); });
+                v.commands.registerCommand('ask', async () => { log.append(JSON.stringify([await v.window.showInputBox({ prompt: 'Name', value: 'x', validateInput: t => t === 'bad' ? 'Not that' : null }), await v.window.showQuickPick(['p', 'q', 'r'], { canPickMany: true })])); });
+                v.workspace.registerTextDocumentContentProvider('mine', { provideTextDocumentContent: u => 'made ' + u.path });
+                v.commands.registerCommand('show', async () => { await v.window.showTextDocument(await v.workspace.openTextDocument(v.Uri.parse('mine:/a/x.ts'))); });
+                v.commands.executeCommand('setContext', 'n', 3); t.title = 'T'; t.badge = { value: 4, tooltip: 'four' };
+                log.append(`${c.globalState.get('was')} ${c.workspaceState.get('was')} `); c.workspaceState.update('now', [1]);
+            };
+        "##], &[]);
+        let m = l.tell(json!({"t":"wake","id":"a"}));
+        assert!(of(&m, "tree").is_empty() && of(&m, "grown").len() == 1 && of(&m, "failed").is_empty(), "{m:?}");
+        assert_eq!((&of(&m, "context")[0]["value"], of(&m, "view").last().map(|v| (&v["title"], &v["badge"]["value"])), of(&m, "keep")[0]), (&json!(3), Some((&json!("T"), &json!(4))), &json!({"t":"keep","id":"a","where":"here","key":"now","value":[1]})));
+        let rows = |m: &[Json]| of(m, "tree").last().map(|t| t["rows"].as_array().unwrap().iter().map(|r| format!("{}{}{}", " ".repeat(r["depth"].as_u64().unwrap() as usize), r["label"].as_str().unwrap(), ["", ">", "v"][r["fold"].as_u64().unwrap() as usize])).collect::<Vec<_>>().join("|")).unwrap_or_default();
+        let m = l.tell(json!({"t":"seen","view":"t","on":true}));
+        assert_eq!(rows(&m), "a>|z|z");
+        let r = &of(&m, "tree")[0]["rows"];
+        assert!(r[1]["key"] != r[2]["key"] && r[0].get("icon").is_none(), "{r}");
+        assert_eq!((&r[1]["icon"], &r[0]["ctx"], &r[0]["desc"], &r[0]["act"]), (&json!({"id":"check","color":"charts.red"}), &json!("ka"), &json!("about a"), &json!(false)));
+        let a = r[0]["key"].clone();
+        let m = l.tell(json!({"t":"fold","view":"t","key":a,"on":true}));
+        assert_eq!((rows(&m), said(&m)), ("av| b>| c|z|z".into(), "+a".into()));
+        // It opens the way to what is looked for.
+        let m = l.tell(json!({"t":"run","n":0,"ext":"a","id":"find","args":[]}));
+        let t = of(&m, "tree")[0];
+        assert_eq!((rows(&m), &t["pick"], &t["focus"]), ("av| bv|  d| c|z|z".into(), &t["rows"][2]["key"], &json!(true)));
+        let d = t["rows"][2]["key"].clone();
+        assert_eq!(said(&l.tell(json!({"t":"act","view":"t","key":d}))), "go d true");
+        assert_eq!(said(&l.tell(json!({"t":"run","n":0,"ext":"a","id":"on","view":"t","key":d,"args":[]}))), "on d");
+        assert_eq!(rows(&l.tell(json!({"t":"collapse","view":"t"}))), "a>|z|z");
+        // The same when the extension can't say what is above it.
+        assert_eq!(rows(&l.tell(json!({"t":"run","n":0,"ext":"a","id":"lost","args":[]}))), "av| bv|  d| c|z|z");
+        l.tell(json!({"t":"collapse","view":"t"}));
+        // Many changes at once are one, and what the extension says anew counts for more than what was closed before.
+        let m = l.tell(json!({"t":"run","n":0,"ext":"a","id":"all","args":[]}));
+        assert_eq!((of(&m, "tree").len(), rows(&m)), (1, "av| bv|  d| c|z|z".into()));
+        // Nobody looks, so nothing is sent until someone does.
+        l.tell(json!({"t":"seen","view":"t","on":false}));
+        assert!(of(&l.tell(json!({"t":"run","n":0,"ext":"a","id":"all","args":[]})), "tree").is_empty());
+        assert_eq!(of(&l.tell(json!({"t":"seen","view":"t","on":true})), "tree").len(), 1);
+        // Questions, one of them again.
+        let m = l.tell(json!({"t":"run","n":0,"ext":"a","id":"ask","args":[]}));
+        let m = l.tell(json!({"t":"answer","n":of(&m, "ask")[0]["n"],"value":"bad"}));
+        let q = of(&m, "ask")[0];
+        assert_eq!((&q["what"], &q["hint"], &q["value"]), (&json!("input"), &json!("Not that"), &json!("bad")));
+        let m = l.tell(json!({"t":"answer","n":q["n"],"value":"good"}));
+        assert_eq!(of(&m, "ask")[0]["many"], true);
+        assert_eq!(said(&l.tell(json!({"t":"answer","n":of(&m, "ask")[0]["n"],"value":[0, 2]}))), "[\"good\",[\"p\",\"r\"]]");
+        let m = l.tell(json!({"t":"run","n":0,"ext":"a","id":"show","args":[]}));
+        let q = of(&m, "ask")[0];
+        assert_eq!((&q["what"], &q["text"], &q["name"], &q["lang"]), (&json!("show"), &json!("made /a/x.ts"), &json!("x.ts"), &json!("typescript")));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn the_helper_can_only_read() {

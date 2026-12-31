@@ -161,7 +161,7 @@
   for (const k of ['active', 'editors', 'selection', 'change', 'open', 'close', 'save', 'settings', 'folders', 'theme']) events[k] = new Emitter();
 
   const docs = new Map(), commands = new Map(), asked = new Map();
-  let editors = new Map(), active, folders = [], defaults = {}, settings = {}, dark = true, langs = {};
+  let editors = new Map(), active, root = '/', folders = [], defaults = {}, settings = {}, dark = true, langs = {};
   const ask = (what, m) => new Promise((yes, no) => { asked.set(++ids, { yes, no }); send('ask', { n: ids, what, ...m }); });
 
   // ---- settings ----
@@ -190,11 +190,19 @@
 
   const marks = new Map(), status = new Map(), said = [];
   class TextEditor {
-    #id; #doc; #sent = new Map();
-    constructor(m) { this.#id = m.id; this.#doc = docs.get(m.uri); this.selections = [new Selection(0, 0, 0, 0)]; this.set(m); }
+    #id; #doc; #sent = new Map(); #sels = [new Selection(0, 0, 0, 0)];
+    constructor(m) { this.#id = m.id; this.#doc = docs.get(m.uri); this.set(m); }
+    get id() { return this.#id; }
+    get selections() { return this.#sels; }
+    // An extension moves the cursors. What the app says about them comes by `moved`.
+    set selections(v) { this.#sels = [...v]; send('select', { editor: this.#id, version: this.#doc.version, at: v.flatMap(x => [this.#doc.offsetAt(x.anchor), this.#doc.offsetAt(x.active)]) }); }
+    moved(v) { this.#sels = v; }
+    get visibleRanges() { return [new Range(0, 0, this.#doc.lineCount - 1, 0)]; }
+    revealRange(r) { send('reveal', { editor: this.#id, version: this.#doc.version, at: this.#doc.offsetAt(r.start) }); }
     set(m) { this.options = { tabSize: m.tab, insertSpaces: m.spaces }; this.viewColumn = m.column; }
     get document() { return this.#doc; }
-    get selection() { return this.selections[0]; }
+    get selection() { return this.#sels[0]; }
+    set selection(v) { this.selections = [v]; }
     // All changes of a call belong together, and are made only if the text is still the one they are for.
     async edit(f, o) {
       const d = this.#doc, edits = [], add = (r, t) => { edits.push([d.offsetAt(r.start), d.offsetAt(r.end), words(t).replace(/\r\n?/g, '\n')]); }, version = d.version;
@@ -227,6 +235,138 @@
   const message = (ext, kind) => (text, ...rest) => {
     const o = plain(rest[0]) && !('title' in rest[0]) ? rest.shift() : {};
     return ask('say', { id: ext.id, kind, text: o.detail ? `${text}\n${o.detail}` : words(text), items: rest.map(i => i.title ?? i) }).then(i => rest[i]);
+  };
+
+  // ---- trees in the side bar ----
+
+  // A picture: one of the editor's own by its name, or a file, perhaps one for dark themes and one for light ones.
+  const picture = i => {
+    if (!i) return;
+    if (i.id) return { id: i.id, color: i.color?.id };
+    const file = x => typeof x === 'string' ? x : x?.scheme === 'file' ? x.fsPath : undefined, f = file(i.dark || i.light ? (dark ? i.dark ?? i.light : i.light ?? i.dark) : i);
+    return f?.[0] === '/' ? { file: f } : undefined;
+  };
+  const views = new Map();
+  class Tree {
+    #ext; #data; #rows = new Map(); #folds = new Map(); #path = new Set(); #due; #turn = 0; #stale = true; #face = {}; #goal;
+    seen = false; picked = [];
+    grown = new Emitter(); shut = new Emitter(); shown = new Emitter(); chosen = new Emitter();
+    constructor(ext, id, data) { this.#ext = ext; this.id = id; this.#data = data; data.onDidChangeTreeData?.(() => this.touch()); }
+    // Several changes in a row are drawn as one, and none while nobody looks.
+    touch() { this.#stale = true; if (this.seen) this.#due ??= later(this.#ext, false, () => { this.#due = undefined; this.build(); }, 30, []); }
+    async build() {
+      const turn = ++this.#turn, rows = new Map(), out = [], old = () => turn !== this.#turn;
+      this.#stale = false;
+      let goal;
+      const level = async (el, up, depth) => {
+        const kids = await this.#data.getChildren(el) ?? [], names = new Map();
+        for (const kid of kids) {
+          let it = this.#data.getTreeItem(kid);
+          if (typeof it?.then === 'function') it = await it;
+          if (old()) return;
+          const label = it.label?.label ?? it.label ?? (it.resourceUri ? it.resourceUri.path.split('/').pop() : ''), said = it.collapsibleState ?? 0;
+          // Without a name of its own, a row is known by where it is.
+          let key = it.id !== undefined ? `#${it.id}` : `${up}/${label}`;
+          if (it.id === undefined) { const n = names.get(key) ?? 0; names.set(key, n + 1); if (n) key += ` ${n}`; }
+          const was = this.#folds.get(key);
+          let open = said === 2;
+          // What someone opened or closed stays so, until the extension says something else than before.
+          if (was && was.said === said) open = was.open;
+          if (this.#path.has(kid) && said) open = true;
+          if (said) this.#folds.set(key, { said, open });
+          rows.set(key, { kid, it });
+          if (this.#goal?.el === kid) goal = key;
+          const tip = it.tooltip?.value ?? it.tooltip;
+          out.push({ key, depth, label: words(label), desc: it.description === true ? '' : words(it.description ?? ''), tip: words(tip ?? ''), fold: said && (open ? 2 : 1), icon: picture(it.iconPath), res: it.resourceUri?.fsPath, ctx: it.contextValue, act: !!it.command });
+          if (said && open) { await level(kid, key, depth + 1); if (old()) return; }
+        }
+      };
+      running = this.#ext;
+      try { await level(undefined, '', 0); } catch (e) { return blame(this.#ext, e); }
+      if (old()) return;
+      const o = this.#goal;
+      this.#rows = rows; this.#goal = undefined; this.#path.clear();
+      for (const k of this.#folds.keys()) if (!rows.has(k) && this.#folds.size > 5000) this.#folds.delete(k);
+      send('tree', { view: this.id, rows: out, pick: o?.select && goal !== undefined ? goal : undefined, show: goal, focus: !!o?.focus });
+      o?.done();
+    }
+    look(on) { if (this.seen === on) return; this.seen = on; this.shown.fire({ visible: on }); if (on && this.#stale) this.build(); }
+    of(key) { return this.#rows.get(key)?.kid; }
+    fold(key, open) {
+      const r = this.#rows.get(key), f = this.#folds.get(key);
+      if (!r || !f || f.open === open) return;
+      f.open = open;
+      (open ? this.grown : this.shut).fire({ element: r.kid });
+      this.build();
+    }
+    foldAll() { for (const [k, f] of this.#folds) if (f.open) { f.open = false; const r = this.#rows.get(k); if (r) this.shut.fire({ element: r.kid }); } this.build(); }
+    pick(key) { const k = this.of(key); this.picked = k === undefined ? [] : [k]; this.chosen.fire({ selection: this.picked }); }
+    async act(key) { const c = this.#rows.get(key)?.it.command; if (c) await perform(c.command, c.arguments ?? []); }
+    face(k, v) { this.#face[k] = v; send('view', { id: this.id, title: this.#face.title, desc: this.#face.description, message: this.#face.message === undefined ? undefined : words(this.#face.message?.value ?? this.#face.message), badge: this.#face.badge && { value: this.#face.badge.value, tip: this.#face.badge.tooltip } }); }
+    told(k) { return this.#face[k]; }
+    // Looks for an element from the top, for extensions that don't know what is above it. Not without end.
+    async #way(el) {
+      const todo = [[undefined, null]];
+      for (let n = 0; n < todo.length && n < 3000; n++) for (const kid of await this.#data.getChildren(todo[n][0]) ?? []) {
+        const at = [kid, todo[n]];
+        if (kid === el) { for (let up = at[1]; up[1]; up = up[1]) this.#path.add(up[0]); return; }
+        todo.push(at);
+      }
+    }
+    // Opens all that is above the element.
+    async reveal(el, o = {}) {
+      let depth = 0;
+      for (let at = el; this.#data.getParent && depth < 100; depth++) { at = await this.#data.getParent(at); if (at === undefined || at === null) break; this.#path.add(at); }
+      if (!this.#path.size && ![...this.#rows.values()].some(r => r.kid === el)) await this.#way(el);
+      if (o.expand) this.#path.add(el);
+      this.#goal?.done();
+      const wait = new Promise(done => { this.#goal = { el, select: o.select !== false, focus: o.focus, done }; });
+      if (!this.seen) { this.#stale = true; ask('run', { id: `${this.id}.focus`, args: [] }).catch(() => this.#goal?.done()); } else this.build();
+      return wait;
+    }
+    end() { this.#turn++; views.delete(this.id); send('tree', { view: this.id, rows: [] }); }
+  }
+  const treeView = (ext, id, o) => {
+    if (!o?.treeDataProvider) throw new Error('A tree needs something that gives it its rows');
+    views.get(id)?.end();
+    const t = new Tree(ext, id, o.treeDataProvider), on = e => (f, self, keep) => e.add(ext, f, self, keep), quiet = () => new Disposable(() => {});
+    views.set(id, t);
+    send('grown', { view: id, collapse: o.showCollapseAll === true });
+    const v = { onDidExpandElement: on(t.grown), onDidCollapseElement: on(t.shut), onDidChangeSelection: on(t.chosen), onDidChangeVisibility: on(t.shown), onDidChangeCheckboxState: quiet, onDidChangeActiveItem: quiet, get visible() { return t.seen; }, get selection() { return t.picked; }, get activeItem() { return t.picked[0]; }, reveal: (el, o) => t.reveal(el, o), dispose: () => t.end() };
+    for (const k of ['title', 'description', 'message', 'badge']) Object.defineProperty(v, k, { enumerable: true, get: () => t.told(k), set: x => t.face(k, x) });
+    return v;
+  };
+  // Commands of extensions first, then the few of VS Code's that are answered here, then those of the app.
+  const perform = async (id, args) => {
+    const c = commands.get(id);
+    if (c) { running = c.ext; return c.f(...args); }
+    if (id === 'setContext') return send('context', { key: words(args[0]), value: args[1] ?? null });
+    if (id === 'vscode.open') { const u = args[0], uri = typeof u === 'string' ? Uri.parse(u) : u, o = plain(args[1]) ? args[1] : { viewColumn: args[1] }; if (/^https?$|^mailto$/.test(uri.scheme)) return ask('open', { url: uri.toString() }); await showText(uri, o); return; }
+    return ask('run', { id, args });
+  };
+
+  // ---- texts that extensions make up or show ----
+
+  const makers = new Map();
+  const made = (uri, text, lang) => { const name = uri.path.slice(uri.path.lastIndexOf('/') + 1).toLowerCase(); return new TextDocument({ uri: uri.toString(), text: text.replace(/\r\n?/g, '\n'), lang: lang ?? langs[name] ?? langs[name.slice(name.lastIndexOf('.'))] ?? 'plaintext', version: 1, dirty: false }); };
+  const openText = async what => {
+    if (what === undefined || plain(what) && !what.scheme) { const n = ++ids; return made(new Uri('untitled', '', `Untitled-${n}`, '', ''), what?.content ?? '', what?.language); }
+    const uri = typeof what === 'string' ? Uri.file(what) : what, open = docs.get(uri.toString());
+    if (open) return open;
+    const maker = makers.get(uri.scheme);
+    if (maker) { running = maker.ext; return made(uri, words(await maker.f.provideTextDocumentContent(uri, never) ?? '')); }
+    if (uri.scheme !== 'file') throw new Error(`${uri} can't be opened here`);
+    return made(uri, await soon(() => host.read(uri.fsPath)));
+  };
+  // Files are opened by the app itself. Anything else goes along with its text, to look at.
+  const showText = async (what, o, keep) => {
+    const doc = what.getText ? what : what.scheme === 'file' ? undefined : await openText(what), uri = doc?.uri ?? what;
+    o = plain(o) ? o : { viewColumn: o, preserveFocus: keep };
+    const s = o.selection, at = s && [s.start.line, s.start.character, s.end.line, s.end.character];
+    const id = await ask('show', { uri: uri.toString(), path: uri.scheme === 'file' ? uri.fsPath : undefined, text: uri.scheme === 'file' ? undefined : doc.getText(), lang: doc?.languageId, name: uri.path.slice(uri.path.lastIndexOf('/') + 1), at, keep: o.preserveFocus === true, preview: o.preview !== false, beside: o.viewColumn === -2 });
+    const e = editors.get(id);
+    if (!e) throw new Error(`${uri} couldn't be shown`);
+    return e;
   };
 
   // ---- things that are only data ----
@@ -273,6 +413,7 @@
     FoldingRange: plainly('start end kind'), SelectionRange: plainly('range parent'), Color: plainly('red green blue alpha'), ColorInformation: plainly('range color'), ColorPresentation: plainly('label'), DocumentHighlight: plainly('range kind'), LinkedEditingRanges: plainly('ranges wordPattern'), InlayHint: plainly('position label kind'), InlayHintLabelPart: plainly('value'),
     SemanticTokens: plainly('data resultId'), SemanticTokensEdits: plainly('edits resultId'), SemanticTokensEdit: plainly('start deleteCount data'), SemanticTokensLegend: plainly('tokenTypes tokenModifiers'), CallHierarchyItem: plainly('kind name detail uri range selectionRange'), CallHierarchyIncomingCall: plainly('from fromRanges'), CallHierarchyOutgoingCall: plainly('to fromRanges'), TypeHierarchyItem: plainly('kind name detail uri range selectionRange'),
     InlineValueText: plainly('range text'), InlineValueVariableLookup: plainly('range variableName caseSensitiveLookup'), InlineValueEvaluatableExpression: plainly('range expression'), EvaluatableExpression: plainly('range expression'), InlineCompletionItem: plainly('insertText range command'), InlineCompletionList: plainly('items'), DocumentDropEdit: plainly('insertText'),
+    TreeItem: class { constructor(l, collapsibleState = 0) { if (l instanceof Uri) this.resourceUri = l; else this.label = l; this.collapsibleState = collapsibleState; } }, TreeItemCheckboxState: { Unchecked: 0, Checked: 1 }, DataTransferItem: plainly('value'),
     ThemeIcon: class { constructor(id, color) { this.id = id; this.color = color; } static File = { id: 'file' }; static Folder = { id: 'folder' }; }, RelativePattern: class { constructor(base, pattern) { this.baseUri = base.uri ?? (typeof base === 'string' ? Uri.file(base) : base); this.base = this.baseUri.fsPath; this.pattern = pattern; } },
     TabInputText: plainly('uri'), TabInputTextDiff: plainly('original modified'), TabInputCustom: plainly('uri viewType'), TabInputWebview: plainly('viewType'), TabInputNotebook: plainly('uri notebookType'), TabInputNotebookDiff: plainly('original modified notebookType'), TabInputTerminal: plainly(''), NotebookCellOutputItem: plainly('data mime'),
     DiagnosticSeverity: numbered('Error Warning Information Hint'), DiagnosticTag: numbered('Unnecessary=1 Deprecated=2'), CompletionItemKind: numbered('Text Method Function Constructor Field Variable Class Interface Module Property Unit Value Enum Keyword Snippet Color File Reference Folder EnumMember Constant Struct Event Operator TypeParameter User Issue'), CompletionItemTag: numbered('Deprecated=1'), CompletionTriggerKind: numbered('Invoke TriggerCharacter TriggerForIncompleteCompletions'),
@@ -314,7 +455,7 @@
         },
         registerTextEditorCommand(id, f, self) { return this.registerCommand(id, async (...a) => { if (active) await active.edit(e => { f.call(self, active, e, ...a); }); }); },
         getCommands: async () => [...commands.keys()],
-        async executeCommand(id, ...args) { const c = commands.get(id); return c ? c.f(...args) : ask('run', { id, args }); },
+        executeCommand: (id, ...args) => perform(id, args),
       },
       window: {
         get activeTextEditor() { return active; },
@@ -341,10 +482,23 @@
         createOutputChannel: channel,
         showInformationMessage: message(ext, 'info'), showWarningMessage: message(ext, 'warning'), showErrorMessage: message(ext, 'error'),
         async showQuickPick(items, o = {}) {
-          if (o.canPickMany) throw new Error('Choosing several things at once isn\'t possible here');
           items = await items;
-          return items[await ask('pick', { hint: o.placeHolder ?? o.title ?? '', items: items.map(i => typeof i === 'string' ? { label: i } : { label: i.label, detail: i.description ?? i.detail }) })];
+          const got = await ask('pick', { hint: o.placeHolder ?? o.title ?? '', many: o.canPickMany === true, items: items.map(i => typeof i === 'string' ? { label: i } : { label: i.label, detail: i.description ?? i.detail, on: i.picked === true }) });
+          return o.canPickMany ? got?.map(i => items[i]) : items[got];
         },
+        // It asks again for as long as the extension isn't content with the answer.
+        async showInputBox(o = {}) {
+          for (let value = o.value ?? '', bad; ;) {
+            const got = await ask('input', { hint: bad ?? o.prompt ?? o.placeHolder ?? o.title ?? '', value });
+            if (got === undefined) return;
+            bad = await o.validateInput?.(got); bad = bad?.message ?? bad;
+            if (!bad) return got;
+            value = got;
+          }
+        },
+        createTreeView: (id, o) => treeView(ext, id, o),
+        registerTreeDataProvider: (id, treeDataProvider) => treeView(ext, id, { treeDataProvider }),
+        showTextDocument: showText,
       },
       workspace: {
         get workspaceFolders() { return folders.length ? folders : undefined; },
@@ -371,13 +525,9 @@
           if (exclude) not.push(exclude.pattern ?? exclude);
           return host.find(base ? [base] : folders.map(f => f.uri.fsPath), include.pattern ?? include, not, most ?? 1e9).map(Uri.file);
         }),
-        openTextDocument: what => soon(() => {
-          const uri = typeof what === 'string' ? Uri.file(what) : what, open = docs.get(uri.toString());
-          if (open) return open;
-          const name = uri.path.slice(uri.path.lastIndexOf('/') + 1).toLowerCase();
-          if (uri.scheme !== 'file') throw new Error(`${uri} can't be opened here`);
-          return new TextDocument({ uri: uri.toString(), text: host.read(uri.fsPath).replace(/\r\n/g, '\n'), lang: langs[name] ?? langs[name.slice(name.lastIndexOf('.'))] ?? 'plaintext', version: 1, dirty: false });
-        }),
+        openTextDocument: openText,
+        registerTextDocumentContentProvider(scheme, f) { const m = { ext, f }; makers.set(scheme, m); return new Disposable(() => { if (makers.get(scheme) === m) makers.delete(scheme); }); },
+        createFileSystemWatcher() { unseen(ext, 'a watch on files that others change'); return { ...Object.fromEntries(['onDidCreate', 'onDidChange', 'onDidDelete'].map(k => [k, () => new Disposable(() => {})])), dispose() {} }; },
       },
       languages: {
         match: fits, getLanguages: async () => [...new Set(Object.values(langs))], setLanguageConfiguration: () => new Disposable(() => {}), onDidChangeDiagnostics: () => new Disposable(() => {}), getDiagnostics: u => u ? [] : [],
@@ -387,7 +537,7 @@
         },
         ...Object.fromEntries(Object.entries({ CompletionItemProvider: 'suggestions', HoverProvider: 'hover texts', SignatureHelpProvider: 'hints on parameters', DefinitionProvider: 'definitions', DeclarationProvider: 'declarations', TypeDefinitionProvider: 'type definitions', ImplementationProvider: 'implementations', ReferenceProvider: 'references', DocumentHighlightProvider: 'highlights', DocumentSymbolProvider: 'symbols', WorkspaceSymbolProvider: 'symbols of the project', CodeActionsProvider: 'quick fixes', CodeLensProvider: 'code lenses', DocumentFormattingEditProvider: 'formatting', DocumentRangeFormattingEditProvider: 'formatting', OnTypeFormattingEditProvider: 'formatting while typing', RenameProvider: 'renaming', DocumentLinkProvider: 'links', ColorProvider: 'colours', FoldingRangeProvider: 'folding', SelectionRangeProvider: 'selections', CallHierarchyProvider: 'call hierarchies', TypeHierarchyProvider: 'type hierarchies', LinkedEditingRangeProvider: 'linked editing', DocumentSemanticTokensProvider: 'semantic colours', DocumentRangeSemanticTokensProvider: 'semantic colours', InlayHintsProvider: 'inlay hints', InlineValuesProvider: 'inline values', InlineCompletionItemProvider: 'inline suggestions', EvaluatableExpressionProvider: 'expressions' }).map(([k, what]) => [`register${k}`, () => unseen(ext, what)])),
       },
-      env: { appName: 'Kalpa Code', appHost: 'desktop', appRoot: '/', uriScheme: 'vscode', language: 'en', machineId: 'kalpa', sessionId: 'kalpa', isNewAppInstall: false, isTelemetryEnabled: false, onDidChangeTelemetryEnabled: () => new Disposable(() => {}), createTelemetryLogger: () => ({ logUsage() {}, logError() {}, dispose() {}, onDidChangeEnableStates: () => new Disposable(() => {}), isUsageEnabled: false, isErrorsEnabled: false }), remoteName: undefined, shell: '/bin/zsh', uiKind: 1, logLevel: 3, onDidChangeLogLevel: () => new Disposable(() => {}), openExternal: u => ask('open', { url: u.toString() }), asExternalUri: async u => u },
+      env: { appName: 'Kalpa Code', appHost: 'desktop', appRoot: root, uriScheme: 'vscode', language: 'en', machineId: 'kalpa', sessionId: 'kalpa', isNewAppInstall: false, isTelemetryEnabled: false, onDidChangeTelemetryEnabled: () => new Disposable(() => {}), createTelemetryLogger: () => ({ logUsage() {}, logError() {}, dispose() {}, onDidChangeEnableStates: () => new Disposable(() => {}), isUsageEnabled: false, isErrorsEnabled: false }), remoteName: undefined, shell: '/bin/zsh', uiKind: 1, logLevel: 3, onDidChangeLogLevel: () => new Disposable(() => {}), openExternal: u => ask('open', { url: u.toString() }), asExternalUri: async u => u },
       extensions: { get all() { return [...exts.values()].map(about); }, getExtension: id => { const e = [...exts.values()].find(e => e.id.toLowerCase() === id.toLowerCase()); return e && about(e); }, onDidChange: () => new Disposable(() => {}) },
       l10n: { t: (m, ...a) => { const o = typeof m === 'object' ? m : { message: m, args: a.length === 1 && plain(a[0]) ? a[0] : a }; return o.message.replace(/\{(\w+)\}/g, (x, k) => o.args?.[k] ?? x); }, bundle: undefined, uri: undefined },
     };
@@ -461,7 +611,8 @@
   function modules() {}
   const createRequire = from => { from = String(from?.href ?? from); return asks(running, from.startsWith('file:') ? Uri.parse(from).fsPath : from); };
   Object.assign(modules, { Module: modules, createRequire, builtinModules: node?.names ?? [], isBuiltin: n => !!node?.has(n), _resolveFilename: (n, m) => node?.has(n) ? n : resolve(n, folder(m?.filename ?? '/')), _load: (n, m) => createRequire(m?.filename ?? '/')(n), _extensions: Object.create(null), _cache: Object.create(null), _nodeModulePaths: () => [], findPackageJSON: () => undefined, register() {}, syncBuiltinESMExports() {}, enableCompileCache() {} });
-  const memento = () => { const m = new Map(); return { setKeysForSync() {}, keys: () => [...m.keys()], get: (k, or) => m.has(k) ? m.get(k) : or, update: async (k, v) => { if (v === undefined) m.delete(k); else m.set(k, v); } }; };
+  // What an extension wants to find again the next time. The app writes it down.
+  const memento = (ext, where) => { const m = new Map(Object.entries(ext.kept?.[where] ?? {})); return { setKeysForSync() {}, keys: () => [...m.keys()], get: (k, or) => m.has(k) ? copy(m.get(k)) : or, update: async (k, v) => { if (v === undefined) m.delete(k); else m.set(k, copy(v)); send('keep', { id: ext.id, where, key: k, value: v }); } }; };
   // What a file finds without asking for it, made for each extension so that it's clear whose it is.
   const fresh = ext => [
     host.script ? { ...node.console } : Object.fromEntries(['log', 'info', 'warn', 'error', 'debug', 'trace'].map(k => [k, (...a) => send('log', { id: ext.id, text: node ? node.format(...a) : a.map(words).join(' ') })])),
@@ -475,7 +626,7 @@
   const wake = ext => ext.ready ??= (async () => {
     running = ext;
     const main = ext.exports = run(ext, resolve(joined(`${ext.dir}/${ext.manifest.main ?? ext.manifest.browser}`), '')).exports;
-    ext.result = await main.activate?.({ subscriptions: [], extensionPath: ext.dir, extensionUri: Uri.file(ext.dir), asAbsolutePath: p => joined(`${ext.dir}/${p}`), workspaceState: memento(), globalState: memento(), extension: about(ext), extensionMode: 1 });
+    ext.result = await main.activate?.({ subscriptions: [], extensionPath: ext.dir, extensionUri: Uri.file(ext.dir), asAbsolutePath: p => joined(`${ext.dir}/${p}`), workspaceState: memento(ext, 'here'), globalState: memento(ext, 'all'), ...(ext.store ? Object.fromEntries(Object.entries({ storage: folders.length ? 'here' : undefined, globalStorage: 'all', log: 'log' }).flatMap(([k, d]) => { const p = d && `${ext.store}/${d === 'here' ? ext.here : d}`; return [[`${k}Uri`, p && Uri.file(p)], [`${k}Path`, p]]; })) : {}), extension: about(ext), extensionMode: 1 });
     ext.up = true;
     send('up', { id: ext.id });
   })();
@@ -483,6 +634,7 @@
   const from = {
     start(m) {
       ({ defaults, settings, dark, langs } = m);
+      root = m.root ?? '/';
       // The app tells the things of two helpers apart by their numbers.
       ids = m.from ?? 0;
       for (const e of m.extensions) { const ext = { ...e, modules: new Map() }; ext.own = own(ext); more(ext.own[0]); exts.set(e.id, ext); }
@@ -509,7 +661,7 @@
     selection(m) {
       const e = editors.get(m.editor);
       if (!e) return;
-      e.selections = Array.from({ length: m.at.length / 2 }, (_, i) => new Selection(e.document.positionAt(m.at[2 * i]), e.document.positionAt(m.at[2 * i + 1])));
+      e.moved(Array.from({ length: m.at.length / 2 }, (_, i) => new Selection(e.document.positionAt(m.at[2 * i]), e.document.positionAt(m.at[2 * i + 1]))));
       events.selection.fire({ textEditor: e, selections: e.selections, kind: undefined });
     },
     settings(m) {
@@ -529,10 +681,16 @@
         const c = commands.get(m.id);
         if (!c) throw new Error('The extension doesn\'t have this command');
         running = c.ext;
-        await c.f(...m.args);
+        // From a tree it goes to what the row stands for, which only this side knows.
+        await c.f(...(m.view ? [views.get(m.view)?.of(m.key)] : m.args));
       } catch (e) { blame(ext, e); error = much(e) ? MUCH : words(e?.message ?? e); }
       send('done', { n: m.n, id: ext?.id, error });
     },
+    seen(m) { const v = views.get(m.view); if (v) v.look(m.on); },
+    fold(m) { views.get(m.view)?.fold(m.key, m.on); },
+    collapse(m) { views.get(m.view)?.foldAll(); },
+    picked(m) { views.get(m.view)?.pick(m.key); },
+    async act(m) { const v = views.get(m.view); if (v) try { await v.act(m.key); } catch (e) { blame(running, e); send('done', { n: 0, id: m.ext, error: words(e?.message ?? e) }); } },
     answer(m) { const a = asked.get(m.n); asked.delete(m.n); if (m.error) a?.no(new Error(m.error)); else a?.yes(m.value ?? undefined); },
   };
 

@@ -25,6 +25,7 @@ start needs right-click ▸ Open.
   approve each edit, or only some of its changes, and can review and undo everything a conversation changed.
   Conversations open side by side in tabs (⇧⌘Esc) and can be renamed, grouped and archived. One that is open in several windows stays the same in all of them. `/` lists commands, models and modes; `@` and ⌥K mention files.
   The model and what Claude may do are in the message box; below it are how full the conversation is and how long the prompt cache lasts.
+  Point at a message of yours to fork the session from there, or to rewind the session, the files Claude edited, or both.
 - **Voice:** the microphone button dictates a message, and the one beside it is a voice chat: pause to send, and the answer is read
   out. It uses the speech recognition and voices of macOS. For another language than your Mac's, set `kalpa.voiceLanguage`, such as `en-IN`.
 - **Languages:** suggestions with imports, errors, go to definition or to a name anywhere (⌘T), references, rename, quick fixes and parameter hints,
@@ -59,7 +60,7 @@ Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your V
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
 | JavaScript of indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler | Runs, without Node |
-| JavaScript of Auto Rename Tag | Runs, without Node, once you allow it |
+| JavaScript of Auto Rename Tag and Todo Tree | Runs, without Node, once you allow it |
 | Other JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
 
 JavaScript runs on QuickJS, in a small process beside the app that starts only when an extension needs it. It can read files,
@@ -69,6 +70,9 @@ others go on; `Developer: Restart Extension Host` starts it again.
 Some extensions need more than that. Kalpa Code asks once for each of them, and none of its code runs before you choose Allow.
 From then on it can change files, start programs and use the network, as every extension can in VS Code. The page of the
 extension has a button to change your answer, and uninstalling it forgets the answer.
+
+An extension with a side panel, such as Todo Tree, has its icon under the others at the left, and its menus and buttons in the panel.
+What it wants to find again, such as folders you closed, is kept in `extension-data` in the app's folder.
 
 Commands of extensions are in the palette and can have shortcuts. Their settings go in `settings.json`, under the names they have in VS Code.
 

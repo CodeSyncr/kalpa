@@ -115,6 +115,7 @@ impl Claude {
         if self.session.as_deref() == Some(id) { return; }
         for p in self.others(cx) { p.update(cx, |p, _| p.session = Some(id.into())); }
         self.session = Some(id.into());
+        self.forked(id, cx);
     }
     /// This one goes away. If Claude is at work and another window shows it, he goes on there.
     pub(super) fn hand_over(&mut self, cx: &mut App) {

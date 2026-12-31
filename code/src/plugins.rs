@@ -19,11 +19,12 @@ pub struct Look { pub back: Option<Hsla>, pub color: Option<Hsla>, /// The width
     pub bar: Option<(Hsla, u64)> }
 impl Look {
     /// From what `createTextEditorDecorationType` was given, which is mostly CSS.
-    fn read(css: &Value, dark: bool) -> Look {
+    fn read(css: &Value, dark: bool, named: &dyn Fn(&str) -> Option<Hsla>) -> Look {
         let own = &css[if dark { "dark" } else { "light" }];
         let get = |k: &str| own.get(k).or(css.get(k)).filter(|v| !v.is_null());
         let text = |k: &str| get(k).and_then(Value::as_str);
-        let color = |k: &str| text(k).and_then(css::color);
+        // A colour of the theme comes with its name.
+        let color = |k: &str| get(k).and_then(|v| hue(v, named));
         let mut l = Look { back: color("backgroundColor"), color: color("color"), whole: get("isWholeLine") == Some(&Value::Bool(true)), ..Default::default() };
         let (mut wide, mut style) = (None, "none".to_string());
         for k in ["outline", "border"] { if let Some(s) = text(k) { (wide, style, l.edge_color) = border(s); } }
@@ -54,6 +55,7 @@ impl Look {
         if self.strike { r.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: Some(r.color) }); }
     }
 }
+fn hue(v: &Value, named: &dyn Fn(&str) -> Option<Hsla>) -> Option<Hsla> { match v["id"].as_str() { Some(id) => named(id), None => v.as_str().and_then(css::color) } }
 /// `1px`, `0 0 0 2px` or `thin`, for the top, the right, the bottom and the left.
 fn sides(s: &str) -> Option<[f32; 4]> {
     let v: Option<Vec<f32>> = s.split_whitespace().map(|w| match w { "thin" => Some(1.), "medium" => Some(3.), "thick" => Some(5.), _ => w.trim_end_matches("px").parse().ok() }).collect();
@@ -71,11 +73,12 @@ fn border(s: &str) -> (Option<[f32; 4]>, String, Option<Hsla>) {
     (wide, style, color)
 }
 
+type Looks = Rc<[Look; 2]>;
 /// What was marked in one way in one editor: from where to where, in order, by character.
 #[derive(Clone)]
-pub struct Layer { pub editor: u64, style: u64, looks: Rc<[Look; 2]>, pub at: Vec<(u32, u32)>, longest: u32 }
+pub struct Layer { pub editor: u64, style: u64, looks: Looks, pub at: Vec<(u32, u32)>, longest: u32 }
 impl Layer {
-    fn new(editor: u64, style: u64, looks: Rc<[Look; 2]>, at: Vec<(u32, u32)>) -> Self { let longest = longest(&at); Layer { editor, style, looks, at, longest } }
+    fn new(editor: u64, style: u64, looks: Looks, at: Vec<(u32, u32)>) -> Self { let longest = longest(&at); Layer { editor, style, looks, at, longest } }
     pub fn look(&self, dark: bool) -> &Look { &self.looks[dark as usize] }
     /// The text changed at `at`: `del` characters went, and `ins` came.
     pub fn moved(&mut self, at: usize, del: usize, ins: usize) { moved(&mut self.at, &mut self.longest, Cut { at, del, ins }); }
@@ -121,18 +124,22 @@ enum Line { Json(Value), Text(Value, Rope), End }
 enum News { Marks(Marks), Said(Value), End(Option<i32>) }
 /// What the helper knows of a text.
 struct Doc { version: u64, mtime: Option<SystemTime>, lang: String, units: usize, buf: usize }
-struct Helper { out: Sender<Line>, run: u64, folders: Vec<PathBuf>, settings: Map<String, Value>, dark: bool, docs: HashMap<String, Doc>, editors: Value, sels: HashMap<u64, Value>, /// Whether any extension listens to what happens to texts, and to the cursor.
+struct Helper { out: Sender<Line>, run: u64, folders: Vec<PathBuf>, settings: Map<String, Value>, dark: bool, docs: HashMap<String, Doc>, editors: Value, sels: HashMap<u64, Value>, /// The trees that it knows to be in sight.
+    shown: Vec<&'static str>, theme: String, /// Whether any extension listens to what happens to texts, and to the cursor.
     want: (bool, bool), _hear: Task<()> }
 impl Drop for Helper { fn drop(&mut self) { let _ = self.out.send(Line::End); } }
 /// An item in the status bar.
-struct Shown { n: u64, by: String, left: bool, priority: f64, text: String, tip: String, command: Option<String>, args: Vec<Value>, color: Option<Hsla> }
+struct Shown { n: u64, by: String, left: bool, priority: f64, text: String, tip: String, command: Option<String>, args: Vec<Value>, color: Value }
 /// What an extension wrote to an output channel of its own.
 pub struct Channel { free: bool, pub name: String, pub text: String, pub rev: u64 }
 #[derive(Default)]
 pub struct Plugins { /// The usual helper, which can only read, and the one for extensions that are allowed more.
     helpers: [Option<Helper>; 2], runs: u64, /// The list of installed extensions that was looked at last, and those in it that have code.
     seen: usize, set: Vec<String>, stopped: HashSet<String>, /// Extensions that wait for leave, and what they were meant to do.
-    asked: HashSet<String>, leave: Vec<(String, Option<(String, Vec<Value>)>)>, ends: Vec<Instant>, styles: HashMap<u64, Rc<[Look; 2]>>, status: Vec<Shown>, pub said: Vec<Channel> }
+    asked: HashSet<String>, leave: Vec<(String, Option<(String, Vec<Value>)>)>, ends: Vec<Instant>, /// How marks look, and what that was made from.
+    styles: HashMap<u64, (Value, Looks)>, /// The folder that extensions keep things for.
+    home: Option<PathBuf>, /// What extensions add to the side bar and to menus, the trees there, and what they say for the conditions of menus.
+    pub offer: crate::views::Offer, pub views: HashMap<&'static str, crate::views::View>, pub facts: HashMap<String, Value>, status: Vec<Shown>, pub said: Vec<Channel> }
 
 /// A question of an extension. If it is put away, no answer is the answer.
 pub struct Answer { n: u64, to: To, done: Cell<bool> }
@@ -172,24 +179,31 @@ impl Helper {
 }
 
 /// The installed extensions that have code which runs here.
-fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs).cloned().collect() }
+pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs).cloned().collect() }
 /// Things that come from the helper with more rights have numbers from here on.
 const FREE: u64 = 1 << 40;
 fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
+
+/// Names from extensions that last as long as the app, each kept only once.
+pub fn lasting(s: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut g = NAMES.lock().unwrap();
+    match g.get(s) { Some(s) => *s, None => { let s: &'static str = Box::leak(s.into()); g.insert(s); s } }
+}
+/// Where an extension keeps its things, and what those for one set of folders are called.
+fn store(id: &str) -> PathBuf { config::data_dir().join("extension-data").join(id.replace('/', "_")) }
+fn here(roots: &[PathBuf]) -> String { let mut h = 0xcbf29ce484222325u64; for b in roots.iter().flat_map(|r| r.as_os_str().as_encoded_bytes().iter().chain(&[0])) { h = (h ^ *b as u64).wrapping_mul(0x100000001b3); } format!("here-{h:016x}") }
 
 static COMMANDS: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(vec![]);
 /// The commands that extensions add, with their names.
 pub fn commands() -> Vec<(&'static str, &'static str)> { COMMANDS.lock().unwrap().clone() }
 /// Looks for commands in what is installed. Says whether they are others than before.
 pub fn learn(set: &Installed) -> bool {
-    // Commands are known by names that last as long as the app, so each is kept only once.
-    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let keep = |s: &str| { let mut g = NAMES.lock().unwrap(); match g.get(s) { Some(s) => *s, None => { let s: &'static str = Box::leak(s.into()); g.insert(s); s } } };
     let mut v = vec![];
     for e in running(set) { for c in e.contrib("commands") {
         let (Some(id), Some(t)) = (c["command"].as_str(), c["title"].as_str().or(c["title"]["value"].as_str())) else { continue };
         let up = c["category"].as_str().map_or(String::new(), |c| format!("{}: ", e.nls(c)));
-        v.push((keep(id), keep(&format!("{up}{}", e.nls(t)))));
+        v.push((lasting(id), lasting(&format!("{up}{}", e.nls(t)))));
     } }
     let mut g = COMMANDS.lock().unwrap();
     let new = *g != v;
@@ -229,8 +243,10 @@ impl Workspace {
         let all = cx.global::<Installed>();
         self.plugins.seen = all.0.as_ptr() as usize;
         let set: Vec<String> = running(all).iter().map(|e| format!("{} {} {}", e.id(), e.text("version"), extensions::needs_leave(&e.id()) && extensions::leave(&e.id()) == Some(true))).collect();
-        if set == self.plugins.set { return; }
-        self.plugins.set = set;
+        // What they keep belongs to the first folder, so with another one they start again.
+        let home = self.roots.first().cloned();
+        if set == self.plugins.set && home == self.plugins.home { return; }
+        (self.plugins.set, self.plugins.home) = (set, home);
         self.restart_plugins(window, cx);
     }
     pub fn restart_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,8 +254,10 @@ impl Workspace {
         self.plugins.asked.clear();
         self.plugins.stopped.clear();
         self.plugins.ends.clear();
+        self.look_at_offer(cx);
         self.start_plugins(window, cx);
     }
+    fn look_at_offer(&mut self, cx: &App) { let o = crate::views::Offer::read(cx.global::<Installed>(), |id| self.plugins.stopped.contains(id)); self.plugins.offer = o; }
     /// Takes away a helper and all that came from it.
     fn end_plugins(&mut self, free: bool, cx: &mut Context<Self>) {
         let p = &mut self.plugins;
@@ -247,6 +265,9 @@ impl Workspace {
         p.styles.retain(|n, _| (*n >= FREE) != free);
         p.status.retain(|s| (s.n >= FREE) != free);
         p.said.retain(|c| c.free != free);
+        let gone: Vec<_> = p.views.keys().copied().filter(|v| p.offer.owner(v).is_none_or(|s| extensions::needs_leave(&s.by) == free)).collect();
+        for v in gone { p.views.remove(v); }
+        if free { p.facts.clear(); }
         self.toasts.retain(|t| t.ask.as_ref().is_none_or(|a| !a.answer.of(free)));
         for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); let n = b.layers.len(); b.layers.retain(|l| (l.style >= FREE) != free); if b.layers.len() != n { cx.notify(); } }); }
         cx.notify();
@@ -262,6 +283,13 @@ impl Workspace {
         if due.is_empty() || !self.plugins_up(free, window, cx) { return; }
         self.tell_plugins(true, cx);
         if let Some(h) = &self.plugins.helpers[free as usize] { for id in due { h.say(json!({"t":"wake","id":id})); } }
+    }
+    /// Starts one that waited for something that is wanted now.
+    pub fn wake_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let free = extensions::needs_leave(id);
+        if self.plugins.stopped.contains(id) || !self.plugins_up(free, window, cx) { return; }
+        self.tell_plugins(true, cx);
+        self.plugins.say(free, json!({"t":"wake","id":id}));
     }
     /// Asks whether an extension may do what programs may, and then starts it, with the command it was wanted for if there is one.
     fn ask_leave(&mut self, id: &str, name: &str, then: Option<(String, Vec<Value>)>, cx: &mut Context<Self>) {
@@ -298,6 +326,7 @@ impl Workspace {
             if extensions::leave(&id) != Some(true) { continue; }
             // The helper knows its extensions from its start.
             self.end_plugins(true, cx);
+            self.look_at_offer(cx);
             self.start_some(true, window, cx);
             if let Some((c, args)) = then { self.run_plugin(Some(id), &c, args, window, cx); }
         }
@@ -339,8 +368,15 @@ impl Workspace {
             if this.update_in(cx, |w, window, cx| for n in v { if w.plugins.helpers[free as usize].as_ref().is_some_and(|h| h.run == run) { w.plugin_news(n, free, window, cx); } }).is_err() { return; }
         });
         let (folders, settings, dark) = (self.roots.clone(), Settings::get(cx).map.clone(), ui(cx).dark);
-        let h = Helper { out, run, folders, settings, dark, docs: Default::default(), editors: Value::Null, sels: Default::default(), want: (false, false), _hear };
-        h.say(json!({"t":"start","from":if free { FREE } else { 0 },"defaults":defaults,"settings":h.settings,"dark":dark,"langs":langs,"folders":h.folders,"extensions":list.iter().map(|e| json!({"id":e.id(),"dir":e.dir,"manifest":e.manifest})).collect::<Vec<_>>()}));
+        let here = here(&self.roots);
+        let h = Helper { out, run, folders, settings, dark, docs: Default::default(), editors: Value::Null, sels: Default::default(), shown: vec![], theme: ui(cx).name.clone(), want: (false, false), _hear };
+        h.say(json!({"t":"start","from":if free { FREE } else { 0 },"defaults":defaults,"settings":h.settings,"dark":dark,"langs":langs,"folders":h.folders,"extensions":list.iter().map(|e| {
+            // Only those that may write get a place for it, but all can have a few things kept.
+            let (id, at) = (e.id(), store(&e.id()));
+            if free { let _ = std::fs::create_dir_all(&at); }
+            let kept = |n: &str| config::read_jsonc(&at.join(format!("{n}.json"))).unwrap_or_default();
+            json!({"id":id,"dir":e.dir,"manifest":e.manifest,"kept":{"all":kept("all"),"here":kept(&here)},"here":here,"store":free.then_some(&at)})
+        }).collect::<Vec<_>>(),"root":if free { crate::rg::root().map_err(|e| output::say("Extensions", &format!("The search can't be offered to extensions: {e}"))).ok() } else { None }}));
         self.plugins.helpers[free as usize] = Some(h);
         true
     }
@@ -353,6 +389,24 @@ impl Workspace {
         let (now, dark) = (&Settings::get(cx).map, ui(cx).dark);
         if h.settings != *now { h.settings = now.clone(); h.say(json!({"t":"settings","settings":now})); }
         if h.dark != dark { h.dark = dark; h.say(json!({"t":"theme","dark":dark})); }
+        // Colours of the theme are other ones now.
+        let u = ui(cx);
+        if h.theme != u.name {
+            h.theme = u.name.clone();
+            for (n, (css, looks)) in self.plugins.styles.iter_mut().filter(|(n, _)| (**n >= FREE) == free) {
+                let new: Looks = Rc::new([false, true].map(|d| Look::read(css, d, &|c| u.color(c))));
+                if new == *looks { continue; }
+                *looks = new.clone();
+                for g in &self.groups { for t in &g.tabs { if let Tab::Editor(e) = t { for l in e.read(cx).buf.borrow_mut().layers.iter_mut().filter(|l| l.style == *n) { l.looks = new.clone(); } } } }
+            }
+        }
+        let seen = self.views_seen(free, cx);
+        let Some(h) = &mut self.plugins.helpers[free as usize] else { return };
+        if h.shown != seen {
+            for v in h.shown.iter().filter(|v| !seen.contains(v)) { h.say(json!({"t":"seen","view":v,"on":false})); }
+            for v in seen.iter().filter(|v| !h.shown.contains(v)) { h.say(json!({"t":"seen","view":v,"on":true})); }
+            h.shown = seen;
+        }
         if !all && !h.want.0 { return; }
         let (mut eds, mut on, mut sels, mut uris) = (vec![], Value::Null, vec![], HashSet::new());
         for (i, g) in self.groups.iter().enumerate() {
@@ -400,14 +454,14 @@ impl Workspace {
             "up" => output::say("Extensions", &format!("{} is running", by())),
             "failed" => {
                 let (id, text) = (s("id"), format!("{} was stopped. {}", if s("id").is_empty() { "An extension".into() } else { by() }, s("text")));
-                if !id.is_empty() { self.plugins.stopped.insert(id); }
+                if !id.is_empty() { self.plugins.stopped.insert(id); self.look_at_offer(cx); }
                 self.toast(text, true, cx);
             }
             "done" => if let Some(e) = m["error"].as_str() { self.toast(if s("id").is_empty() { e.into() } else { format!("{}: {e}", by()) }, true, cx) },
             "want" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.want = (m["texts"] == true, m["selections"] == true); } self.tell_plugins(false, cx); }
             "style" => {
                 let n = m["n"].as_u64().unwrap_or(0);
-                if m["css"].is_object() { self.plugins.styles.insert(n, Rc::new([Look::read(&m["css"], false), Look::read(&m["css"], true)])); return; }
+                if m["css"].is_object() { let u = ui(cx); let looks = [false, true].map(|d| Look::read(&m["css"], d, &|c| u.color(c))); self.plugins.styles.insert(n, (m["css"].clone(), Rc::new(looks))); return; }
                 self.plugins.styles.remove(&n);
                 for e in self.editors() { e.update(cx, |e, cx| { let mut b = e.buf.borrow_mut(); if b.layers.iter().any(|l| l.style == n) { b.layers.retain(|l| l.style != n); cx.notify(); } }); }
             }
@@ -415,7 +469,7 @@ impl Workspace {
                 let (all, n) = (&mut self.plugins.status, m["n"].as_u64().unwrap_or(0));
                 all.retain(|i| i.n != n);
                 if m["text"].is_string() {
-                    all.push(Shown { n, by: s("id"), left: m["left"] == true, priority: m["priority"].as_f64().unwrap_or(0.), text: s("text"), tip: s("tip"), command: m["command"].as_str().map(Into::into), args: m["args"].as_array().cloned().unwrap_or_default(), color: css::color(&s("color")) });
+                    all.push(Shown { n, by: s("id"), left: m["left"] == true, priority: m["priority"].as_f64().unwrap_or(0.), text: s("text"), tip: s("tip"), command: m["command"].as_str().map(Into::into), args: m["args"].as_array().cloned().unwrap_or_default(), color: m["color"].clone() });
                     all.sort_by(|a, b| b.priority.total_cmp(&a.priority).then(a.n.cmp(&b.n)));
                 }
                 cx.notify();
@@ -432,12 +486,34 @@ impl Workspace {
                 const KEEP: usize = 1 << 20;
                 if c.text.len() > 2 * KEEP { let at = c.text.ceil_char_boundary(c.text.len() - KEEP); let at = c.text[at..].find('\n').map_or(at, |n| at + n + 1); c.text.drain(..at); }
             }
+            "tree" | "view" | "context" => self.view_news(&m, cx),
+            // A tree that was just made doesn't know yet whether it is in sight.
+            "grown" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.shown.retain(|v| m["view"] != **v); } self.plugins.views.entry(lasting(&s("view"))).or_default().collapse = m["collapse"] == true; self.tell_plugins(false, cx); }
+            "keep" => {
+                let (dir, name) = (store(&s("id")), if m["where"] == "all" { "all".into() } else { here(&self.roots) });
+                let at = dir.join(format!("{name}.json"));
+                // Another window may have written there, so only the one thing changes.
+                let mut now = config::read_jsonc(&at).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                match m.get("value") { Some(v) => now[s("key")] = v.clone(), None => { now.as_object_mut().unwrap().remove(&s("key")); } }
+                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| config::write_atomic(&at, now.to_string().as_bytes())) { output::say("Extensions", &format!("{} couldn't keep something: {e}", by())); }
+            }
+            "select" | "reveal" => if let Some(e) = self.editors().into_iter().find(|e| m["editor"].as_u64() == Some(e.entity_id().as_u64())) {
+                e.update(cx, |e, cx| {
+                    let (v, line) = {
+                        let b = e.buf.borrow();
+                        if m["version"].as_u64() != Some(b.version) { return; }
+                        let to = |v: &Value| b.rope.utf16_cu_to_char((v.as_u64().unwrap_or(0) as usize).min(b.rope.len_utf16_cu()));
+                        (m["at"].as_array().map(|v| v.chunks_exact(2).map(|p| crate::buffer::Sel::new(to(&p[0]), to(&p[1]))).collect::<Vec<_>>()), b.pos(to(&m["at"])).0)
+                    };
+                    match v { Some(v) if !v.is_empty() => e.select_all_of(v, cx), Some(_) => {} None => e.show_line(line, cx) }
+                });
+            },
             "ask" => self.plugin_asks(&m, free, window, cx),
             _ => {}
         }
     }
     fn marked(&mut self, m: Marks, cx: &mut Context<Self>) {
-        let Some(looks) = self.plugins.styles.get(&m.style).cloned() else { return };
+        let Some(looks) = self.plugins.styles.get(&m.style).map(|s| s.1.clone()) else { return };
         let Some(e) = self.editors().into_iter().find(|e| e.entity_id().as_u64() == m.editor) else { return };
         let buf = e.read(cx).buf.clone();
         let mut b = buf.borrow_mut();
@@ -471,6 +547,36 @@ impl Workspace {
         let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
         match m["what"].as_str().unwrap_or("") {
             "say" => { let items = m["items"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(SharedString::new)).collect(); self.put_toast(s("text"), m["kind"] == "error", Some(Ask { by: name_by(&s("id"), cx).into(), items, answer: a }), cx); }
+            "input" => Palette::ask(self, &s("hint"), &s("value"), ("Use", "Return", true), Rc::new(move |t| { let a = a.clone(); Rc::new(move |_, _, _| a.give(json!(t))) }), window, cx),
+            "pick" if m["many"] == true => {
+                let items = m["items"].as_array().into_iter().flatten().map(|x| (x["label"].as_str().unwrap_or("").into(), x["detail"].as_str().unwrap_or("").into(), x["on"] == true)).collect();
+                Palette::choose_some(self, &Some(s("hint")).filter(|h| !h.is_empty()).unwrap_or("Choose any".into()), items, move |v| a.give(json!(v)), window, cx);
+            }
+            "show" => {
+                let back = window.focused(cx).filter(|_| m["keep"] == true);
+                let e = if let Some(p) = m["path"].as_str().map(PathBuf::from) {
+                    if m["beside"] == true { self.open_beside(&p, window, cx); self.editor() } else { self.open(&p, None, m["preview"] == true, window, cx) }
+                } else {
+                    let mut b = Buffer::new(m["text"].as_str().unwrap_or(""));
+                    let hl = theme::lang(cx);
+                    b.lang = hl.detect_language(&s("name")).filter(|_| m["lang"] == "plaintext").or_else(|| hl.languages().into_iter().find(|l| theme::lang_id(l) == s("lang"))).unwrap_or("text".into());
+                    // Something to look at is called what the extension calls it. A new file is empty of a name.
+                    let made = !s("uri").starts_with("untitled:");
+                    if made { b.name = Some(s("name")); b.mark_saved(); }
+                    let e = self.make_editor(Rc::new(std::cell::RefCell::new(b)), window, cx);
+                    e.update(cx, |e, _| e.read_only = made);
+                    self.show(Tab::Editor(e.clone()), window, cx);
+                    Some(e)
+                };
+                if let (Some(e), Some(v)) = (&e, m["at"].as_array()) {
+                    let r = json!({"start":{"line":v[0],"character":v[1]},"end":{"line":v[2],"character":v[3]}});
+                    e.update(cx, |e, cx| { let at = crate::editor::lsp_range(&e.buf.borrow(), &r); e.go_to_range(at, cx); });
+                }
+                if let Some(f) = back { window.focus(&f, cx); }
+                // The extension goes on with the editor as it is now.
+                self.tell_plugins(true, cx);
+                match e { Some(e) => a.give(json!(e.entity_id().as_u64())), None => a.refuse(format!("{} couldn't be opened", s("uri"))) }
+            }
             "pick" => {
                 let items = m["items"].as_array().into_iter().flatten().enumerate().map(|(i, x)| { let a = a.clone(); palette::Item::new(x["label"].as_str().unwrap_or("").into(), x["detail"].as_str().unwrap_or("").into(), Pic::None, Rc::new(move |_, _, _| a.give(json!(i)))) }).collect();
                 Palette::choose(self, &Some(s("hint")).filter(|h| !h.is_empty()).unwrap_or("Choose one".into()), items, window, cx);
@@ -506,6 +612,9 @@ impl Workspace {
                 "workbench.action.openSettings" | "workbench.action.openSettings2" => window.dispatch_action(Box::new(OpenSettings), cx),
                 "workbench.action.openSettingsJson" => window.dispatch_action(Box::new(OpenSettingsFile), cx),
                 id if commands().iter().any(|c| c.0 == id) => self.run_plugin(None, id, m["args"].as_array().cloned().unwrap_or_default(), window, cx),
+                id if id.strip_suffix(".focus").or(id.strip_prefix("workbench.view.extension.")).is_some_and(|v| self.show_view(v, window, cx)) => {}
+                // Those that are allowed to do what programs may can also use the app's own.
+                id if free && let Some(c) = crate::keys::commands().into_iter().find(|c| c.id == id) => window.dispatch_action(c.act, cx),
                 id => a.refuse(format!("There is no command {id} for extensions here")),
             },
             _ => {}
@@ -514,7 +623,7 @@ impl Workspace {
     /// The items that extensions have in the status bar, at one of its sides.
     pub fn plugin_items(&self, left: bool, u: &Ui, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         self.plugins.status.iter().filter(|s| s.left == left).map(|s| {
-            let c = s.color.unwrap_or(u.status_fg);
+            let c = hue(&s.color, &|c| u.color(c)).unwrap_or(u.status_fg);
             let hover = u.hover;
             div().id(("plugin", s.n)).flex().flex_none().items_center().gap(px(4.)).h_full().px(px(7.)).max_w(px(280.)).overflow_hidden().text_color(c)
                 .children(pieces(&s.text).into_iter().map(|p| match p { Ok(i) => icon(i, 14., c), Err(t) => div().whitespace_nowrap().child(SharedString::new(t)) }))
@@ -525,7 +634,11 @@ impl Workspace {
     /// Whether someone answered an extension that asked for leave.
     pub fn plugins_wait(&self) -> bool { !self.plugins.leave.is_empty() }
     /// Whether another list of extensions is in use than the one that was looked at.
-    pub fn plugins_stale(&self, cx: &App) -> bool { self.plugins.seen != 0 && self.plugins.seen != cx.global::<Installed>().0.as_ptr() as usize }
+    pub fn plugins_stale(&self, cx: &App) -> bool { self.plugins.seen != 0 && (self.plugins.home.as_ref() != self.roots.first() || self.plugins.seen != cx.global::<Installed>().0.as_ptr() as usize) }
+}
+impl Plugins {
+    /// Tells a helper something, if it runs.
+    pub fn say(&self, free: bool, m: Value) { if let Some(h) = &self.helpers[free as usize] { h.say(m); } }
 }
 
 #[cfg(test)]
@@ -582,12 +695,14 @@ mod tests {
     #[test]
     fn css_becomes_a_look() {
         let red = css::color("red");
-        let l = Look::read(&json!({"backgroundColor":"#fff0","border":"1px solid rgba(255, 0, 0, 1)","borderRadius":"2px","fontWeight":"700","fontStyle":"italic","textDecoration":"underline line-through","opacity":"0.5","isWholeLine":true,"overviewRulerColor":"red","overviewRulerLane":4,"light":{"border":"none","color":"red"}}), true);
+        let l = Look::read(&json!({"backgroundColor":"#fff0","border":"1px solid rgba(255, 0, 0, 1)","borderRadius":"2px","fontWeight":"700","fontStyle":"italic","textDecoration":"underline line-through","opacity":"0.5","isWholeLine":true,"overviewRulerColor":"red","overviewRulerLane":4,"light":{"border":"none","color":"red"}}), true, &|_| None);
         assert_eq!((l.edge, l.edge_color, l.round, l.bold, l.italic, l.under, l.strike, l.fade, l.whole, l.bar, l.color), (Some([1.; 4]), red, 2., Some(true), Some(true), true, true, Some(0.5), true, Some((red.unwrap(), 4)), None));
-        let l = Look::read(&json!({"border":"1px solid blue","light":{"border":"none","color":"red"}}), false);
+        let l = Look::read(&json!({"border":"1px solid blue","light":{"border":"none","color":"red"}}), false, &|_| None);
         assert_eq!((l.edge, l.color), (None, red));
-        let l = Look::read(&json!({"borderStyle":"dotted","borderWidth":"0 0 0 1px","borderColor":"red"}), true);
+        let l = Look::read(&json!({"borderStyle":"dotted","borderWidth":"0 0 0 1px","borderColor":"red"}), true, &|_| None);
         assert_eq!((l.edge, l.edge_color, l.dashed, l.letters()), (Some([0., 0., 0., 1.]), red, true, false));
+        let l = Look::read(&json!({"backgroundColor":{"id":"charts.red"},"color":{"id":"none"}}), true, &|c| (c == "charts.red").then(|| red.unwrap()));
+        assert_eq!((l.back, l.color), (red, None));
         assert_eq!((border("rgb(255 0 0) dashed 2px"), border("red solid")), ((Some([2.; 4]), "dashed".into(), red), (None, "solid".into(), red)));
         assert_eq!(pieces("$(sync~spin) 3 $(zap)done"), [Ok("sync"), Err("3"), Ok("zap"), Err("done")]);
         assert_eq!((pieces("a $(b"), pieces("")), (vec![Err("a $(b")], vec![]));

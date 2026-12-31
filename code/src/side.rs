@@ -145,7 +145,7 @@ fn swap_one(f: &Path, want: &Want, with: &str, open: &HashSet<PathBuf>) -> Optio
 
 impl Workspace {
     pub fn sidebar(&self, u: &Rc<Ui>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Debug => self.debug_side(u, window, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element() }
+        match self.side { Side::Files => self.files_side(u, cx).into_any_element(), Side::Search => self.search_side(u, cx).into_any_element(), Side::Git => self.git_side(u, cx).into_any_element(), Side::Debug => self.debug_side(u, window, cx).into_any_element(), Side::Extensions => self.ext_side(u, cx).into_any_element(), Side::Plugin(id) => self.shelf_side(id, u, cx) }
     }
     pub fn head(&self, t: impl Into<SharedString>, u: &Ui) -> Div { div().flex().flex_none().items_center().gap(px(1.)).h(px(36.)).pl(px(16.)).pr(px(8.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(u.dim).child(div().flex_1().truncate().child(t.into())) }
 

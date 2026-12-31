@@ -43,8 +43,13 @@ Node's own modules were written for this, in JavaScript (`code/assets/node.js`) 
 (`code/src/node.rs`): files, programs, sockets, web requests, streams, hashes, compression and so on. AWS's LLRT has many of them for
 QuickJS, but in a beta that needs an older engine and an async runtime. Where an extension starts Node itself, as those with a language
 server do, it gets this program in Node's place, with the same line for messages. Each module was compared with the real Node on
-the same scripts. In this list now: Auto Rename Tag, language server included. There may be 768 MB for these, as large
+the same scripts. In this list now: Auto Rename Tag, language server included, and Todo Tree. There may be 768 MB for these, as large
 extensions need it.
+
+**Side panels of extensions are drawn by the app.** (`code/src/views.rs`) The helper keeps what the rows of a tree stand for, and sends
+the ones in sight as one flat list, only while someone looks at them. Clicks go back by a row's key. Icons, buttons and menus
+come from the manifest, with their conditions (`code/src/when.rs`). Extensions look for `rg` in VS Code's folder, so they get one: this
+program under that name, searching with ripgrep's own libraries (`code/src/rg.rs`). An option it doesn't have is refused by name.
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
@@ -91,6 +96,9 @@ its relatives, the newest runs, because only a new one knows the new models; not
 an edit sends the program a smaller edit, and a hook then tells Claude what was left out, or it would believe
 all of it was made. A conversation's changes can be reviewed and undone from what each file held before its first
 edit; what a shell command changed isn't known to it. Each open conversation is a `claude` process of its own.
+**Going back to a message** uses the program's own means: it keeps files as they were at each message, and copies a
+conversation up to an answer. A rewound session is such a copy, made only with its first message; the old one is archived then,
+so nothing is lost. Shell commands' changes aren't tracked, which the question says, and a file with unsaved edits stops it.
 A conversation's new name is written as Claude Code writes it, at the end of the conversation's own file, so its
 terminal shows it too. Groups and the archive are ours alone, in `conversations.json`; archiving deletes nothing.
 A terminal that has the conversation open writes back the name it started with, so the name chosen here is kept
@@ -143,8 +151,11 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   (three extensions running). Typing a letter there costs the app itself about 0.6 ms more. Without such an extension
   no helper runs.
 - The process for allowed extensions holds 23 MB with Auto Rename Tag, and its language server 21 MB more, for each window.
+- Todo Tree's process holds 32 MB in a small project, and 65 MB with 12,000 comments, which take it about 11 seconds to list. By its own default it stops at 200 KB of search results, some 2,000 comments;
+  `todo-tree.ripgrep.ripgrepMaxBuffer` raises that. What it sets for a workspace goes into the user's settings, as there are no others here.
+- Panels of extensions show trees only. Those with web pages, views inside the Explorer, drag and drop and checkboxes are missing.
 - ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
-  `vscode` module (side panels, suggestions, language servers, web pages), and to be tried.
+  `vscode` module (suggestions, language servers, web pages), and to be tried.
 - Missing from Node's modules: web servers, Brotli, encryption, worker threads and native add-ons. A program that an allowed extension starts
   on purpose to outlive it (`detached`) goes on after the app ends, as with Node.
 - Auto Rename Tag can miss a letter when they come about 60 ms apart or closer: its server waits 20 ms, and it ignores

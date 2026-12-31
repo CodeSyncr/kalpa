@@ -26,7 +26,8 @@ pub enum Tab { Claude(Entity<Claude>), Editor(Entity<Editor>), Image(PathBuf), D
 #[derive(Default)]
 pub struct Group { pub tabs: Vec<Tab>, pub at: usize, scroll: ScrollHandle }
 #[derive(Clone, Copy, PartialEq)]
-pub enum Side { Files, Search, Git, Debug, Extensions }
+pub enum Side { Files, Search, Git, Debug, Extensions, /// A panel of an extension, by its name.
+    Plugin(&'static str) }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pane { Problems, Output, Debug, Terminal }
 #[derive(Clone, Copy, PartialEq)]
@@ -61,7 +62,8 @@ pub struct Workspace {
     terms: Vec<Entity<Terminal>>, term: usize,
     pub debug: crate::debug::Debug,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
-    pub palette: Option<Palette>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
+    pub palette: Option<Palette>, /// What was chosen in a list where several can be.
+    pub ticked: Option<Vec<usize>>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
     servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     pub keeper: crate::recover::Keeper, pub keys_page: Option<crate::shortcuts::Page>, pub task_state: crate::tasks::Tasks,
     pub plugins: crate::plugins::Plugins, pub toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
@@ -126,7 +128,7 @@ impl Workspace {
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
             git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
-            terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), plugins: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -297,7 +299,7 @@ impl Workspace {
     pub fn editor(&self) -> Option<Entity<Editor>> { match self.tab()? { Tab::Editor(e) => Some(e.clone()), Tab::Diff(d) => Some(d.right.clone()), _ => None } }
     pub fn editors(&self) -> Vec<Entity<Editor>> { self.groups.iter().flat_map(|g| g.tabs.iter()).filter_map(|t| match t { Tab::Editor(e) => Some(e.clone()), _ => None }).collect() }
     pub fn tab_path(&self, t: &Tab, cx: &App) -> Option<PathBuf> { match t { Tab::Editor(e) => e.read(cx).buf.borrow().path.clone(), Tab::Image(p) => Some(p.clone()), _ => None } }
-    fn tab_name(&self, t: &Tab, cx: &App) -> String { match t { Tab::Editor(e) => { let b = e.read(cx).buf.clone(); let b = b.borrow(); b.path.as_ref().map(|p| name_of(p)).unwrap_or_else(|| { let first = b.line_text(0); let t = first.trim(); if t.is_empty() { "Untitled".into() } else { t.chars().take(28).collect() } }) } Tab::Claude(c) => { let t = &c.read(cx).title; if t.is_empty() { "Claude Code".into() } else { t.chars().take(28).collect() } } Tab::Image(p) => name_of(p), Tab::Diff(d) => d.title.clone(), Tab::Welcome => "Welcome".into(), Tab::Settings => "Settings".into(), Tab::Keys => "Keyboard Shortcuts".into(), Tab::Extension(f) => f.name.clone() } }
+    fn tab_name(&self, t: &Tab, cx: &App) -> String { match t { Tab::Editor(e) => { let b = e.read(cx).buf.clone(); let b = b.borrow(); b.path.as_ref().map(|p| name_of(p)).or(b.name.clone()).unwrap_or_else(|| { let first = b.line_text(0); let t = first.trim(); if t.is_empty() { "Untitled".into() } else { t.chars().take(28).collect() } }) } Tab::Claude(c) => { let t = &c.read(cx).title; if t.is_empty() { "Claude Code".into() } else { t.chars().take(28).collect() } } Tab::Image(p) => name_of(p), Tab::Diff(d) => d.title.clone(), Tab::Welcome => "Welcome".into(), Tab::Settings => "Settings".into(), Tab::Keys => "Keyboard Shortcuts".into(), Tab::Extension(f) => f.name.clone() } }
     fn dirty(&self, t: &Tab, cx: &App) -> bool { matches!(t, Tab::Editor(e) if e.read(cx).buf.borrow().dirty()) }
     /// Tabs that haven't been looked at lately give up their colours, which come back when they are shown.
     fn slim(&mut self, cx: &mut Context<Self>) {
@@ -655,10 +657,12 @@ impl Workspace {
         if stay { return; }
         cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(if bad { 9 } else { 5 })).await; let _ = this.update(cx, |w, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }); }).detach();
     }
+    pub fn side_width(&self) -> f32 { self.side_w }
     pub fn show_side(&mut self, s: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.side_open && self.side == s && s != Side::Search { self.side_open = false; self.focus_tab(window, cx); }
-        else { self.side = s; self.side_open = true; let f = match s { Side::Search => Some(&self.query), Side::Extensions => Some(&self.ext_query), Side::Git => Some(&self.commit), Side::Files | Side::Debug => None }; if let Some(f) = f { let seed = if s == Side::Search { self.editor().map(|e| e.read(cx).selected()).filter(|t| !t.is_empty() && !t.contains('\n')) } else { None }; let f = f.clone(); f.update(cx, |f, cx| { if let Some(t) = seed { f.set_text(&t, cx); } }); window.focus(&f.read(cx).focus.clone(), cx); } }
+        else { self.side = s; self.side_open = true; let f = match s { Side::Search => Some(&self.query), Side::Extensions => Some(&self.ext_query), Side::Git => Some(&self.commit), Side::Files | Side::Debug | Side::Plugin(_) => None }; if let Some(f) = f { let seed = if s == Side::Search { self.editor().map(|e| e.read(cx).selected()).filter(|t| !t.is_empty() && !t.contains('\n')) } else { None }; let f = f.clone(); f.update(cx, |f, cx| { if let Some(t) = seed { f.set_text(&t, cx); } }); window.focus(&f.read(cx).focus.clone(), cx); } }
         if s == Side::Git { self.refresh_git(cx); }
+        if let Side::Plugin(id) = s && self.side_open { self.wake_shelf(id, window, cx); }
         if s == Side::Extensions { self.look_at_installed(cx); cx.background_spawn(async { extensions::tidy() }).detach(); }
         cx.notify();
     }
@@ -728,6 +732,9 @@ impl Workspace {
             Out::Terminal(what) => if let Some(b) = crate::claude::program() { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
             Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
             Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
+            Out::Fork(s) => { let n = w.make_claude(true, window, cx); n.update(cx, |n, cx| n.turn_into(s.clone(), false, cx)); w.show_beside(n, window, cx); }
+            Out::Rewind(v) => w.rewind_claude(c, v, cx),
+            Out::Rewound => { w.check_disk(cx); w.refresh_tree(cx); w.refresh_git(cx); w.drop_claude_diff(window, cx); }
             Out::Undo(v) => w.undo_claude(c.clone(), v.clone(), window, cx),
             Out::Say(t) => w.toast(t.clone(), false, cx),
             Out::Name(id, name) => {
@@ -753,6 +760,12 @@ impl Workspace {
         let _ = window; cx.notify();
     }
     /// A conversation in a tab: a new one, or a past one unless it is open already.
+    /// Puts files back as they were at a message, unless that would lose what isn't saved.
+    fn rewind_claude(&mut self, c: &Entity<Claude>, v: &[PathBuf], cx: &mut Context<Self>) {
+        let busy = self.editors().iter().find_map(|e| { let b = e.read(cx).buf.borrow(); b.path.clone().filter(|p| b.dirty() && v.contains(p)) });
+        if let Some(p) = busy { return self.toast(format!("{} has changes you haven't saved. Save or undo those first.", name_of(&p)), true, cx); }
+        c.update(cx, |c, cx| c.restore_files(cx));
+    }
     pub fn claude_tab(&mut self, t: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((id, _)) = &t {
             let at = self.groups.iter().enumerate().find_map(|(g, x)| x.tabs.iter().position(|t| matches!(t, Tab::Claude(c) if c.read(cx).session.as_deref() == Some(id))).map(|i| (g, i)));
@@ -761,6 +774,9 @@ impl Workspace {
         }
         let c = self.make_claude(true, window, cx);
         if let Some((id, title)) = t { c.update(cx, |c, cx| c.reopen(id, title, cx)); }
+        self.show_beside(c, window, cx);
+    }
+    fn show_beside(&mut self, c: Entity<Claude>, window: &mut Window, cx: &mut Context<Self>) {
         // Next to the files, so that both can be seen.
         let full = self.groups.iter().any(|g| g.tabs.iter().any(|t| !matches!(t, Tab::Welcome)));
         if self.groups.len() == 1 && full { self.groups.push(Group::default()); }
@@ -852,6 +868,7 @@ if all.is_empty() { return; }
                 div().id(("act", i)).group("act").relative().size(px(48.)).flex().items_center().justify_center().child(icon(ic, 23., if on { u.act_fg } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg)))
                     .when(s == Side::Git && n > 0, |d| d.child(badge(n, u).absolute().right(px(6.)).bottom(px(8.)))).tooltip(tip(t)).on_click(cx.listener(move |w, _, window, cx| w.show_side(s, window, cx)))
             }))
+            .children(self.shelf_icons(u, cx))
             .child(div().flex_1())
             .child(div().id("claude").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("claude", 22., if self.right_open { u.accent } else { u.act_dim }).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Claude Code (⌥⌘B)")).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); if on && let Some(c) = &w.claude { c.clone().update(cx, |c, cx| c.focus(window, cx)); } })))
             .child(div().id("gear").group("act").size(px(48.)).flex().items_center().justify_center().child(icon("settings-gear", 22., u.act_dim).group_hover("act", |s| s.text_color(u.act_fg))).tooltip(tip("Settings (⌘,)")).on_click(cx.listener(|w, _, window, cx| w.show(Tab::Settings, window, cx))))
@@ -1088,7 +1105,9 @@ impl Render for Workspace {
         self.side_s.to(if self.side_open { self.side_w } else { 0. });
         self.panel_s.to(if self.panel_open { self.panel_h } else { 0. });
         self.right_s.to(if self.right_open { self.right_w } else { 0. });
-        self.rail.to(self.side as usize as f32);
+        // A panel can go away while it is open.
+        if self.rail_at(cx).is_none() { self.side = Side::Files; }
+        self.rail.to(self.rail_at(cx).unwrap_or(0) as f32);
         let held = self.grip.is_some();
         for s in [&mut self.side_s, &mut self.panel_s, &mut self.right_s, &mut self.rail] { if !motion || held { let t = s.target; s.jump(t); } else if s.step() { window.request_animation_frame(); } }
         let (sw, ph, rw) = (self.side_s.value.max(0.), self.panel_s.value.max(0.), self.right_s.value.max(0.));

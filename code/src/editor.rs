@@ -221,6 +221,9 @@ impl Editor {
         self.select(vec![Sel::new(r.start, r.end)], cx);
         self.follow = Some(true);
     }
+    /// Puts the cursors where an extension wants them. The view stays unless `show_line` follows.
+    pub fn select_all_of(&mut self, v: Vec<Sel>, cx: &mut Context<Self>) { self.select(v, cx); }
+    pub fn show_line(&mut self, line: usize, cx: &mut Context<Self>) { self.reveal_line(line); if self.cursor().0 == line { self.follow = Some(true); } cx.notify(); }
     fn reveal_line(&mut self, line: usize) {
         let hide: Vec<usize> = self.folds.iter().copied().filter(|f| line > *f && line <= self.fold_end(*f)).collect();
         for f in hide { self.folds.remove(&f); self.fold_gen += 1; }

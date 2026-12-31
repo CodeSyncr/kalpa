@@ -73,9 +73,9 @@ impl Claude {
         let Some(m) = self.msgs.get(i) else { return div().into_any_element() };
         let body = match m {
             Msg::Ask(a) => return match a.answer { Some(w) if a.tool == "AskUserQuestion" && w == "Answered" => div().pl(px(36.)).pr(px(SIDE)).py(px(5.)).child(div().flex().flex_col().gap(px(3.)).px(px(10.)).py(px(7.)).rounded(px(8.)).border_1().border_color(l.line).children(a.picks.iter().map(|(q, p)| div().child(div().text_color(l.mute).child(SharedString::from(q.clone()))).child(SharedString::from(p.join(", ")))))).into_any_element(), _ => div().into_any_element() },
-            Msg::User(t, pics) => div().w_full().px(px(SIDE)).pt(px(if i == 0 { 24. } else { 18. })).pb(px(14.)).flex().justify_end().child(div().max_w(relative(0.85)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(8.)).rounded(px(12.)).bg(l.bubble).text_color(l.bright)
+            Msg::User(t, pics, id) => { let can = id.is_some(); div().w_full().px(px(SIDE)).pt(px(if i == 0 { 24. } else { 18. })).pb(px(14.)).flex().justify_end().items_start().gap(px(2.)).group("said").when(can, |d| d.child(div().id(("back", i)).flex_none().mt(px(6.)).p(px(4.)).rounded(px(4.)).cursor_pointer().opacity(0.).group_hover("said", |s| s.opacity(1.)).hover(|s| s.bg(l.tint)).child(icon("discard", 15., l.mute)).tooltip(tip("Fork or rewind")).on_click(cx.listener(move |c, e: &ClickEvent, window, cx| c.back_menu(i, e.position(), window, cx))))).child(div().min_w_0().max_w(relative(0.85)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(8.)).rounded(px(12.)).bg(l.bubble).text_color(l.bright)
                 .when(!pics.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.)).children(pics.iter().map(|p| img(p.clone()).max_h(px(110.)).max_w(px(220.)).rounded(px(6.)).object_fit(ObjectFit::ScaleDown)))))
-                .when(!t.is_empty(), |d| d.child(SharedString::from(t.clone())))),
+                .when(!t.is_empty(), |d| d.child(SharedString::from(t.clone())))) }
             Msg::Text(b, _) => div().w_full().px(px(SIDE)).pt(px(if i > 0 && self.is_step(i - 1) { 14. } else { 6. })).pb(px(14.)).child(markdown::view(i, b, cx)),
             Msg::Thought { text, open, took, .. } => {
                 let (open, some) = (*open, !text.trim().is_empty());
@@ -87,7 +87,7 @@ impl Claude {
             Msg::Tool { id, name, input, result, error, open, .. } => self.tool(i, id, name, input, result.as_deref(), *error, *open, &u, cx),
         };
         let body = div().w_full().child(body).on_mouse_down(MouseButton::Right, cx.listener(move |c, e: &MouseDownEvent, window, cx| {
-            let text = match c.msgs.get(i) { Some(Msg::User(t, _) | Msg::Text(_, t) | Msg::Note(t, _)) => t.clone(), Some(Msg::Thought { text, .. }) => text.clone(), Some(Msg::Tool { result: Some(r), .. }) => r.clone(), _ => return };
+            let text = match c.msgs.get(i) { Some(Msg::User(t, ..) | Msg::Text(_, t) | Msg::Note(t, _)) => t.clone(), Some(Msg::Thought { text, .. }) => text.clone(), Some(Msg::Tool { result: Some(r), .. }) => r.clone(), _ => return };
             cx.stop_propagation();
             crate::menu::show(e.position, crate::menu::Items::default().copy("Copy Message", text), window, cx);
         }));
@@ -224,6 +224,47 @@ impl Claude {
             })).child(div().id("instead").flex().items_center().gap(px(6.)).px(px(6.)).min_h(px(28.)).py(px(4.)).mt(px(3.)).rounded(px(6.)).bg(l.code).child(number(count + 1)).child(div().flex_1().min_w_0().child(self.instead.clone())))).into_any_element())
     }
 
+    /// What can be done with a message of one's own.
+    fn back_menu(&mut self, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let run = |f: fn(&mut Self, usize, &mut Context<Self>)| { let me = me.clone(); move |_: &mut crate::workspace::Workspace, window: &mut Window, cx: &mut Context<crate::workspace::Workspace>| { let _ = me.update(cx, |c, cx| { f(c, i, cx); if c.turn.is_some() { c.focus(window, cx); } }); } };
+        crate::menu::show(at, crate::menu::Items::default()
+            .add("Fork Session from Here", run(|c, i, cx| c.fork_at(i, cx)))
+            .add("Rewind Code to Here…", run(|c, i, cx| c.turn_to(i, Back::Code, cx)))
+            .add("Fork Session and Rewind Code…", run(|c, i, cx| c.turn_to(i, Back::ForkAndCode, cx)))
+            .add("Rewind Session to Here…", run(|c, i, cx| c.turn_to(i, Back::Session, cx))), window, cx);
+    }
+    /// The question whether to go back to a message, and what that changes.
+    fn turn_card(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.turn.as_ref()?;
+        let l = look(u, self.tab);
+        let title = match t.how { Back::Code => "Rewind code", Back::ForkAndCode => "Fork and rewind", Back::Session => "Rewind" };
+        let quote = if t.seed.text.is_empty() { "Picture".into() } else { t.seed.text.replace('\n', " ") };
+        let files = t.how != Back::Session || t.part != Part::Talk;
+        let s = |n: u64| if n == 1 { "" } else { "s" };
+        let note = |x: String| div().text_size(px(12.)).line_height(px(17.)).text_color(l.mute).child(SharedString::from(x));
+        let ready = t.ready();
+        Some(div().track_focus(&self.ask_focus).on_key_down(cx.listener(|c, e: &KeyDownEvent, window, cx| { let m = e.keystroke.modifiers; if c.ask_focus.is_focused(window) && !m.platform && !m.control && !m.alt { cx.stop_propagation(); c.turn_key(&e.keystroke.key, cx) } }))
+            .mx(px(SIDE)).mb(px(8.)).p(px(12.)).rounded(px(12.)).bg(l.card).border_1().border_color(l.edge).shadow_md().flex().flex_col().gap(px(8.))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(l.bright).child(title))
+            .child(div().truncate().text_color(l.mute).child(SharedString::from(format!("To before “{quote}”"))))
+            .when(t.found.is_none(), |d| d.child(note("Looking at the files…".into())))
+            .when(t.how == Back::Session && t.found.is_some(), |d| d.child(div().flex().flex_col().gap(px(2.)).children(t.parts().into_iter().enumerate().map(|(n, p)| { let on = p == t.part;
+                div().id(("part-of", n)).flex().items_center().gap(px(8.)).px(px(6.)).py(px(4.)).rounded(px(6.)).cursor_pointer().when(on, |d| d.bg(l.tint)).hover(|s| s.bg(l.tint)).child(div().flex_none().w(px(18.)).text_center().text_color(l.mute).child((n + 1).to_string())).child(icon(if on { "circle-filled" } else { "circle-large" }, 16., if on { clay() } else { l.mute })).child(p.name())
+                    .on_click(cx.listener(move |c, _, _, cx| { if let Some(t) = &mut c.turn { t.part = p; } cx.notify(); })) }))))
+            .children(t.found.as_ref().filter(|_| files || !t.code()).map(|f| match f {
+                Ok(f) if f.files.is_empty() => note("Claude's edit tools haven't changed any files since. What its shell commands changed isn't tracked.".into()).into_any_element(),
+                Ok(f) => div().flex().flex_col().gap(px(3.)).child(note(format!("Takes out {} line{} and puts back {} in {} file{}:", f.del, s(f.del), f.add, f.files.len(), s(f.files.len() as u64))))
+                    .child(div().id("back-files").max_h(px(110.)).overflow_y_scroll().px(px(9.)).py(px(6.)).rounded(px(6.)).bg(l.code).children(f.files.iter().map(|p| div().truncate().text_size(px(12.)).child(SharedString::from(p.strip_prefix(&self.cwd).unwrap_or(p).display().to_string())))))
+                    .child(note("Your own changes to these files since then go too. What shell commands changed stays.".into()))
+                    .when(f.lost > 0, |d| d.child(note(format!("{} file{} can't be restored, because no copy was kept.", f.lost, s(f.lost))).text_color(u.warn))).into_any_element(),
+                Err(e) => note(format!("The files can't be restored: {e}")).into_any_element(),
+            }))
+            .when(t.how == Back::ForkAndCode || t.how == Back::Session && t.part != Part::Code, |d| d.child(note(if t.how == Back::Session { "Your next message starts the rewound session, and this one goes to the archive." } else { "The copy opens in a new tab. This session stays as it is." }.into())))
+            .child(div().flex().gap(px(7.)).child(text_button("back-go", if t.doing { "Restoring…" } else if t.how == Back::ForkAndCode { "Fork and rewind" } else { "Rewind" }, true, u).when(!ready, |d| d.opacity(0.4)).on_click(cx.listener(|c, _, _, cx| c.go_back(cx))))
+                .child(text_button("back-no", "Cancel", false, u).on_click(cx.listener(|c, _, window, cx| { c.drop_turn(cx); c.focus(window, cx); })))).into_any_element())
+    }
+
     /// What Claude changed in this conversation: a line that opens into the list of files.
     fn review_strip(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let v = self.review();
@@ -355,6 +396,7 @@ impl Claude {
                 let item = match p {
                     Pop::Models | Pop::Modes => item.py(px(4.)).when(p == Pop::Modes, |d| d.items_start().child(div().pt(px(1.)).child(pic(e.icon, 16., u.side_fg))))
                         .map(|d| if matches!(e.act, Do::More) { d.gap(px(5.)).text_color(l.mute).child(SharedString::from(e.label)).child(icon("chevron-down", 12., l.mute)) } else { d.child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).text_color(l.bright).child(SharedString::from(e.label))).when(!e.detail.is_empty(), |d| d.child(dim(e.detail).line_height(px(16.))))) }),
+                    Pop::Rewind => item.child(div().flex_1().min_w_0().truncate().child(SharedString::from(e.label))),
                     Pop::Sessions => item.when(matches!(e.act, Do::Away), |d| d.text_color(l.mute)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(e.label))).child(dim(e.detail).flex_none()),
                     Pop::Files => item.child(if e.icon == "file" { icons::file_icon(cx, &e.label, None).into_any_element() } else { icon(e.icon, 14., l.mute).into_any_element() }).child(div().flex_none().max_w(relative(0.6)).truncate().child(SharedString::from(e.label))).child(dim(e.detail).flex_1().min_w_0().truncate()),
                     _ => match e.icon {
@@ -421,7 +463,7 @@ impl Render for Claude {
         let u = ui(cx);
         let l = look(&u, self.tab);
         // A question takes the keyboard if this conversation had it and nothing is half written, and gives it back.
-        if std::mem::take(&mut self.grab) && self.has_focus(window, cx) && self.input.read(cx).text().is_empty() {
+        if std::mem::take(&mut self.grab) && self.has_focus(window, cx) && (self.input.read(cx).text().is_empty() || self.ask_focus.is_focused(window)) {
             let me = cx.weak_entity();
             window.defer(cx, move |window, cx| { let _ = me.update(cx, |c, cx| c.focus(window, cx)); });
         }
@@ -457,7 +499,7 @@ impl Render for Claude {
                 .child(head("past", "history", "Past sessions").on_click(cx.listener(|c, _, window, cx| c.open_pop(Pop::Sessions, window, cx))))
                 .child(head("beside", "split-horizontal", "New session in a tab beside (⇧⌘Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(Out::Tab(None))))).child(head("new", "add", "New session").on_click(cx.listener(|c, _, w, cx| c.fresh(w, cx)))))
             .child(middle)
-            .child(div().flex_none().w_full().max_w(px(WIDE)).mx_auto().children(self.review_strip(&u, cx)).children(self.ask_card(&u, cx)).child(div().relative().px(px(SIDE)).children(over).children(self.talk_strip(&u, cx)).child(div().rounded(px(12.)).border_1().border_color(if lit { l.mute.opacity(0.45) } else { l.edge }).bg(l.card)
+            .child(div().flex_none().w_full().max_w(px(WIDE)).mx_auto().children(self.review_strip(&u, cx)).children(self.ask_card(&u, cx)).children(self.turn_card(&u, cx)).child(div().relative().px(px(SIDE)).children(over).children(self.talk_strip(&u, cx)).child(div().rounded(px(12.)).border_1().border_color(if lit { l.mute.opacity(0.45) } else { l.edge }).bg(l.card)
                 .when(!self.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(6.)).px(px(11.)).pt(px(10.)).children(self.images.iter().enumerate().map(|(i, p)| div().id(("pic", i)).group("pic").relative().rounded(px(6.)).border_1().border_color(l.edge).overflow_hidden().child(img(p.clone()).h(px(48.)).max_w(px(120.)).object_fit(ObjectFit::ScaleDown)).child(div().id("x").absolute().top(px(2.)).right(px(2.)).rounded_full().bg(u.widget).opacity(0.).group_hover("pic", |s| s.opacity(1.)).child(icon("close", 12., u.text)).on_click(cx.listener(move |c, _, _, cx| { c.images.remove(i); cx.notify(); })))))))
                 .child(div().px(px(11.)).pt(px(11.)).pb(px(7.)).child(self.input.clone()))
                 .child(div().flex().items_center().gap(px(1.)).px(px(5.)).pb(px(5.)).text_size(px(11.5))

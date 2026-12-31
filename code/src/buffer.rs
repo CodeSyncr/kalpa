@@ -45,6 +45,8 @@ impl Cut {
 pub struct Buffer {
     pub rope: Rope,
     pub path: Option<PathBuf>,
+    /// What it is called while it isn't a file.
+    pub name: Option<String>,
     /// Goes up with every change; a state that undo returns to gets its old number back in `state`.
     pub version: u64,
     state: u64,
@@ -90,7 +92,7 @@ impl Buffer {
         let crlf = text.contains("\r\n");
         let rope = if crlf { Rope::from_str(&text.replace("\r\n", "\n")) } else { Rope::from_str(text) };
         let long = text.split('\n').any(|l| l.len() > LONG);
-        Buffer { long, breaks: vec![], layers: vec![], log: Default::default(), forgot: 0, rope, path: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
+        Buffer { long, breaks: vec![], layers: vec![], log: Default::default(), forgot: 0, rope, path: None, name: None, version: 0, state: 0, saved: 0, next_state: 1, mtime: None, crlf, bom, undo: vec![], redo: vec![], syntax: None, lang: "text".into() }
     }
     pub fn dirty(&self) -> bool { self.state != self.saved }
     pub fn mark_saved(&mut self) {
