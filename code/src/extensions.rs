@@ -48,7 +48,9 @@ fn id_of(m: &Value) -> String { format!("{}.{}", m["publisher"].as_str().unwrap_
 /// Extensions whose code has been tried here, and runs.
 const TRIED: &[&str] = &["oderwat.indent-rainbow", "wayou.vscode-todo-highlight", "dzhavat.bracket-pair-toggler"];
 /// The same for those that change files, start programs or use the network. They only run once someone allowed it.
-const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree", crate::tailwind::ID];
+const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree", crate::tailwind::ID, crate::eslint::ID];
+#[cfg(test)]
+pub fn tried() -> Vec<String> { TRIED.iter().chain(TRIED_OPEN).map(|t| t.to_lowercase()).collect() }
 /// Whether an extension needs to be allowed before it runs.
 pub fn needs_leave(id: &str) -> bool { TRIED_OPEN.iter().any(|t| t.eq_ignore_ascii_case(id)) }
 /// What was answered for each extension that asked, by its name.
@@ -71,6 +73,7 @@ pub fn support(id: &str, manifest: &Value) -> Support {
         return Support::Server(bin, crate::tools::find(bin).is_some());
     }
     if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) || needs_leave(id) { return Support::Runs; }
+    if crate::kit::is_kit(manifest) { return Support::Data; }
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match (code, data) { (false, _) => Support::Data, (true, true) => Support::Partly, _ => Support::Code }
@@ -79,6 +82,7 @@ pub fn support(id: &str, manifest: &Value) -> Support {
 /// Whether it is worth installing here. Colours and snippets still work when their extension also has code,
 /// but for anything else the code is the point.
 pub fn supported(id: &str, m: &Value) -> bool {
+    if crate::kit::is_kit(m) { return true; }
     let has = |kinds: &[&str]| kinds.iter().any(|k| m["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));
     match support(id, m) {
         Support::Server(..) | Support::Runs => true,
@@ -92,6 +96,7 @@ pub fn supported(id: &str, m: &Value) -> bool {
 #[derive(Clone, Default)]
 pub struct Facts { pub ok: Option<bool>, pub icon: Option<PathBuf> }
 pub fn look(f: &Found) -> Facts {
+    if crate::library::known(&f.id).is_some() { return Facts { ok: Some(true), icon: None }; }
     Facts { icon: f.icon.as_ref().and_then(|u| picture(u, ICON).ok()).map(|p| p.0), ok: manifest(f).ok().map(|m| supported(&f.id, &m)) }
 }
 pub fn look_installed(e: &Extension) -> Facts {
@@ -104,6 +109,7 @@ pub fn look_installed(e: &Extension) -> Facts {
 pub struct Details { pub categories: Vec<String>, pub license: String, pub repo: Option<String>, pub updated: String, pub rating: Option<f64>, pub downloads: u64, pub readme: Vec<Piece>, pub pictures: HashMap<String, (PathBuf, f32, f32)>, pub failed: bool }
 fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect() }
 pub fn details(id: &str) -> anyhow::Result<Details> {
+    if crate::library::ours(id) { return crate::library::details(id); }
     let (ns, name) = id.split_once('.').filter(|_| safe_id(id)).ok_or_else(|| anyhow::anyhow!("a bad name"))?;
     let v: Value = serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/{ns}/{name}"), 4 << 20)?)?;
     let repo = v["repository"].as_str().unwrap_or("");
@@ -164,8 +170,18 @@ pub fn scan() -> Installed {
     Installed(v)
 }
 
+/// Endings of files that the highlighter has colours for, but doesn't know by itself.
+const ENDINGS: &[(&str, &str)] = &[
+    ("dart", "dart"), ("hcl", "hcl"), ("prisma", "prisma"), ("graphql gql", "graphql"), ("ex exs", "elixir"), ("zig zon", "zig"), ("nim nims", "nim"), ("scala sc sbt", "scala"), ("astro", "astro"), ("proto", "proto"), ("sol", "solidity"), ("ml mli", "ocaml"),
+    ("rkt", "racket"), ("cr", "crystal"), ("v", "v"), ("wgsl", "wgsl"), ("glsl vert frag", "glsl"), ("nix", "nix"), ("gradle groovy", "groovy"), ("tex sty cls", "latex"), ("bib", "bibtex"), ("csv", "csv"), ("mdx", "mdx"), ("feature", "gherkin"), ("pas", "pascal"), ("cbl cob", "cobol"),
+    ("asm s", "asm"), ("cljs cljc", "clojure"), ("coffee", "coffee"), ("jsonl ndjson", "jsonl"), ("json5", "json5"), ("rst", "rst"), ("twig", "twig"), ("liquid", "liquid"), ("erb", "erb"), ("haml", "haml"), ("pug", "pug"), ("sass", "sass"), ("postcss pcss", "postcss"), ("cmake", "cmake"),
+    ("bicep", "bicep"), ("gleam", "gleam"), ("fish", "fish"), ("vb", "vb"), ("cue", "cue"), ("jsonnet libsonnet", "jsonnet"), ("templ", "templ"), ("m", "objective-c"), ("mm", "objective-cpp"), ("ada adb ads", "ada"), ("d", "d"), ("elm", "elm"), ("purs", "purescript"), ("reg", "reg"),
+    ("el", "emacs-lisp"), ("scm ss", "scheme"), ("pl pm", "perl"), ("r R", "r"), ("diff patch", "diff"), ("ini", "ini"), ("log", "log"), ("mermaid mmd", "mermaid"), ("razor cshtml", "razor"), ("odin", "odin"), ("luau", "luau"), ("move", "move"), ("hx", "haxe"), ("raku", "raku"),
+    ("sv svh", "system-verilog"), ("vhd vhdl", "vhdl"), ("wat", "wasm"), ("cypher", "cypher"), ("kdl", "kdl"), ("plist", "xml"),
+];
 /// Teaches the highlighter the grammars that installed extensions bring.
 pub fn load_grammars(set: &Installed, hl: &irosashi::Highlighter) {
+    for (ends, lang) in ENDINGS { for e in ends.split(' ') { if hl.detect_language(&format!("a.{e}")).is_none() { hl.register_extension(e, lang); } } }
     for e in set.0.iter().filter(|e| !e.builtin) {
         for g in e.contrib("grammars") {
             let (Some(path), Some(lang)) = (g["path"].as_str(), g["language"].as_str()) else { continue };
@@ -185,10 +201,10 @@ pub struct Found { pub id: String, pub name: String, pub publisher: String, pub 
 const REGISTRY: &str = "https://open-vsx.org";
 const MAX_VSIX: u64 = 200 << 20;
 
-fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> { fetch_with(url, limit, |_| {}) }
+pub fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> { fetch_with(url, limit, |_| {}) }
 /// Says how much has come so far as it goes.
 pub fn fetch_with(url: &str, limit: u64, so_far: impl Fn(usize)) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(url.starts_with("https://"), "not a secure address");
+    anyhow::ensure!(url.starts_with("https://") || cfg!(any(test, feature = "shot")) && url.starts_with("http://127.0.0.1:"), "not a secure address");
     // A host can have an address that never answers, and macOS would wait on it for over a minute.
     let ask = || ureq::get(url).config().timeout_connect(Some(std::time::Duration::from_secs(8))).build().header("User-Agent", "Kalpa-Code").call();
     let mut r = ask().or_else(|e| if matches!(e, ureq::Error::StatusCode(_)) { Err(e) } else { ask().or_else(|_| ask()) })?;
@@ -200,7 +216,19 @@ pub fn fetch_with(url: &str, limit: u64, so_far: impl Fn(usize)) -> anyhow::Resu
     Ok(v)
 }
 
+/// What fits in Kalpa's own library, and then what the marketplace has. Either will do if the other can't be reached.
 pub fn search(query: &str) -> anyhow::Result<Vec<Found>> {
+    let (mut own, rest) = std::thread::scope(|s| { let own = s.spawn(|| crate::library::search(query)); let rest = search_registry(query); (own.join().unwrap_or_default(), rest) });
+    match rest { Ok(v) => own.extend(v.into_iter().filter(|f| !crate::library::ours(&f.id))), Err(e) if own.is_empty() => return Err(e), Err(_) => {} }
+    Ok(own)
+}
+/// One by its name.
+pub fn find(id: &str) -> anyhow::Result<Found> {
+    if crate::library::ours(id) { return crate::library::find(id); }
+    let (ns, name) = id.split_once('.').filter(|_| safe_id(id)).ok_or_else(|| anyhow::anyhow!("a bad name"))?;
+    found(&serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/{ns}/{name}"), 4 << 20)?)?).ok_or_else(|| anyhow::anyhow!("there is no {id}"))
+}
+fn search_registry(query: &str) -> anyhow::Result<Vec<Found>> {
     let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let v: Value = serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/-/search?query={q}&size=30&sortBy=relevance"), 8 << 20)?)?;
     Ok(v["extensions"].as_array().into_iter().flatten().filter_map(found).collect())
@@ -215,7 +243,7 @@ fn found(x: &Value) -> Option<Found> {
 pub fn manifest(f: &Found) -> anyhow::Result<Value> {
     Ok(serde_json::from_slice(&irosashi::jsonc_to_json(&fetch(&f.manifest_url, 4 << 20)?))?)
 }
-pub fn install(f: &Found) -> anyhow::Result<String> { unpack(&fetch(&f.download, MAX_VSIX)?) }
+pub fn install(f: &Found) -> anyhow::Result<String> { if crate::library::ours(&f.id) { return crate::library::install(&f.id); } unpack(&fetch(&f.download, MAX_VSIX)?) }
 
 /// Unpacks a .vsix (a zip) beside the others, then moves it into place.
 pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
@@ -246,6 +274,8 @@ pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
         let to = dir().join(&id);
         if to.exists() { std::fs::remove_dir_all(&to)?; }
         std::fs::rename(&tmp, to)?;
+        // Only the library says that its own came from it, once this is done.
+        crate::kit::trust(&id, None);
         Ok(id)
     })();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -258,6 +288,7 @@ pub fn uninstall(e: &Extension) -> std::io::Result<()> {
     if e.builtin || !e.dir.starts_with(dir()) { return Ok(()); }
     // Put in again, it asks again.
     set_leave(&e.id(), None);
+    crate::kit::trust(&e.id(), None);
     std::fs::remove_dir_all(&e.dir)
 }
 
@@ -290,6 +321,16 @@ fn copy_parts(from: &Path, to: &Path, code: bool, depth: u8) -> std::io::Result<
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn endings_have_colours() {
+        let hl = irosashi::Highlighter::new().unwrap();
+        load_grammars(&Installed(vec![]), &hl);
+        for (ends, lang) in ENDINGS { for e in ends.split(' ') {
+            assert!(hl.detect_language(&format!("a.{e}")).is_some(), "{e}");
+            assert!(hl.languages().iter().any(|l| **l == **lang), "{lang}");
+        } }
+        assert_eq!(hl.detect_language("a.dart").as_deref(), Some("dart"));
+    }
     #[test]
     fn unpack_keeps_data_and_refuses_escapes() {
         let home = std::env::temp_dir().join(format!("kalpa-code-test-{}", std::process::id()));

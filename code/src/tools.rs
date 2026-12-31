@@ -38,6 +38,10 @@ pub const TOOLS: &[Tool] = &[
 
 const ARM: bool = cfg!(target_arch = "aarch64");
 impl Tool {
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(name: &'static str, about: &'static str, mb: u32, version: &'static str, arm: Pkg, intel: Pkg, bin: (&'static str, &'static str)) -> Tool { Tool { name, about, mb, version, arm, intel, bin } }
+    /// Where it is, if it was fetched.
+    pub fn here(&self) -> Option<PathBuf> { Some(self.own()).filter(|p| p.is_file()) }
     fn dir(&self) -> PathBuf { config::data_dir().join("tools").join(format!("{}-{}", self.name, self.version)) }
     fn own(&self) -> PathBuf { self.dir().join(if ARM { self.bin.0 } else { self.bin.1 }) }
 }
@@ -46,6 +50,7 @@ impl Tool {
 pub fn find(name: &str) -> Option<PathBuf> {
     // A Delve built for Intel can't debug on Apple silicon, so there the app's own comes first.
     if name == "dlv" && ARM && let Some(p) = TOOLS.iter().find(|t| t.name == name).map(Tool::own).filter(|p| p.is_file()) { return Some(p); }
+    if let Some(p) = crate::kit::find(name) { return Some(p); }
     // `tsc` on the PATH may be an old TypeScript that runs on Node, so only the app's own will do.
     let there = if matches!(name, "typescript" | "debugpy") { None } else { config::which(name) };
     there.or_else(|| TOOLS.iter().find(|t| t.name == name).map(Tool::own).filter(|p| p.is_file()))
@@ -53,7 +58,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
 /// The tools a language could use that aren't here.
 pub fn missing(lang: &str) -> Vec<&'static Tool> {
     if !cfg!(target_os = "macos") { return vec![]; }
-    crate::lsp::servers_for(lang).iter().filter(|s| find(s.0).is_none()).filter_map(|s| TOOLS.iter().find(|t| t.name == s.0)).collect()
+    crate::lsp::servers_for(lang).iter().filter(|s| find(s.0).is_none()).filter_map(|s| TOOLS.iter().find(|t| t.name == s.0).or_else(|| crate::kit::fetched().into_iter().find(|t| t.name == s.0))).collect()
 }
 
 /// Downloads a tool, checks it, and puts it in place in one step.
@@ -68,7 +73,7 @@ pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
     for f in dir.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() { if f.file_name().to_string_lossy().starts_with(&part) { let _ = std::fs::remove_dir_all(f.path()); } }
     std::fs::create_dir_all(&tmp)?;
     let done = (|| {
-        unpack(&bytes, url.ends_with(".zip") || url.ends_with(".whl"), &tmp)?;
+        unpack(&bytes, url, t.name, &tmp)?;
         let bin = tmp.join(if ARM { t.bin.0 } else { t.bin.1 });
         anyhow::ensure!(bin.is_file(), "the download has no {}", t.name);
         #[cfg(unix)]
@@ -85,9 +90,13 @@ fn check(bytes: &[u8], sum: &str) -> anyhow::Result<()> {
     anyhow::ensure!(got == sum, "the download isn't the file that was expected");
     Ok(())
 }
-/// Both refuse entries that would land outside `to`.
-fn unpack(bytes: &[u8], zip: bool, to: &Path) -> anyhow::Result<()> {
-    if zip { zip::ZipArchive::new(Cursor::new(bytes))?.extract(to)?; } else { tar::Archive::new(flate2::read::GzDecoder::new(bytes)).unpack(to)?; }
+/// Archives refuse entries that would land outside `to`. Anything else is the program itself, packed or not.
+fn unpack(bytes: &[u8], url: &str, name: &str, to: &Path) -> anyhow::Result<()> {
+    let is = |ends: &[&str]| ends.iter().any(|e| url.ends_with(e));
+    let gz = flate2::read::GzDecoder::new(bytes);
+    if is(&[".zip", ".whl"]) { zip::ZipArchive::new(Cursor::new(bytes))?.extract(to)?; }
+    else if is(&[".tar.gz", ".tgz"]) { tar::Archive::new(gz).unpack(to)?; }
+    else { let mut f = std::fs::File::create(to.join(name))?; if is(&[".gz"]) { std::io::copy(&mut { gz }, &mut f)?; } else { std::io::Write::write_all(&mut f, bytes)?; } }
     Ok(())
 }
 

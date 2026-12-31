@@ -179,7 +179,7 @@ impl Helper {
 }
 
 /// The installed extensions that have code which runs here.
-pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs && e.id() != crate::tailwind::ID).cloned().collect() }
+pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs && ![crate::tailwind::ID, crate::eslint::ID].contains(&&*e.id())).cloned().collect() }
 /// Things that come from the helper with more rights have numbers from here on.
 const FREE: u64 = 1 << 40;
 fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
@@ -199,6 +199,7 @@ static COMMANDS: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(vec![]);
 pub fn commands() -> Vec<(&'static str, &'static str)> { COMMANDS.lock().unwrap().clone() }
 /// Looks for commands in what is installed. Says whether they are others than before.
 pub fn learn(set: &Installed) -> bool {
+    crate::kit::learn(set);
     let mut v = vec![];
     for e in running(set) { for c in e.contrib("commands") {
         let (Some(id), Some(t)) = (c["command"].as_str(), c["title"].as_str().or(c["title"]["value"].as_str())) else { continue };
@@ -241,6 +242,8 @@ impl Workspace {
     /// Looks at what is installed, and starts or restarts the helper if other extensions with code are there now.
     pub fn plugins_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wind_turned(cx);
+        self.lint_turned(cx);
+        self.kits_turned(cx);
         let all = cx.global::<Installed>();
         self.plugins.seen = all.0.as_ptr() as usize;
         let set: Vec<String> = running(all).iter().map(|e| format!("{} {} {}", e.id(), e.text("version"), extensions::needs_leave(&e.id()) && extensions::leave(&e.id()) == Some(true))).collect();
@@ -326,6 +329,8 @@ impl Workspace {
         for (id, then) in std::mem::take(&mut self.plugins.leave) {
             if extensions::leave(&id) != Some(true) { continue; }
             if id == crate::tailwind::ID { self.wind_turned(cx); continue; }
+            if crate::kit::asks(&id) { self.kits_turned(cx); continue; }
+            if id == crate::eslint::ID { self.lint_turned(cx); continue; }
             // The helper knows its extensions from its start.
             self.end_plugins(true, cx);
             self.look_at_offer(cx);

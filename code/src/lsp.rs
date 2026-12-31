@@ -7,12 +7,17 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, io::{BufRead, BufReader, 
 #[derive(Clone, Debug)]
 pub struct Diag { pub start: (usize, usize), pub end: (usize, usize), pub severity: u64, pub message: String, pub source: String, /// The server it came from, and its own words, which that server needs to offer fixes.
     pub by: &'static str, pub raw: Arc<Value> }
-pub enum Note { Diagnostics(&'static str, PathBuf, Vec<Diag>), Edit(Value), Status(&'static str, String), Gone(&'static str) }
+pub enum Note { Diagnostics(&'static str, PathBuf, Vec<Diag>), Edit(Value), Status(&'static str, String), /// Which program ended.
+    Gone(u64), /// A page to show.
+    Open(String), /// Something the user should know, said once.
+    Trouble(String), /// What it said about files may not be true any more.
+    AskAgain }
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
 enum Out { Ready(std::sync::mpsc::Sender<Value>), Waiting(std::sync::mpsc::Sender<Value>, Vec<Value>) }
 
-pub struct Server { pub name: &'static str, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, /// The version of each open file that it has.
+pub struct Server { pub name: &'static str, /// No other has it, even one of the same name.
+    pub id: u64, out: Arc<Mutex<Out>>, pending: Pending, next: Cell<i64>, /// The version of each open file that it has.
     told: RefCell<HashMap<PathBuf, u64>>, child: Mutex<Child>, loading: Arc<AtomicBool>, caps: Arc<Mutex<Value>> }
 
 /// Stands in for a result when the server dropped the question because something changed under it.
@@ -43,11 +48,14 @@ pub fn servers_for(lang: &str) -> &'static [Spec] {
         "html" => &[("superhtml", &["lsp"], "html")],
         "toml" => &[("taplo", &["lsp", "stdio"], "toml")],
         "haskell" => &[("haskell-language-server-wrapper", &["--lsp"], "haskell")],
-        _ => &[],
+        l => crate::kit::servers(l),
     }
 }
 /// Answers a server that asks for its settings.
-fn settings(name: &str, section: &str) -> Value {
+fn settings(name: &str, item: &Value) -> Value {
+    if name == crate::eslint::NAME { return crate::eslint::settings(item); }
+    let section = item["section"].as_str().unwrap_or("");
+    if let Some(v) = crate::kit::settings(name, section) { return v; }
     if name == crate::tailwind::NAME { return crate::tailwind::settings(section); }
     // Rename a thing where it is defined too, and not just give it another name in this file.
     if name == "typescript" && matches!(section, "js/ts" | "typescript" | "javascript") { return json!({"preferences":{"useAliasesForRenames":false}}); }
@@ -61,6 +69,7 @@ pub fn minds(name: &str, p: &Path) -> bool {
     let Some(e) = p.extension().and_then(|e| e.to_str()).filter(|e| !e.bytes().all(|b| b.is_ascii_digit())) else { return true };
     match name {
         crate::tailwind::NAME => crate::tailwind::minds(p),
+        crate::eslint::NAME => crate::eslint::minds(p),
         "gopls" => matches!(e, "go" | "mod" | "sum" | "work" | "s" | "h" | "c"),
         "rust-analyzer" => matches!(e, "rs" | "toml" | "lock"),
         "typescript" => matches!(e, "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "json"),
@@ -69,7 +78,7 @@ pub fn minds(name: &str, p: &Path) -> bool {
     }
 }
 /// Says what is wrong only when asked. The others say it by themselves.
-pub fn asks_for_errors(name: &str) -> bool { name == "typescript" }
+pub fn asks_for_errors(name: &str) -> bool { name == "typescript" || name == crate::eslint::NAME }
 
 /// Whether typing `c` after `before` should open suggestions. Not after every `:`, or Enter behind `def f():` would take one.
 pub fn opens(lang: &str, before: Option<char>, c: char) -> bool {
@@ -79,6 +88,8 @@ pub fn opens(lang: &str, before: Option<char>, c: char) -> bool {
         "typescript" | "javascript" => matches!(c, '.' | '"' | '\'' | '/' | '@'),
         "typescriptreact" | "javascriptreact" => matches!(c, '.' | '"' | '\'' | '/' | '@' | '<'),
         "python" => c == '.',
+        // Where a link goes: `[a](`, `[a](#` and `[[`.
+        "markdown" => matches!((before, c), (Some(']'), '(') | (Some('('), '#') | (Some('['), '[')),
         "lua" => matches!(c, '.' | ':'),
         "c" | "cpp" => c == '.' || c == ':' && before == Some(':') || c == '>' && before == Some('-'),
         _ => c == '.' || c == ':' && before == Some(':'),
@@ -140,6 +151,8 @@ impl Server {
         Self::start_as(name, c, root, notes)
     }
     pub fn start_as(name: &'static str, mut program: std::process::Command, root: &Path, notes: mpsc::UnboundedSender<Note>) -> anyhow::Result<Rc<Server>> {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = LAST.fetch_add(1, Ordering::Relaxed);
         let mut child = program.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         crate::output::say("Language servers", &format!("{name} started for {}", root.display()));
         let stderr = child.stderr.take().unwrap();
@@ -160,7 +173,7 @@ impl Server {
               "workspace":{"configuration":true,"workspaceFolders":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true},"executeCommand":{}},"window":{"workDoneProgress":true},"experimental":{"serverStatusNotification":true}},
             // rust-analyzer: get ready before the first question, hold less, and add brackets to calls without
             // filling in argument names, since there is no Tab from one to the next.
-            "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":true,"numThreads":2},"lru":{"capacity":64},"completion":{"callable":{"snippets":"add_parentheses"}}}) } else { Value::Null }
+            "initializationOptions": if name == "rust-analyzer" { json!({"cachePriming":{"enable":true,"numThreads":2},"lru":{"capacity":64},"completion":{"callable":{"snippets":"add_parentheses"}}}) } else { crate::kit::init(name) }
         }}));
         let out = Arc::new(Mutex::new(Out::Waiting(tx.clone(), vec![])));
         let pending: Pending = Default::default();
@@ -189,8 +202,10 @@ impl Server {
                         if let Some(s) = id.as_i64().and_then(|i| p.lock().unwrap().remove(&i)) { let _ = s.send(if dropped(&m) { ASK_AGAIN.into() } else { m["result"].clone() }); }
                     }
                     (Some(q), Some(id)) => {
-                        let result = if q == "workspace/configuration" { m["params"]["items"].as_array().into_iter().flatten().map(|i| settings(name, i["section"].as_str().unwrap_or(""))).collect() }
-                            else if q == "workspace/applyEdit" { let _ = notes.unbounded_send(Note::Edit(m["params"]["edit"].clone())); json!({"applied":true}) } else { Value::Null };
+                        let result = if q == "workspace/configuration" { m["params"]["items"].as_array().into_iter().flatten().map(|i| settings(name, i)).collect() }
+                            else if q == "workspace/applyEdit" { let _ = notes.unbounded_send(Note::Edit(m["params"]["edit"].clone())); json!({"applied":true}) }
+                            else if name == crate::eslint::NAME && q.starts_with("eslint/") { if let Some(n) = crate::eslint::hears(q, &m["params"]) { let _ = notes.unbounded_send(n); } json!({}) }
+                            else { if q == "workspace/diagnostic/refresh" { let _ = notes.unbounded_send(Note::AskAgain); } Value::Null };
                         let _ = tx.send(json!({"jsonrpc":"2.0","id":id,"result":result}));
                     }
                     (Some("textDocument/publishDiagnostics"), _) => if let Some(path) = m["params"]["uri"].as_str().and_then(from_uri) {
@@ -205,15 +220,16 @@ impl Server {
                         let _ = notes.unbounded_send(Note::Status(name, doing.last().map(|d| d.1.clone()).unwrap_or_default()));
                     }
                     (Some("window/logMessage" | "window/showMessage"), _) => crate::output::say("Language servers", &format!("[{name}] {}", m["params"]["message"].as_str().unwrap_or(""))),
+                    (Some(q), None) if name == crate::eslint::NAME && q.starts_with("eslint/") => if let Some(n) = crate::eslint::hears(q, &m["params"]) { let _ = notes.unbounded_send(n); },
                     (Some("experimental/serverStatus"), _) => busy.store(m["params"]["quiescent"] == false, Ordering::Relaxed),
                     _ => {}
                 }
             }
             p.lock().unwrap().clear();
             crate::output::say("Language servers", &format!("{name} stopped"));
-            let _ = notes.unbounded_send(Note::Gone(name));
+            let _ = notes.unbounded_send(Note::Gone(id));
         });
-        Ok(Rc::new(Server { name, out, pending, next: Cell::new(1), told: Default::default(), child: Mutex::new(child), loading, caps }))
+        Ok(Rc::new(Server { name, id, out, pending, next: Cell::new(1), told: Default::default(), child: Mutex::new(child), loading, caps }))
     }
     /// Whether a version of an open file is one it wasn't told of yet. From now on it was.
     pub fn news(&self, p: &Path, version: u64) -> bool { self.told.borrow_mut().insert(p.into(), version) != Some(version) }

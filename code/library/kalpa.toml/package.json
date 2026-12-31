@@ -1,0 +1,36 @@
+{
+  "name": "toml",
+  "publisher": "kalpa",
+  "displayName": "TOML",
+  "description": "Errors, formatting and checks for TOML files such as Cargo.toml, from Taplo",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": {
+    "kalpa": "1"
+  },
+  "kalpa": {
+    "tools": [
+      {
+        "name": "taplo",
+        "about": "TOML",
+        "mb": 5,
+        "version": "0.10.0",
+        "arm": {
+          "url": "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-darwin-aarch64.gz",
+          "sha256": "713734314c3e71894b9e77513c5349835eefbd52908445a0d73b0c7dc469347d",
+          "bin": "taplo"
+        },
+        "intel": {
+          "url": "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-darwin-x86_64.gz",
+          "sha256": "898122cde3a0b1cd1cbc2d52d3624f23338218c91b5ddb71518236a4c2c10ef2",
+          "bin": "taplo"
+        }
+      }
+    ]
+  }
+}

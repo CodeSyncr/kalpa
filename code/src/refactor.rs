@@ -67,6 +67,7 @@ impl Workspace {
     /// Tells the language servers what became of files that other programs changed.
     pub fn tell_servers(&mut self, v: &[(PathBuf, Fate)], cx: &mut Context<Self>) {
         self.wind_files(v, cx);
+        self.lint_files(v, cx);
         let mut ask = false;
         for s in self.running() {
             // One that may be new may also have been there before, and hold something else now. Said in this order, it is taken as both.
@@ -225,7 +226,9 @@ impl Workspace {
     /// it, so every tab that shows is asked about.
     pub fn pull_errors(&mut self, cx: &mut Context<Self>) {
         let mut shown: Vec<(Rc<Server>, PathBuf)> = vec![];
-        for g in &self.groups { if let Some(Tab::Editor(e)) = g.tabs.get(g.at) { let r = e.read(cx); if let Some((s, p)) = r.server.clone().filter(|s| lsp::asks_for_errors(s.name)).zip(r.buf.borrow().path.clone()) && !shown.iter().any(|x| x.1 == p) { shown.push((s, p)); } } }
+        // ESLint can be told to wait until a file is saved.
+        let late = Settings::get(cx).str(crate::eslint::WHEN, "onType") == "onSave";
+        for g in &self.groups { if let Some(Tab::Editor(e)) = g.tabs.get(g.at) { let r = e.read(cx); let b = r.buf.borrow(); let Some(p) = b.path.clone() else { continue }; for s in r.servers().filter(|s| lsp::asks_for_errors(s.name)) { if s.name == crate::eslint::NAME && late && b.dirty() || shown.iter().any(|x| x.1 == p && Rc::ptr_eq(&x.0, &s)) { continue; } shown.push((s, p.clone())); } } }
         for (s, p) in shown {
             cx.spawn(async move |this, cx| {
                 for _ in 0..3 {

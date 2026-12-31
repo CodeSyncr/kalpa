@@ -1,0 +1,82 @@
+{
+  "name": "terraform",
+  "publisher": "kalpa",
+  "displayName": "Terraform",
+  "description": "Suggestions, errors and navigation for Terraform files, from HashiCorp",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": {
+    "kalpa": "1"
+  },
+  "kalpa": {
+    "servers": [
+      {
+        "name": "terraform-ls",
+        "run": [
+          "terraform-ls",
+          "serve"
+        ],
+        "languages": [
+          "terraform"
+        ],
+        "marks": [
+          ".terraform"
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "terraform-ls",
+        "about": "Terraform",
+        "mb": 34,
+        "version": "0.39.1",
+        "arm": {
+          "url": "https://releases.hashicorp.com/terraform-ls/0.39.1/terraform-ls_0.39.1_darwin_arm64.zip",
+          "sha256": "07748aa989fc3b9f6e4538ff83bc2e607ebc20c7587ce6556ae555d631e70b1b",
+          "bin": "terraform-ls"
+        },
+        "intel": {
+          "url": "https://releases.hashicorp.com/terraform-ls/0.39.1/terraform-ls_0.39.1_darwin_amd64.zip",
+          "sha256": "25814afdbec9163de4ad8db58960195b9fc65ddc5405a5df7163bbdbd08b5325",
+          "bin": "terraform-ls"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "title": "Terraform: Init",
+        "run": [
+          "terraform",
+          "init"
+        ],
+        "marks": [
+          "main.tf"
+        ]
+      },
+      {
+        "title": "Terraform: Validate",
+        "run": [
+          "terraform",
+          "validate"
+        ],
+        "marks": [
+          "main.tf"
+        ]
+      },
+      {
+        "title": "Terraform: Plan",
+        "run": [
+          "terraform",
+          "plan"
+        ],
+        "marks": [
+          "main.tf"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>Kalpa Code: a code editor for the Mac, and its extensions</title>
+<meta name="description" content="Kalpa's own code editor, written in Rust, with Claude Code built in. Download it and see which languages and extensions it has.">
+</head>
+<body>
+<a class="skip" href="#extensions">Skip to the extensions</a>
+<header class="grid top">
+  <h1>Kalpa Code</h1>
+  <div class="lead">
+    <p class="big">A code editor for the Mac, written in Rust, with Claude Code built in.</p>
+    {{with .App}}<p><a class="action" href="/code/v1/files/{{.Disk.SHA256}}/{{.Disk.File}}">Download for Mac</a></p>
+    <p class="small">Version {{.Version}}, {{mb .Disk.Size}}. For Macs with {{chip .DiskFor}} and macOS 13 or later.</p>
+    <p class="small">Apple hasn't checked this app, so macOS stops it the first time. Open System Settings, then Privacy &amp; Security, and choose Open Anyway.</p>
+    {{else}}<p>There is no download yet.</p>{{end}}
+  </div>
+</header>
+<main>
+<section class="grid library" id="extensions" aria-labelledby="ext">
+  <h2 id="ext">Extensions we make</h2>
+  {{if .Extensions}}<p class="intro">They bring a language's own tools into the editor. Install one here or from the Extensions panel in the app, which keeps them up to date.</p>
+  <ul class="rows">{{range .Extensions}}
+    <li><a href="/code/extensions/{{.ID}}"><strong>{{.Name}}</strong><span>{{.About}}</span></a></li>{{end}}
+  </ul>
+  {{else}}<p class="intro">None are published yet.</p>{{end}}
+</section>
+{{with .Tested}}<section class="grid tested" aria-labelledby="tested">
+  <h2 id="tested">From the VS Code world</h2>
+  <p class="intro">We ran each of these in Kalpa Code, without Node. Themes, icons and snippets from Open VSX work too.</p>
+  <ul class="names">{{range .}}
+    <li><a href="{{vsx .ID}}">{{.Name}}</a><span>{{.About}}</span></li>{{end}}
+  </ul>
+</section>{{end}}
+{{with .App}}{{if .Notes}}<section class="grid news" aria-labelledby="news">
+  <h2 id="news">New in {{.Version}}</h2>
+  <div class="notes"><ul>{{range .Notes}}<li>{{.}}</li>{{end}}</ul>
+  <p class="small"><time datetime="{{.Date}}">{{day .Date}}</time>. If you have Kalpa Code already, it offers you this version by itself.</p></div>
+</section>{{end}}{{end}}
+</main>
+{{template "foot"}}
+</body>
+</html>

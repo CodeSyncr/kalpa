@@ -556,30 +556,34 @@
   const isFile = p => [p, p + '.js', p + '.json', p + '.cjs', p + '.node'].find(p => host.kind(p) === 'file');
   const isFolder = p => { if (host.kind(p) !== 'folder') return; const m = packed(p)?.main; return m && (isFile(joined(`${p}/${m}`)) ?? isFile(joined(`${p}/${m}/index`))) || isFile(p + '/index'); };
   // What a package lets others have, by the first condition that fits.
-  const offered = (x, star) => typeof x === 'string' ? x.replaceAll('*', star) : Array.isArray(x) ? x.map(y => offered(y, star)).find(Boolean) : x ? Object.keys(x).filter(k => ['node', 'require', 'module-sync', 'default'].includes(k)).map(k => offered(x[k], star)).find(Boolean) : undefined;
-  const exported = (all, name) => {
+  const offered = (x, star, how) => typeof x === 'string' ? x.replaceAll('*', star) : Array.isArray(x) ? x.map(y => offered(y, star, how)).find(Boolean) : x ? Object.keys(x).filter(k => ['node', how, 'module-sync', 'default'].includes(k)).map(k => offered(x[k], star, how)).find(Boolean) : undefined;
+  const exported = (all, name, how) => {
     if (typeof all === 'string' || Array.isArray(all) || !Object.keys(all).some(k => k[0] === '.' || k[0] === '#')) all = { '.': all };
-    if (name in all) return offered(all[name], '');
+    if (name in all) return offered(all[name], '', how);
     let best, star;
     for (const k of Object.keys(all)) { const i = k.indexOf('*'); if (i >= 0 && name.startsWith(k.slice(0, i)) && name.endsWith(k.slice(i + 1)) && name.length >= k.length && (!best || i > best.indexOf('*'))) { best = k; star = name.slice(i, name.length - (k.length - i - 1)); } }
-    return best && offered(all[best], star);
+    return best && offered(all[best], star, how);
   };
-  // Finds a file the way `require` does in Node.
-  function resolve(name, dir) {
+  // Finds a file the way `require` does in Node, or `import`.
+  function resolve(name, dir, how = 'require') {
     if (name.startsWith('file:')) name = Uri.parse(name).fsPath;
     if (/^(\.\.?)?(\/|$)/.test(name)) { const p = name[0] === '/' ? name : joined(`${dir}/${name}`), f = (name.endsWith('/') ? undefined : isFile(p)) ?? isFolder(p); if (f) return f; }
-    else if (name[0] === '#') { for (let d = dir; d; d = d.slice(0, d.lastIndexOf('/'))) if (packed(d)?.imports) { const to = exported(packed(d).imports, name); if (to) return to[0] === '.' ? resolve(to, d) : resolve(to, dir); break; } }
+    else if (name[0] === '#') { for (let d = dir; d; d = d.slice(0, d.lastIndexOf('/'))) if (packed(d)?.imports) { const to = exported(packed(d).imports, name, how); if (to) return to[0] === '.' ? resolve(to, d) : resolve(to, dir, how); break; } }
     else {
       const cut = name.split('/'), base = cut.splice(0, name[0] === '@' ? 2 : 1).join('/'), rest = cut.join('/');
       for (let d = dir; ; d = d.slice(0, d.lastIndexOf('/'))) {
         const p = `${d}/node_modules/${base}`, own = packed(d)?.name === base && packed(d).exports ? d : host.kind(p) === 'folder' ? p : undefined, all = own && packed(own)?.exports;
-        if (all) { const to = exported(all, rest ? './' + rest : '.'), f = to && isFile(joined(`${own}/${to}`)); if (f) return f; throw Object.assign(new Error(`Package subpath './${rest}' is not defined by "exports" in ${own}/package.json`), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }); } else if (own) { const f = rest ? isFile(`${own}/${rest}`) ?? isFolder(`${own}/${rest}`) : isFolder(own); if (f) return f; }
+        if (all) { const to = exported(all, rest ? './' + rest : '.', how), f = to && isFile(joined(`${own}/${to}`)); if (f) return f; throw Object.assign(new Error(`Package subpath './${rest}' is not defined by "exports" in ${own}/package.json`), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }); } else if (own) { const f = rest ? isFile(`${own}/${rest}`) ?? isFolder(`${own}/${rest}`) : isFolder(own); if (f) return f; }
         if (!d) break;
       }
     }
     throw Object.assign(new Error(node ? `Cannot find module '${name}'` : name[0] === '.' ? `${joined(`${dir}/${name}`)} isn't there` : `It needs “${name}”, which isn't here`), { code: 'MODULE_NOT_FOUND' });
   }
   const folder = f => f.slice(0, f.lastIndexOf('/'));
+  // Whether a file is a module of the new kind, with `import` and `export`.
+  const isNew = f => { if (!node) return false; if (f.endsWith('.mjs')) return true; if (!f.endsWith('.js')) return false; for (let d = folder(f); d; d = folder(d)) { const p = packed(d); if (p) return p.type === 'module'; } return false; };
+  // What such a module gives to `require`.
+  const asOld = f => { const m = host.module(f); return 'module.exports' in m ? m['module.exports'] : 'default' in m && !('__esModule' in m) ? Object.assign(Object.create(null), m, { __esModule: true }) : m; };
   function asks(ext, from, m) {
     const require = name => {
       if (typeof name !== 'string') throw new TypeError('The "id" argument must be of type string');
@@ -608,6 +612,7 @@
       const code = other ? '' : host.source(file).replace(/^\uFEFF/, '');
       if (other) kind(m, file);
       else if (file.endsWith('.json')) m.exports = JSON.parse(code);
+      else if (isNew(file)) m.exports = asOld(file);
       else host.compile(file, code.replace(/^#!/, '//'))(...ext.own).call(m.exports, m.exports, require, m, file, folder(file));
     } catch (e) { ext.modules.delete(file); delete require.cache[file]; throw e; }
     m.loaded = true;
@@ -621,11 +626,11 @@
   Object.assign(modules, { Module: modules, createRequire, builtinModules: node?.names ?? [], isBuiltin: n => !!node?.has(n), _resolveFilename: (n, m) => node?.has(n) ? n : resolve(n, folder(m?.filename ?? '/')), _load: (n, m) => createRequire(m?.filename ?? '/')(n), _extensions: endings, _cache: Object.create(null), _pathCache: Object.create(null), _nodeModulePaths: d => above(d === '/' ? '' : d), wrapper: ['(function (exports, require, module, __filename, __dirname) { ', '\n});'], wrap: c => modules.wrapper[0] + c + modules.wrapper[1], findPackageJSON: () => undefined, register() {}, syncBuiltinESMExports() {}, enableCompileCache() {} });
   // What `import` finds. A file of the new kind is read as it is, and for any other there is a small one that hands on what it exports.
   if (node) {
-    const bare = n => n.startsWith('node:') ? n.slice(5) : n, isNew = f => { if (f.endsWith('.mjs')) return true; if (!f.endsWith('.js')) return false; for (let d = folder(f); d; d = folder(d)) { const p = packed(d); if (p) return p.type === 'module'; } return false; };
+    const bare = n => n.startsWith('node:') ? n.slice(5) : n;
     const parts = n => { const i = /^(file:|\.|\/)/.test(n) ? n.indexOf('?') : -1; return i < 0 ? [n, ''] : [n.slice(0, i), n.slice(i)]; };
     const plain = n => { const [f] = parts(n); return asks(main ?? running, '/')(f); };
     Object.defineProperty(globalThis, '__import', { value: {
-      resolve(base, name) { const [n, q] = parts(name); try { return node.has(n) ? `node:${bare(n)}` : resolve(n, folder(parts(base)[0])) + q; } catch (e) { if (e.code === 'MODULE_NOT_FOUND') e.code = 'ERR_MODULE_NOT_FOUND'; throw e; } },
+      resolve(base, name) { const [n, q] = parts(name); try { return node.has(n) ? `node:${bare(n)}` : resolve(n, folder(parts(base)[0]), 'import') + q; } catch (e) { if (e.code === 'MODULE_NOT_FOUND') e.code = 'ERR_MODULE_NOT_FOUND'; throw e; } },
       get: plain,
       code(name) {
         const [f] = parts(name);

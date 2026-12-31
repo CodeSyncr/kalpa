@@ -1,6 +1,6 @@
 # ADR-0048: Kalpa Code, a native code editor
 
-**Status:** Accepted · 2026-12-28 · JavaScript extensions added 2026-12-31
+**Status:** Accepted · 2026-12-28 · JavaScript extensions added 2026-12-31 · own library and updates added 2027-01-01
 
 ## Context
 
@@ -43,13 +43,31 @@ Node's own modules were written for this, in JavaScript (`code/assets/node.js`) 
 (`code/src/node.rs`): files, programs, sockets, web requests, streams, hashes, compression and so on. AWS's LLRT has many of them for
 QuickJS, but in a beta that needs an older engine and an async runtime. Where an extension starts Node itself, as those with a language
 server do, it gets this program in Node's place, with the same line for messages. Each module was compared with the real Node on
-the same scripts. In this list now: Auto Rename Tag, language server included, Todo Tree and Tailwind CSS IntelliSense. There may be 768 MB for these, as large
+the same scripts. In this list now: Auto Rename Tag, language server included, Todo Tree, Tailwind CSS IntelliSense and ESLint. There may be 768 MB for these, as large
 extensions need it.
 
 **Side panels of extensions are drawn by the app.** (`code/src/views.rs`) The helper keeps what the rows of a tree stand for, and sends
 the ones in sight as one flat list, only while someone looks at them. Clicks go back by a row's key. Icons, buttons and menus
 come from the manifest, with their conditions (`code/src/when.rs`). Extensions look for `rg` in VS Code's folder, so they get one: this
 program under that name, searching with ripgrep's own libraries (`code/src/rg.rs`). An option it doesn't have is refused by name.
+
+**ESLint runs the same way.** (`code/src/eslint.rs`) The server of its extension loads the project's own ESLint, plugins and configuration,
+which can be ES modules, so `require` loads those too. Its answers were compared with the real Node in projects with ESLint 8 and 9.
+
+**The library has extensions that are only data.** (`code/library/`, `code/src/kit.rs`) Dart, Flutter and others come with a language server
+and a debug adapter from their makers. Their VS Code extensions are mostly glue around those, tied to parts of VS Code that aren't here.
+So a manifest says which programs to run, with what, and what to offer in the palette. It can start programs, so it is
+trusted only when it came from the signed library; one from anywhere else asks first, as other extensions do. The names `kalpa.*` on
+Open VSX are not shown, so nobody can pass for the library.
+
+**What comes from Kalpa's server is signed, and the server isn't trusted.** (`code/src/library.rs`) `kalpa publish-code` writes two lists,
+of extensions and of the app, signed with Ed25519 like Kalpa's releases (ADR-0010) but with a key of their own. They name every file by
+its SHA-256. The public key is built into the app. A list that was changed counts as no list.
+
+**The app replaces itself.** (`code/src/update.rs`) Sparkle, the usual way on the Mac, is a framework as large as what is needed of it is
+small. The new version is unpacked beside the settings and checked while the old one runs. It then waits for the old one to end, takes
+its place, and starts again if that was asked. If anything fails the old one stays. Where the app can't be replaced, such as on
+the disk image, the download page opens instead.
 
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
@@ -163,8 +181,14 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 - Tailwind's server gives as many suggestions as with the real Node in four projects (versions 3 and 4). It can't load
   `@tailwindcss/oxide`, a native add-on, so it doesn't work out by itself which files belong to which stylesheet.
   A change in a file that a Tailwind config imports is seen after a restart.
+- Flutter was tried on macOS only, not on a phone, a simulator or the web. Terraform's own commands weren't tried, as it wasn't on the Mac. The library's
+  Lua, Markdown, Terraform and TOML servers hold 17 to 88 MB each.
+- The app is signed ad hoc, without a Developer ID. macOS blocks a copy that was downloaded in a browser until it is allowed in
+  System Settings, and may ask again for the microphone after an update.
+- A signed list has no date limit, so a server could go on showing an old one. The app never goes back to an older version for it.
 - Panels of extensions show trees only. Those with web pages, views inside the Explorer, drag and drop and checkboxes are missing.
-- ESLint, GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
+- ESLint's server holds about 140 MB in a small TypeScript project, and is idle after 2 seconds. An ESLint that is installed while the project is open is seen after "ESLint: Restart ESLint Server".
+- GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
   `vscode` module (suggestions, language servers, web pages), and to be tried.
 - Missing from Node's modules: web servers, Brotli, encryption, worker threads and native add-ons. A program that an allowed extension starts
   on purpose to outlive it (`detached`) goes on after the app ends, as with Node.

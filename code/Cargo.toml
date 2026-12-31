@@ -1,6 +1,6 @@
 [package]
 name = "kalpa-code"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Kalpa Code: Kalpa's own code editor, native Rust on the GPU (ADR-0048)"
@@ -34,6 +34,7 @@ hmac = "0.13"
 url = "2"
 similar = "2"
 base64 = "0.22"
+ring = "0.17"
 unicode-segmentation = "1"
 libc = "0.2"
 grep-regex = { version = "0.1", default-features = false }

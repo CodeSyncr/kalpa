@@ -31,13 +31,16 @@ fn answers(manifest: &Value, user: &Map<String, Value>) -> Value {
     all
 }
 
+/// Whether a project has a file that fits, without what packages bring and without reading for ever.
+pub fn any_file(root: &Path, mut fits: impl FnMut(&str, &Path) -> bool) -> bool {
+    ignore::WalkBuilder::new(root).max_depth(Some(7)).hidden(false).filter_entry(|e| e.file_name() != "node_modules" && e.file_name() != ".git").build().flatten().take(20_000).any(|e| e.file_type().is_some_and(|t| t.is_file()) && fits(&e.file_name().to_string_lossy(), e.path()))
+}
 /// Whether a project has Tailwind in it. The first sign is enough.
 pub fn uses(root: &Path) -> bool {
-    ignore::WalkBuilder::new(root).max_depth(Some(7)).filter_entry(|e| e.file_name() != "node_modules").build().flatten().take(20_000).any(|e| {
-        let (name, p) = (e.file_name().to_string_lossy(), e.path());
-        if !tells(p) || !e.file_type().is_some_and(|t| t.is_file()) { return false; }
+    any_file(root, |name, p| {
+        if !tells(p) { return false; }
         if name != "package.json" && name.starts_with("tailwind.") { return true; }
-        if e.metadata().map_or(true, |m| m.len() > 512 << 10) { return false; }
+        if std::fs::metadata(p).map_or(true, |m| m.len() > 512 << 10) { return false; }
         let Ok(t) = std::fs::read_to_string(p) else { return false };
         if name == "package.json" { t.contains("\"tailwindcss\"") || t.contains("\"@tailwindcss/") } else { ["\"tailwindcss", "'tailwindcss", "@tailwind "].iter().any(|s| t.contains(s)) }
     })

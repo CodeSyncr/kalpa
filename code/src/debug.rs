@@ -25,7 +25,8 @@ pub struct Debug {
     pub breaks: BTreeMap<PathBuf, Vec<Break>>, watches: Vec<Watch>, open: HashSet<String>, /// How much of a long list to show, once more was asked for.
     more: HashMap<String, usize>, shut: HashSet<&'static str>,
     choice: Option<String>, last: Option<Value>,
-    pub console: Entity<Editor>, pub line: Entity<Editor>, said: bool, waiting: String, flush: Option<Task<()>>, past: Vec<String>, at: usize, _subs: Vec<Subscription>,
+    pub console: Entity<Editor>, pub line: Entity<Editor>, said: bool, waiting: String, flush: Option<Task<()>>, past: Vec<String>, at: usize, _subs: Vec<Subscription>, /// What a save has set off, a moment later.
+    pub soon: Task<()>,
 }
 
 const AUTO: &str = "Automatic";
@@ -48,9 +49,12 @@ impl Debug {
             EdEvent::Up | EdEvent::Down => { let d = &mut w.debug; if d.past.is_empty() { return; } d.at = if matches!(e, EdEvent::Up) { d.at.saturating_sub(1) } else { (d.at + 1).min(d.past.len()) }; let t = d.past.get(d.at).cloned().unwrap_or_default(); f.update(cx, |f, cx| { f.set_text(&t, cx); let n = t.chars().count(); f.go_to_range(n..n, cx); }); }
             _ => {}
         });
-        Debug { session: None, starting: None, building: Default::default(), job: 0, post: None, breaks: Default::default(), watches: vec![], open: Default::default(), more: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub] }
+        Debug { session: None, starting: None, building: Default::default(), job: 0, post: None, breaks: Default::default(), watches: vec![], open: Default::default(), more: Default::default(), shut: Default::default(), choice: None, last: None, console, line, said: false, waiting: String::new(), flush: None, past: vec![], at: 0, _subs: vec![sub], soon: Task::ready(()) }
     }
     pub fn paused(&self) -> bool { self.session.as_ref().is_some_and(|s| s.state == State::Paused) }
+    /// The type of the running debugger, if it came from one of Kalpa's own extensions.
+    pub fn kit(&self) -> Option<&'static str> { self.session.as_ref().and_then(|s| if let dap::Kind::Kit(t) = s.kind { Some(t) } else { None }) }
+    pub fn ask_kit(&self, what: &str, v: Value) -> Option<impl Future<Output = Result<Value, String>> + use<>> { let s = self.session.as_ref().filter(|s| s.state != State::Starting && !s.ended)?; Some(s.client.ask(what, v)) }
     pub fn active(&self) -> bool { self.session.is_some() || self.starting.is_some() }
     pub fn save(&self) -> Value {
         json!({"breaks": self.breaks.iter().filter(|b| !b.1.is_empty()).map(|(p, v)| json!({"path": p, "at": v.iter().map(|b| json!({"line": b.line, "on": b.on, "cond": b.cond, "log": b.log})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
@@ -209,6 +213,16 @@ impl Workspace {
     }
     /// Runs the task the configuration asks for first, and then the program.
     fn debug_run(&mut self, c: Option<(PathBuf, Value)>, window: &mut Window, cx: &mut Context<Self>) {
+        // Kalpa's own extensions may know the project, and may need something chosen first.
+        let c = c.or_else(|| {
+            let (f, l, roots) = self.debug_file(cx);
+            let v = crate::kit::guess(f.as_deref().map(|f| (f, crate::theme::lang_id(&l))), &roots)?;
+            Some((roots.iter().find(|r| f.as_ref().is_some_and(|f| f.starts_with(r))).or(roots.first()).cloned().unwrap_or_else(|| v["cwd"].as_str().unwrap_or("/").into()), v))
+        });
+        if let Some(x) = &c {
+            let again = c.clone();
+            if self.kit_first(&x.1, Rc::new(move |w, window, cx| w.debug_run(again.clone(), window, cx)), window, cx) { return; }
+        }
         let want = c.as_ref().and_then(|c| Some((c.0.clone(), c.1["preLaunchTask"].as_str().filter(|t| !t.is_empty())?.to_string())));
         let Some((root, task)) = want else { return self.debug_launch(c, window, cx) };
         self.debug.job += 1;
@@ -275,7 +289,7 @@ impl Workspace {
                         let name = cfg["name"].as_str().unwrap_or("Program").to_string();
                         w.debug.last = Some(json!({"root": root, "config": cfg}));
                         let client = Arc::new(client);
-                        let init = client.ask("initialize", json!({"clientID": "kalpa-code", "clientName": "Kalpa Code", "adapterID": match kind { dap::Kind::Native => "lldb-dap", dap::Kind::Go => "go", dap::Kind::Python => "debugpy", dap::Kind::Js => "node" }, "locale": "en", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": true}));
+                        let init = client.ask("initialize", json!({"clientID": "kalpa-code", "clientName": "Kalpa Code", "adapterID": match kind { dap::Kind::Native => "lldb-dap", dap::Kind::Go => "go", dap::Kind::Python => "debugpy", dap::Kind::Js => "node", dap::Kind::Kit(t) => t }, "locale": "en", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true, "supportsRunInTerminalRequest": true}));
                         w.debug.session = Some(Session { id: job, client: client.clone(), name, state: State::Starting, caps: Value::Null, thread: 0, threads: vec![], frames: vec![], frame: 0, scopes: vec![], vars: Default::default(), reason: String::new(), ids: Default::default(), sent: Default::default(), kind, temp, turn: 0, ended: false, shown: false });
                         cx.notify();
                         Some((client, init, attach, args, kind))
@@ -316,15 +330,18 @@ impl Workspace {
         if let Some(s) = self.debug.session.take() {
             self.debug_say("Stopped.\n", cx);
             let (c, t) = (s.client, s.temp);
+            // An app on a phone is only closed by the adapter that opened it.
+            let ends = (matches!(s.kind, dap::Kind::Kit(_)) && s.caps["supportsTerminateRequest"] == true).then(|| c.ask("terminate", json!({})));
+            let late = cx.background_executor().timer(Duration::from_secs(4));
             // Waits for the debugger to go, then clears up what was built.
-            cx.background_spawn(async move { drop(c); if let Some(t) = t { let _ = std::fs::remove_dir_all(t); } }).detach();
+            cx.background_spawn(async move { if let Some(e) = ends { futures::future::select(Box::pin(e), Box::pin(late)).await; } drop(c); if let Some(t) = t { let _ = std::fs::remove_dir_all(t); } }).detach();
         }
         for w in &mut self.debug.watches { w.now = None; }
         self.mark_here(cx);
         cx.notify();
     }
     /// The app is quitting, so the program goes too.
-    pub fn debug_quit(&mut self) { if let Some(s) = self.debug.session.take() { drop(s.client); if let Some(t) = s.temp { let _ = std::fs::remove_dir_all(t); } } }
+    pub fn debug_quit(&mut self) { if let Some(s) = self.debug.session.take() { s.client.quick.store(true, std::sync::atomic::Ordering::Relaxed); drop(s.client); if let Some(t) = s.temp { let _ = std::fs::remove_dir_all(t); } } }
 
     // ---- while it runs ----
 
@@ -384,6 +401,14 @@ impl Workspace {
             "breakpoint" => { let k = &b["breakpoint"]; if k["verified"] == true && let Some((p, l)) = k["id"].as_i64().and_then(|i| s.ids.get(&i)).cloned() { self.mark_known(&p, &[(l, true)], cx); } }
             "exited" => { s.ended = true; let c = b["exitCode"].as_i64().unwrap_or(0); self.debug_say(&format!("The program ended with code {c}.\n"), cx); }
             "terminated" => { s.ended = true; self.debug_flush(cx); self.debug_stop_quietly(cx); }
+            // Flutter's tests end, and their adapter then waits for us.
+            e if let dap::Kind::Kit(t) = s.kind && crate::kit::over(t, e, &b) => {
+                let id = s.id;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    let _ = this.update(cx, |w, cx| if w.debug.session.as_ref().is_some_and(|s| s.id == id && s.state != State::Paused) { w.debug_say("The tests have ended.\n", cx); w.debug_flush(cx); w.debug_stop_quietly(cx); cx.notify(); });
+                }).detach();
+            }
             _ => {}
         }
         cx.notify();

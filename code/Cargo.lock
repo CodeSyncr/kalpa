@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "kalpa-code"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2921,6 +2921,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "polling",
  "regex",
+ "ring",
  "ropey",
  "rquickjs",
  "serde",

@@ -1,0 +1,1 @@
+TOML files such as `Cargo.toml` and `pyproject.toml` get errors as you type and formatting. They come from [Taplo](https://taplo.tamasfe.dev), which Kalpa Code offers to download the first time you open a TOML file.

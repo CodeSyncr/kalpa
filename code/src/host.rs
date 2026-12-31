@@ -83,6 +83,7 @@ impl Host {
             })?)?;
             host.set("fits", Function::new(cx.clone(), |g: String, p: String| globset::GlobBuilder::new(&g).literal_separator(true).build().is_ok_and(|g| g.compile_matcher().is_match(p)))?)?;
             host.set("compile", Function::new(cx.clone(), compile)?)?;
+            if free { host.set("module", Function::new(cx.clone(), module)?)?; }
             let mut o = EvalOptions::default();
             o.filename = Some("vscode.js".into());
             let made = cx.eval_with_options::<Function, _>(MODULE, o).and_then(|f| f.call::<_, Object>((host,)));
@@ -125,6 +126,13 @@ impl Host {
 
 fn told<'js>(m: &Object<'js>, name: &str, e: Value<'js>) {
     if let Err(e) = m.get::<_, Function>(name).and_then(|f| f.call::<_, ()>((e,))).catch(m.ctx()) { eprintln!("{name}: {e}"); }
+}
+/// A module of the new kind, for `require`. A small one imports it, so that it's the same one that `import` gives.
+fn module<'js>(cx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {
+    let (m, done) = rquickjs::Module::declare(cx.clone(), format!("kalpa:{file}"), format!("import * as all from {}; export {{ all }};", serde_json::Value::from(file.as_str())))?.eval()?;
+    if done.state() == rquickjs::promise::PromiseState::Pending { return Err(Exception::throw_message(&cx, &format!("{file} waits for something before it is ready, so require() can't load it"))); }
+    if let Some(r) = done.result::<Value>() { r?; }
+    m.get("all")
 }
 /// What `import` finds, which `vscode.js` works out.
 struct Import;

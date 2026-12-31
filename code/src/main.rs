@@ -1,5 +1,5 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod listen; mod lsp; mod markdown; mod menu; mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod voice; mod watch; mod views; mod when; mod workspace;
+mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod eslint; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod library; mod kit; mod listen; mod lsp; mod markdown; mod menu; mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod update; mod voice; mod watch; mod views; mod when; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -39,8 +39,8 @@ fn first_windows(paths: Vec<PathBuf>, cx: &mut App) {
         lost.retain(|l| { if l.files.is_empty() { recover::forget(&l.dir); } !l.files.is_empty() });
     } else if lost.is_empty() { open_window(vec![], cx); }
     for l in lost { open_with(l.roots.clone(), Some(l), cx); }
-    if let Some(p) = aside && let Some(w) = cx.windows().first().and_then(|w| w.downcast::<Workspace>()) {
-        let _ = w.update(cx, |w, _, cx| { w.toast(format!("Files that couldn't be opened again were set aside in {}", p.display()), true, cx); cx.reveal_path(&p); });
+    if let Some(p) = aside {
+        in_front(cx, move |w, _, cx| { w.toast(format!("Files that couldn't be opened again were set aside in {}", p.display()), true, cx); cx.reveal_path(&p); });
     }
 }
 fn with_window(cx: &mut App, paths: Vec<PathBuf>) {
@@ -51,13 +51,23 @@ fn with_window(cx: &mut App, paths: Vec<PathBuf>) {
         None => open_window(dirs.into_iter().chain(files).collect(), cx),
     }
 }
+/// `kalpacode://extension/kalpa.dart`, from a page of the library on the web.
+fn page_of(url: &str) -> Option<String> { let id = url.strip_prefix("kalpacode://extension/")?.trim_end_matches('/'); (id.len() < 200 && id.contains('.') && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).then(|| id.to_string()) }
+fn show_page(cx: &mut App, id: String) { in_front(cx, |w, window, cx| w.find_and_show(id, window, cx)); }
+/// Does something in the front window, once there is one: a new one takes a moment.
+fn in_front(cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
+    cx.spawn(async move |cx| for _ in 0..200 {
+        if let Some(h) = cx.update(|cx| cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<Workspace>())) { let _ = h.update(cx, f); return; }
+        cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+    }).detach();
+}
 fn path_of(url: &str) -> Option<PathBuf> { if url.starts_with("file://") { lsp::from_uri(url) } else { None } }
 
 pub fn app_keys() -> Vec<KeyBinding> { vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-m", Minimize, None), KeyBinding::new("ctrl-cmd-f", FullScreen, None)] }
 pub fn menus() -> Vec<Menu> {
     fn m(n: &'static str, a: impl Action) -> MenuItem { MenuItem::action(n, a) }
     vec![
-        Menu::new("Kalpa Code").items([m("About Kalpa Code", About), MenuItem::separator(), m("Settings…", OpenSettings), m("Keyboard Shortcuts…", OpenKeys), m("Color Theme…", PickTheme), m("Import from VS Code…", ImportVsCode), MenuItem::separator(), MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), m("Hide Kalpa Code", Hide), m("Hide Others", HideOthers), m("Show All", ShowAll), MenuItem::separator(), m("Quit Kalpa Code", Quit)]),
+        Menu::new("Kalpa Code").items([m("About Kalpa Code", About), m("Check for Updates…", CheckUpdates), MenuItem::separator(), m("Settings…", OpenSettings), m("Keyboard Shortcuts…", OpenKeys), m("Color Theme…", PickTheme), m("Import from VS Code…", ImportVsCode), MenuItem::separator(), MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), m("Hide Kalpa Code", Hide), m("Hide Others", HideOthers), m("Show All", ShowAll), MenuItem::separator(), m("Quit Kalpa Code", Quit)]),
         Menu::new("File").items([m("New File", NewFile), m("New Window", NewWindow), MenuItem::separator(), m("Open Folder…", OpenFolder), m("Open File…", OpenFile), m("Open Recent…", OpenRecent), m("Clone Repository…", GitClone), MenuItem::separator(), m("Add Folder to Workspace…", AddFolder), m("Save Workspace As…", SaveWorkspace), MenuItem::separator(), m("Save", Save), m("Save As…", SaveAs), m("Save All", SaveAll), MenuItem::separator(), m("Close Editor", CloseTab), m("Close Folder", CloseFolder), m("Close Window", CloseWindow)]),
         Menu::new("Edit").items([MenuItem::os_action("Undo", editor::Undo, OsAction::Undo), MenuItem::os_action("Redo", editor::Redo, OsAction::Redo), MenuItem::separator(), MenuItem::os_action("Cut", editor::Cut, OsAction::Cut), MenuItem::os_action("Copy", editor::Copy, OsAction::Copy), MenuItem::os_action("Paste", editor::Paste, OsAction::Paste), MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll), MenuItem::separator(), m("Find", editor::Find), m("Replace", editor::Replace), m("Find in Files", ShowSearch), MenuItem::separator(), m("Toggle Line Comment", editor::ToggleComment), m("Format Document", editor::FormatDoc)]),
         Menu::new("View").items([m("Command Palette…", Commands), MenuItem::separator(), m("Explorer", ShowExplorer), m("Search", ShowSearch), m("Source Control", ShowGit), m("Run and Debug", ShowRun), m("Extensions", ShowExtensions), m("Problems", ShowProblems), m("Output", ShowOutput), m("Debug Console", ShowDebug), MenuItem::separator(), m("Side Bar", ToggleSide), m("Panel", TogglePanel), m("Minimap", ToggleMap), m("Word Wrap", editor::WordWrap), m("Split Editor Right", SplitRight), MenuItem::separator(), m("Zoom In", ZoomIn), m("Zoom Out", ZoomOut), m("Reset Zoom", ZoomReset), m("Full Screen", FullScreen)]),
@@ -84,6 +94,7 @@ fn start(cx: &mut App) {
     extensions::load_grammars(&set, &hl);
     let s = Settings::load();
     let (theme, icons) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string());
+    kit::user(&s.map);
     cx.set_global(s);
     cx.set_global(theme::Lang(hl));
     plugins::learn(&set);
@@ -92,6 +103,7 @@ fn start(cx: &mut App) {
     theme::apply(cx, &theme);
     let f = icons::FileIcons::load(cx, &icons);
     cx.set_global(f);
+    update::start(cx);
     keys::apply(cx);
     cx.on_action(|_: &NewWindow, cx| open_window(vec![], cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -118,6 +130,7 @@ fn quit(cx: &mut App) {
 
 fn main() {
     if rg::wanted() { rg::run() }
+    if std::env::args_os().nth(1).is_some_and(|a| a == update::ARG) { update::run() }
     if std::env::args_os().nth(1).is_some_and(|a| a == host::ARG) { host::run() }
     if std::env::args_os().nth(1).is_some_and(|a| a == host::NODE) { host::script() }
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
@@ -130,10 +143,13 @@ fn main() {
         cx.spawn(async move |cx| {
             use futures::StreamExt;
             // Finder sends the files just after launch; wait for them, so there is one window and not two.
-            let mut first = paths;
-            if first.is_empty() { cx.background_executor().timer(std::time::Duration::from_millis(60)).await; while let Ok(u) = rx.try_recv() { first.extend(u.iter().filter_map(|u| path_of(u))); } }
-            cx.update(|cx| first_windows(first, cx));
-            while let Some(u) = rx.next().await { let p: Vec<PathBuf> = u.iter().filter_map(|u| path_of(u)).collect(); cx.update(|cx| with_window(cx, p)); }
+            let (mut first, mut pages) = (paths, vec![]);
+            if first.is_empty() { cx.background_executor().timer(std::time::Duration::from_millis(60)).await; while let Ok(u) = rx.try_recv() { first.extend(u.iter().filter_map(|u| path_of(u))); pages.extend(u.iter().filter_map(|u| page_of(u))); } }
+            cx.update(|cx| { first_windows(first, cx); for id in pages { show_page(cx, id); } });
+            while let Some(u) = rx.next().await {
+                let p: Vec<PathBuf> = u.iter().filter_map(|u| path_of(u)).collect();
+                cx.update(|cx| { with_window(cx, p); for id in u.iter().filter_map(|u| page_of(u)) { show_page(cx, id); } });
+            }
         }).detach();
         #[cfg(feature = "shot")] shot::run(cx);
         if !quiet() { cx.activate(true); }

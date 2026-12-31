@@ -61,3 +61,13 @@ Everything runs on one clock (`motion.js`) that stops when nothing moves, and on
 ## Before changing it
 
 Look at it at 320, 390, 1024, 1440 and 2560 pixels wide, at noon and at midnight, with the keyboard alone, with reduced motion, and without scripts. Text needs 4.5:1 against what is behind it at every hour: `inkOn` in `sky.js` picks the ink for the sky, and its worst is 4.7:1, just before sunrise.
+
+## The pages at /code
+
+Reading this as: the download page and extension library of a code editor, for developers checking whether it covers their language.
+Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+
+They are in `server/code/static`, with the faces, neutrals and amber of this page, and without its drawing, scripts and scroll effects:
+people come to look something up. The extensions are a list with hairlines because it is read by name, the ones from elsewhere are two
+plain columns because they matter less, and amber is only on Download and "Open in Kalpa Code". What they say comes
+from the signed lists, so a page never names something that can't be installed.

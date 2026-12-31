@@ -35,4 +35,4 @@ remote "cd $there && $list" | sort >"$tmp/there"
 [ -z "$(comm -23 "$tmp/all" "$tmp/there")" ] || { echo "send-updates.sh: not everything arrived; run it again" >&2; exit 1; }
 inside 'tar -cf - $(ls | grep -vx -e chunks -e releases)' | remote "set -e; cd $there; rm -rf .new; mkdir .new; tar -xf - --no-same-owner -C .new; cd .new; find . -type d -exec mkdir -p ../{} \;; find . -type f -exec mv {} ../{} \;; cd ..; rm -rf .new"
 echo "sent; the server now has:"
-remote "cd $there && ls -d */*/* | grep -v -e ^chunks -e ^releases; du -sh . | cut -f1"
+remote "cd $there && ls -d */*/* | grep -v -e ^chunks -e ^releases -e ^code; du -sh . | cut -f1"

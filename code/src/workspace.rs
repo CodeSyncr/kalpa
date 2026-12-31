@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf},
 
 actions!(kalpa, [GitHistory, GitStashes, FileHistory, GitStash, GitAmend, GitUndo, GitClone, ToggleBlame, ShowRun, DebugGo, DebugStop, DebugRestart, DebugPause, StepOver, StepInto, StepOut, ToggleBreak, PickLaunch, EditLaunch, NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
     ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, ClaudeTab, AskSelection,
-    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, InstallVsix, Welcome, About, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, RestartPlugins, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
+    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, RestartLint, InstallVsix, Welcome, About, CheckUpdates, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, RestartPlugins, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
 /// Runs the named task, or asks which.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = kalpa, no_json)]
@@ -58,13 +58,14 @@ pub struct Workspace {
     pub git: Option<git::Status>, pub colors: HashMap<PathBuf, char>, pub commit: Entity<Editor>, /// How many git commands are at work or wait for their turn.
     pub git_busy: usize, git_turn: Option<futures::channel::oneshot::Receiver<()>>, git_asking: Option<bool>, /// The folders that `git` is about. Until git has answered for them nothing is known.
     pub git_of: Option<Vec<PathBuf>>, pub past: crate::history::Past, pub after_commit: bool, bases: HashMap<PathBuf, Rc<str>>,
-    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
+    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub shelf: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
     terms: Vec<Entity<Terminal>>, term: usize,
     pub debug: crate::debug::Debug,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
     pub palette: Option<Palette>, /// What was chosen in a list where several can be.
     pub ticked: Option<Vec<usize>>, pub menu: Option<Menu>, output: Entity<Editor>, channel: usize, output_rev: (usize, u64), _output: Option<Task<()>>,
-    pub servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, pub wind: crate::tailwind::Wind, pub dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, pub notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
+    pub servers: HashMap<(&'static str, PathBuf), Rc<lsp::Server>>, pub wind: crate::tailwind::Wind, pub lint: crate::eslint::Lint, /// Servers that Kalpa's own extensions brought.
+    pub kits: HashSet<&'static str>, pub dead: HashSet<&'static str>, pub offer: Option<crate::refactor::Offer>, pub refused: HashSet<&'static str>, warm: HashSet<PathBuf>, pub notes: mpsc::UnboundedSender<lsp::Note>, pub diags: HashMap<PathBuf, Vec<lsp::Diag>>, said: HashMap<&'static str, String>,
     pub keeper: crate::recover::Keeper, pub keys_page: Option<crate::shortcuts::Page>, pub task_state: crate::tasks::Tasks,
     pub plugins: crate::plugins::Plugins, pub toasts: Vec<Toast>, toast_id: u64, comet: Entity<Comet>, big: Entity<Comet>, watcher: Option<notify::RecommendedWatcher>, watch_tx: mpsc::UnboundedSender<watch::Stir>,
     later: HashMap<EntityId, Task<()>>, shown: Vec<EntityId>, tidy: Option<Task<()>>, untitled: usize, _calm: Option<Task<()>>, _subs: Vec<Subscription>, tasks: Vec<Task<()>>,
@@ -127,8 +128,8 @@ impl Workspace {
             pane: Pane::Terminal, panel_open: false, panel_h: 250., panel_s: Spring::new(0., 24.), right_open: false, right_w: 380., right_s: Spring::new(0., 24.), grip: None,
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
-            git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
-            wind: Default::default(), terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
+            git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], shelf: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
+            wind: Default::default(), lint: Default::default(), kits: Default::default(), terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), plugins: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
         w.set_folders(dirs, window, cx);
@@ -428,6 +429,7 @@ impl Workspace {
         let path = e.read(cx).buf.borrow().path.clone();
         if let Some(p) = path.filter(|_| !as_new) {
             let format = Settings::get(cx).bool("editor.formatOnSave", false) && e.read(cx).servers().next().is_some();
+            let fix = e.read(cx).lint.is_some() && crate::eslint::on_save(&Settings::get(cx).map);
             // Someone else may have changed the file since it was read.
             let (dirty, known) = { let b = e.read(cx).buf.clone(); let b = b.borrow(); (b.dirty(), b.mtime) };
             let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
@@ -436,9 +438,10 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| if ask.await == Ok(0) { let _ = this.update_in(cx, |w, window, cx| { if w.write(&e, true, window, cx) && let Some(t) = then { t(w, window, cx) } }); }).detach();
                 return;
             }
-            if !format { if self.write(&e, true, window, cx) && let Some(t) = then { t(self, window, cx) } return; }
-            let job = e.update(cx, |e, cx| e.format(cx));
-            cx.spawn_in(window, async move |this, cx| { job.await; let _ = this.update_in(cx, |w, window, cx| { if w.write(&e, true, window, cx) && let Some(t) = then { t(w, window, cx) } }); }).detach();
+            if !format && !fix { if self.write(&e, true, window, cx) && let Some(t) = then { t(self, window, cx) } return; }
+            // Fixes first, so that what they leave behind is formatted too.
+            let job = if fix { e.update(cx, |e, cx| e.fix_all(cx)) } else { Task::ready(()) };
+            cx.spawn_in(window, async move |this, cx| { job.await; if format { e.update(cx, |e, cx| e.format(cx)).await; } let _ = this.update_in(cx, |w, window, cx| { if w.write(&e, true, window, cx) && let Some(t) = then { t(w, window, cx) } }); }).detach();
             return;
         }
         let dir = self.roots.first().cloned().unwrap_or(config::home());
@@ -448,7 +451,7 @@ impl Workspace {
                 { let b = e.read(cx).buf.clone(); let mut b = b.borrow_mut(); b.path = Some(p.clone()); b.mark_unsaved(); b.lang = theme::lang(cx).detect_language(&name_of(&p)).unwrap_or("text".into()); b.syntax = None; }
                 let lang = e.read(cx).buf.borrow().lang.clone();
                 let rules = theme::rules(cx, &lang);
-                e.update(cx, |e, _| { e.rules = rules; e.server = None; e.helper = None; e.wind = None; });
+                e.update(cx, |e, _| { e.rules = rules; e.server = None; e.helper = None; e.wind = None; e.lint = None; });
                 if w.write(&e, true, window, cx) { w.serve(&e, cx); if let Some(t) = then { t(w, window, cx) } }
             });
         }).detach();
@@ -469,6 +472,8 @@ impl Workspace {
         buf.borrow_mut().mark_saved();
         e.update(cx, |e, cx| { e.preview = false; cx.notify(); });
         for s in e.read(cx).servers() { e.read(cx).sync(&s); s.notify("textDocument/didSave", json!({"textDocument":{"uri":lsp::uri(&path)}})); }
+        self.pull_errors(cx);
+        { let l = buf.borrow().lang.clone(); self.kit_saved(crate::theme::lang_id(&l), cx); }
         if path == Settings::path() { self.reload_settings(cx); }
         if path == crate::keys::path() { crate::keys::apply(cx); cx.refresh_windows(); }
         self.moved_breaks(e, cx);
@@ -478,7 +483,7 @@ impl Workspace {
         cx.notify();
         true
     }
-    pub fn reload_settings(&mut self, cx: &mut Context<Self>) { let s = Settings::load(); let (t, i) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string()); cx.set_global(s); let f = FileIcons::load(cx, &i); cx.set_global(f); theme::apply(cx, &t); self.recolor(cx); self.wind_settings(cx); }
+    pub fn reload_settings(&mut self, cx: &mut Context<Self>) { let s = Settings::load(); let (t, i) = (s.str("workbench.colorTheme", theme::DEFAULT).to_string(), s.str("workbench.iconTheme", "vs-seti").to_string()); crate::kit::user(&s.map); cx.set_global(s); let f = FileIcons::load(cx, &i); cx.set_global(f); theme::apply(cx, &t); self.recolor(cx); self.wind_settings(cx); self.lint_settings(cx); }
     pub fn recolor(&mut self, cx: &mut Context<Self>) { for e in self.editors() { e.read(cx).buf.borrow_mut().syntax = None; } cx.refresh_windows(); }
 
     /// Takes in settings that were changed outside, and shortcuts if they were.
@@ -554,7 +559,7 @@ impl Workspace {
     }
     fn split(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.tab().cloned() else { return };
-        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone(), r.wind.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper, n.wind) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } Tab::Claude(_) => { let c = self.make_claude(true, window, cx); Tab::Claude(c) } t => t };
+        let t = match t { Tab::Editor(e) => { let (buf, s, d, h, sels, scroll) = { let r = e.read(cx); (r.buf.clone(), (r.server.clone(), r.helper.clone(), r.wind.clone(), r.lint.clone()), r.diags.clone(), r.hunks.clone(), r.sels.clone(), r.scroll) }; let n = self.make_editor(buf, window, cx); n.update(cx, |n, _| { (n.server, n.helper, n.wind, n.lint) = s; n.diags = d; n.hunks = h; n.sels = sels; n.scroll = scroll; }); Tab::Editor(n) } Tab::Claude(_) => { let c = self.make_claude(true, window, cx); Tab::Claude(c) } t => t };
         self.groups.insert(self.group + 1, Group { tabs: vec![t], ..Default::default() });
         self.group += 1;
         self.focus_tab(window, cx);
@@ -605,7 +610,8 @@ impl Workspace {
             if self.dead.contains(name) || crate::tools::find(name).is_none() || e.read(cx).servers().any(|s| s.name == *name) { continue; }
             // The outermost folder of the workspace that looks like a project.
             let marks: &[&str] = match lang.as_str() { "rust" => &["Cargo.toml"], "go" => &["go.work", "go.mod"], "c" | "cpp" => &["compile_commands.json", "CMakeLists.txt"], "swift" => &["Package.swift"], _ => &[] };
-            let root = path.ancestors().skip(1).take_while(|a| a.starts_with(&top)).filter(|a| marks.iter().any(|m| a.join(m).exists())).last().map(Path::to_path_buf);
+            let more = crate::kit::marks(crate::theme::lang_id(&lang));
+            let root = path.ancestors().skip(1).take_while(|a| a.starts_with(&top)).filter(|a| marks.iter().any(|m| a.join(m).exists()) || more.iter().any(|m| a.join(m).exists())).last().map(Path::to_path_buf);
             let root = match root { Some(r) => r, None if marks.is_empty() || lang.starts_with('c') => top.clone(), None => return };
             let s = match self.servers.get(&(*name, root.clone())) { Some(s) => s.clone(), None => match lsp::Server::start(name, args, &root, self.notes.clone()) { Ok(s) => { self.servers.insert((name, root.clone()), s.clone()); s } Err(err) => { self.dead.insert(name); self.toast(err.to_string(), true, cx); continue } } };
             self.warm.remove(&root);
@@ -614,8 +620,10 @@ impl Workspace {
             e.update(cx, |e, _| if lsp::helps(name) { e.helper = Some(s) } else { e.server = Some(s) });
         }
         self.blow(e, cx);
+        self.lint(e, cx);
         self.pull_errors(cx);
         self.offer_tools(&lang, cx);
+        self.kit_serve(crate::theme::lang_id(&lang), cx);
     }
     pub fn running(&self) -> Vec<Rc<lsp::Server>> { self.servers.values().cloned().collect() }
     pub fn dead_no_more(&mut self, name: &str) { self.dead.remove(name); }
@@ -637,9 +645,13 @@ impl Workspace {
     pub fn note(&mut self, n: lsp::Note, cx: &mut Context<Self>) {
         match n {
             lsp::Note::Edit(v) => self.server_edit(v, cx),
+            lsp::Note::Open(u) => cx.open_url(&u),
+            lsp::Note::Trouble(t) => if self.lint.complained.insert(t.clone()) { self.toast(t, false, cx) },
+            lsp::Note::AskAgain => self.pull_errors(cx),
             lsp::Note::Diagnostics(by, p, v) => { let v = crate::tasks::once(lsp::merge(self.diags.get(&p).map_or(&[], |d| &d[..]), by, v)); for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
             lsp::Note::Status(k, s) => { if s.is_empty() { self.said.remove(k); } else { self.said.insert(k, s); } }
-            lsp::Note::Gone(k) => if self.servers.keys().any(|s| s.0 == k) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } if e.wind.as_ref().is_some_and(|s| s.name == k) { e.wind = None; e.untint(); } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
+            // One that was stopped to start another says so late.
+            lsp::Note::Gone(id) => if let Some(k) = self.servers.iter().find(|s| s.1.id == id).map(|s| s.0.0) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } if e.wind.as_ref().is_some_and(|s| s.name == k) { e.wind = None; e.untint(); } if e.lint.as_ref().is_some_and(|s| s.name == k) { e.lint = None; } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
         }
     }
 
@@ -664,7 +676,7 @@ impl Workspace {
         else { self.side = s; self.side_open = true; let f = match s { Side::Search => Some(&self.query), Side::Extensions => Some(&self.ext_query), Side::Git => Some(&self.commit), Side::Files | Side::Debug | Side::Plugin(_) => None }; if let Some(f) = f { let seed = if s == Side::Search { self.editor().map(|e| e.read(cx).selected()).filter(|t| !t.is_empty() && !t.contains('\n')) } else { None }; let f = f.clone(); f.update(cx, |f, cx| { if let Some(t) = seed { f.set_text(&t, cx); } }); window.focus(&f.read(cx).focus.clone(), cx); } }
         if s == Side::Git { self.refresh_git(cx); }
         if let Side::Plugin(id) = s && self.side_open { self.wake_shelf(id, window, cx); }
-        if s == Side::Extensions { self.look_at_installed(cx); cx.background_spawn(async { extensions::tidy() }).detach(); }
+        if s == Side::Extensions { self.look_at_installed(cx); self.look_at_library(cx); cx.background_spawn(async { extensions::tidy() }).detach(); }
         cx.notify();
     }
     pub fn new_terminal(&mut self, run: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1031,6 +1043,36 @@ if all.is_empty() { return; }
                 .child(button("cp", "close", "Close the panel (⌘J)", u).on_click(cx.listener(|w, _, window, cx| { w.panel_open = false; w.focus_tab(window, cx); }))))
             .child(div().flex_1().min_h_0().child(body))
     }
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.toast("Looking for a new version…", false, cx);
+        cx.spawn(async move |this, cx| {
+            let r = crate::update::look(cx).await;
+            let _ = this.update(cx, |w, cx| match r { Ok(true) => {} Ok(false) => w.toast(concat!("Kalpa Code ", env!("CARGO_PKG_VERSION"), " is the newest version"), false, cx), Err(e) => w.toast(format!("Couldn't look for a new version: {e}"), true, cx) });
+        }).detach();
+    }
+    /// A newer version of the app: what is in it, how far it has come, and then a way to start it.
+    fn update_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::update::{self, State};
+        let g = cx.try_global::<update::Updates>().filter(|g| !g.later)?;
+        let (title, text, notes) = match &g.state {
+            State::None => return None,
+            State::Found(n) => (format!("Kalpa Code {} is out", n.version), format!("You have {}. About {} MB to download.", update::NOW, update::size(n)), n.notes.clone()),
+            State::Getting(n, got) => (format!("Downloading Kalpa Code {}…", n.version), format!("{} of about {} MB. You can keep working.", got.load(std::sync::atomic::Ordering::Relaxed) >> 20, update::size(n)), vec![]),
+            State::Ready(n, _) => (format!("Kalpa Code {} is ready", n.version), "It takes over the next time you quit. Restarting asks about unsaved files first.".into(), vec![]),
+        };
+        let (found, ready, can) = (matches!(g.state, State::Found(_)), matches!(g.state, State::Ready(..)), update::can());
+        let b = |id: &'static str, t: &'static str, main: bool| div().id(id).px(px(11.)).py(px(4.)).rounded(px(6.)).text_size(px(12.)).cursor_pointer().map(|d| if main { d.bg(u.accent).text_color(u.bg).font_weight(FontWeight::MEDIUM) } else { d.text_color(u.dim).hover(|s| s.bg(u.hover)) }).child(t);
+        let later = || b("up-no", "Later", false).on_click(|_, _, cx| update::put_off(cx));
+        Some(div().w(px(360.)).p(px(13.)).flex().flex_col().gap(px(9.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
+            .when(!notes.is_empty(), |d| d.child(div().flex().flex_col().gap(px(3.)).children(notes.into_iter().take(6).map(|n| div().flex().gap(px(7.)).child(div().flex_none().text_color(u.dim).child("•")).child(div().flex_1().min_w_0().child(SharedString::from(n)))))))
+            .child(div().text_color(u.dim).child(SharedString::from(text)))
+            .when(found, |d| d.child(div().flex().gap(px(6.)).child(if can { b("up-yes", "Update", true).on_click(cx.listener(|_, _, _, cx| { let r = update::get(cx); cx.spawn(async move |this, cx| if let Err(e) = r.await { let _ = this.update(cx, |w, cx| w.toast(format!("Kalpa Code wasn't updated: {e}"), true, cx)); }).detach(); })) }
+                // It can't replace itself where it is.
+                else { b("up-web", "Open the download page", true).on_click(|_, _, cx| { cx.open_url(crate::library::SITE); update::put_off(cx); }) }).child(later())))
+            .when(ready, |d| d.child(div().flex().gap(px(6.)).child(b("up-now", "Restart now", true).on_click(cx.listener(|w, _, _, cx| { let r = w.roots.clone(); cx.defer(move |cx| update::restart(r, cx)); }))).child(later())))
+            .into_any_element())
+    }
     /// Offers the programs a language needs, the first time one of its files opens.
     fn offer_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         let o = self.offer.as_ref()?;
@@ -1203,6 +1245,8 @@ impl Render for Workspace {
             ZoomReset => |w, _, cx| w.zoom(0., cx);
             Welcome => |w, window, cx| w.show(Tab::Welcome, window, cx);
             RestartPlugins => |w, window, cx| w.restart_plugins(window, cx);
+            RestartLint => |w, _, cx| w.lint_again(cx);
+            CheckUpdates => |w, _, cx| w.check_updates(cx);
             InstallVsix => |w, window, cx| w.pick_paths(false, window, cx, |w, v, _, cx| for p in v { match std::fs::read(&p).map_err(Into::into).and_then(|b| extensions::unpack(&b)) { Ok(id) => { w.rescan_extensions(cx); w.toast(format!("{id} is installed"), false, cx) } Err(e) => w.toast(format!("{}: {e}", name_of(&p)), true, cx) } });
             ToggleMap => |_, _, cx| { let on = Settings::get(cx).bool("editor.minimap.enabled", true); Settings::set(cx, "editor.minimap.enabled", json!(!on)); cx.refresh_windows() };
             RevealInFinder => |w, _, cx| if let Some(p) = w.tab().and_then(|t| w.tab_path(t, cx)) { cx.reveal_path(&p) };
@@ -1223,7 +1267,7 @@ impl Render for Workspace {
                     .when(ph > 0.5, |d| d.child(div().relative().flex_none().w_full().h(px(ph)).child(div().size_full().overflow_hidden().child(div().h(px(self.panel_h)).w_full().child(self.panel(&u, cx)))).child(gp))))
                 .when_some(self.claude.clone().filter(|_| rw > 0.5), |d, c| d.child(div().relative().flex_none().h_full().w(px(rw)).child(div().size_full().overflow_hidden().border_l_1().border_color(u.border).child(div().w(px(self.right_w)).h_full().child(c))).child(gr))))
             .child(self.status_bar(&u, cx))
-            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.offer_view(&u, cx)).children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.)).child(SharedString::from(t.text.clone())).when_some(t.ask.as_ref(), |d, a| d.child(div().flex().flex_wrap().items_center().justify_end().gap(px(6.)).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(a.by.clone()))
+            .child(div().absolute().right(px(rw + 16.)).bottom(px(38.)).flex().flex_col().gap(px(8.)).items_end().children(self.update_view(&u, cx)).children(self.offer_view(&u, cx)).children(self.toasts.iter().map(|t| { let id = t.id; div().id(("toast", id)).flex().items_start().gap(px(9.)).max_w(px(420.)).px(px(13.)).py(px(10.)).rounded(px(10.)).bg(u.widget).border_1().border_color(u.widget_border).shadow_lg().occlude().text_size(px(12.5)).child(div().pt(px(1.)).child(icon(if t.bad { "error" } else { "info" }, 15., if t.bad { u.error } else { u.accent }))).child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.)).child(SharedString::from(t.text.clone())).when_some(t.ask.as_ref(), |d, a| d.child(div().flex().flex_wrap().items_center().justify_end().gap(px(6.)).child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(u.dim).child(a.by.clone()))
                     .children(a.items.iter().enumerate().map(|(i, x)| { let answer = a.answer.clone(); text_button(("answer", i), x.clone(), i == 0, &u).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); answer.give(json!(i)); w.toasts.retain(|t| t.id != id); cx.notify(); })) }))))).on_click(cx.listener(move |w, _, _, cx| { w.toasts.retain(|t| t.id != id); cx.notify(); }))
                 .with_animation(("ta", id), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mb(px(-12. * (1. - t)))) })))
             .children(self.debug_bar(&u, cx))

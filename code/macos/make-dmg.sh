@@ -43,5 +43,7 @@ cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 dmg="$out/Kalpa-Code-$version.dmg"
 hdiutil create -volname "Kalpa Code" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+# What the app updates itself from: `kalpa publish-code --app`.
+ditto -c -k --keepParent "$app" "$out/Kalpa-Code-$version-$(lipo -archs "$app/Contents/MacOS/kalpa-code").zip"
 rm -rf "$work"
 echo "$dmg"

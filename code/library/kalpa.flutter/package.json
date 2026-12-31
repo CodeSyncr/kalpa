@@ -1,0 +1,49 @@
+{
+  "name": "flutter",
+  "publisher": "kalpa",
+  "displayName": "Flutter",
+  "description": "Run and debug Flutter apps with hot reload, choose a device, and run Flutter's own commands",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": ["Programming Languages", "Debuggers"],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": { "kalpa": "1" },
+  "extensionDependencies": ["kalpa.dart"],
+  "contributes": {
+    "configuration": {
+      "title": "Flutter",
+      "properties": {
+        "flutter.hotReloadOnSave": { "type": "boolean", "default": true, "description": "Puts a change into the running app when a Dart file is saved." }
+      }
+    }
+  },
+  "kalpa": {
+    "needs": [{ "program": "flutter", "languages": [], "say": "Running a Flutter app needs the Flutter SDK", "url": "https://docs.flutter.dev/install" }],
+    "choices": {
+      "device": { "title": "Choose the device to run on", "wait": "Looking for devices…", "run": ["flutter", "devices", "--machine"], "name": "name", "detail": "targetPlatform", "value": "id" }
+    },
+    "debuggers": [{
+      "type": "flutter",
+      "run": ["flutter", "debug_adapter"],
+      "languages": ["dart"],
+      "marks": ["pubspec.yaml"],
+      "if": { "file": "pubspec.yaml", "has": "sdk: flutter" },
+      "app": true,
+      "program": "lib/main.dart",
+      "first": "device",
+      "args": { "toolArgs": ["-d", "${choice:device}"] },
+      "test": { "ends": "_test.dart", "run": ["flutter", "debug_adapter", "--test"], "over": { "event": "dart.testNotification", "type": "done" } },
+      "saved": { "ask": "hotReload", "setting": "flutter.hotReloadOnSave" }
+    }],
+    "commands": [
+      { "title": "Flutter: Select Device", "choose": "device" },
+      { "title": "Flutter: Hot Reload", "ask": "hotReload", "type": "flutter" },
+      { "title": "Flutter: Hot Restart", "ask": "hotRestart", "type": "flutter" },
+      { "title": "Flutter: Get Packages", "run": ["flutter", "pub", "get"], "marks": ["pubspec.yaml"] },
+      { "title": "Flutter: Upgrade Packages", "run": ["flutter", "pub", "upgrade"], "marks": ["pubspec.yaml"] },
+      { "title": "Flutter: Clean Project", "run": ["flutter", "clean"], "marks": ["pubspec.yaml"] },
+      { "title": "Flutter: Run All Tests", "run": ["flutter", "test"], "marks": ["pubspec.yaml"] },
+      { "title": "Flutter: Run Doctor", "run": ["flutter", "doctor", "-v"] }
+    ]
+  }
+}

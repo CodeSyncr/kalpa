@@ -1,0 +1,35 @@
+{
+  "name": "lua",
+  "publisher": "kalpa",
+  "displayName": "Lua",
+  "description": "Suggestions, errors and navigation for Lua, from LuaLS",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": {
+    "kalpa": "1"
+  },
+  "kalpa": {
+    "tools": [
+      {
+        "name": "lua-language-server",
+        "about": "Lua",
+        "mb": 4,
+        "version": "3.19.4",
+        "arm": {
+          "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-darwin-arm64.tar.gz",
+          "sha256": "989887857042ee424e0685f2c75cf0081e4e939a56ffcbac4b4a393988066993",
+          "bin": "bin/lua-language-server"
+        },
+        "intel": {
+          "url": "https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-darwin-x64.tar.gz",
+          "sha256": "3072a274b6b912a3b5c683d908f54d25be24b09df89a2f4eef39376766087bd4",
+          "bin": "bin/lua-language-server"
+        }
+      }
+    ]
+  }
+}

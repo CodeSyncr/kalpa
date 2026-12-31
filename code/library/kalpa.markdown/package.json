@@ -1,0 +1,50 @@
+{
+  "name": "markdown",
+  "publisher": "kalpa",
+  "displayName": "Markdown",
+  "description": "Suggests notes and headings for links, follows them, and renames a heading everywhere, with Marksman",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": {
+    "kalpa": "1"
+  },
+  "kalpa": {
+    "servers": [
+      {
+        "name": "marksman",
+        "run": [
+          "marksman",
+          "server"
+        ],
+        "languages": [
+          "markdown"
+        ],
+        "marks": [
+          ".marksman.toml"
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "marksman",
+        "about": "Markdown",
+        "mb": 44,
+        "version": "2026-12-18",
+        "arm": {
+          "url": "https://github.com/artempyanykh/marksman/releases/download/2026-12-18/marksman-macos",
+          "sha256": "d4ac666180fa1489ac2a9018e0a767cea07805c0ffcb45890477abb4db66b7ab",
+          "bin": "marksman"
+        },
+        "intel": {
+          "url": "https://github.com/artempyanykh/marksman/releases/download/2026-12-18/marksman-macos",
+          "sha256": "d4ac666180fa1489ac2a9018e0a767cea07805c0ffcb45890477abb4db66b7ab",
+          "bin": "marksman"
+        }
+      }
+    ]
+  }
+}

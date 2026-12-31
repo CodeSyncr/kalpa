@@ -273,7 +273,7 @@ impl Workspace {
             b.borrow_mut().path = Some(new);
             let l = b.borrow().lang.clone();
             let r = theme::rules(cx, &l);
-            e.update(cx, |e, cx| { e.rules = r; e.server = None; e.helper = None; e.wind = None; cx.notify(); });
+            e.update(cx, |e, cx| { e.rules = r; e.server = None; e.helper = None; e.wind = None; e.lint = None; cx.notify(); });
         }
     }
     fn delete(&mut self, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -532,6 +532,15 @@ impl Workspace {
             }).detach();
         }
     }
+    /// What Kalpa's own library has, to show where nothing is searched for.
+    pub fn look_at_library(&mut self, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async { crate::library::all() });
+        cx.spawn(async move |this, cx| if let Ok(v) = work.await { let _ = this.update(cx, |w, cx| { for e in v.iter() { w.facts.entry(e.id.clone()).or_default().ok = Some(true); } w.shelf = v.iter().map(|e| e.found()).collect(); cx.notify(); }); }).detach();
+    }
+    pub fn find_and_show(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, work) = (id.clone(), cx.background_spawn(async move { extensions::find(&id) }));
+        cx.spawn_in(window, async move |this, cx| { let r = work.await; let _ = this.update_in(cx, |w, window, cx| match r { Ok(f) => w.show_extension(f, window, cx), Err(e) => w.toast(format!("{name} can't be shown: {e}"), true, cx) }); }).detach();
+    }
     /// The same for the ones that are installed, from what is on this Mac.
     pub fn look_at_installed(&mut self, cx: &mut Context<Self>) {
         let v: Vec<Rc<Extension>> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin && !self.facts.contains_key(&e.id())).cloned().collect();
@@ -550,6 +559,7 @@ impl Workspace {
     fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) { if let Some(e) = Self::installed(id, cx) { if let Err(e) = extensions::uninstall(&e) { self.toast(e.to_string(), true, cx); } self.rescan_extensions(cx); } }
     fn show_extension(&mut self, f: Found, window: &mut Window, cx: &mut Context<Self>) {
         let id = f.id.to_lowercase();
+        if crate::library::known(&id).is_some() { self.facts.entry(id.clone()).or_default().ok = Some(true); }
         if !self.facts.contains_key(&id) && !f.manifest_url.is_empty() {
             let (g, id) = (f.clone(), id.clone());
             let work = cx.background_spawn(async move { extensions::look(&g) });
@@ -576,24 +586,30 @@ impl Workspace {
         self.show(Tab::Extension(f), window, cx);
     }
     fn ext_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: e.text("publisher"), about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new(), icon: None }).collect();
+        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: if crate::library::ours(&e.id()) { "Kalpa".into() } else { e.text("publisher") }, about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new(), icon: None }).collect();
         let asked = !self.ext_query.read(cx).text().trim().is_empty();
         let list = if asked { self.found.clone() } else { mine };
         let none = list.is_empty() && !asked;
+        // Under what is installed: what else Kalpa's library has.
+        let own = list.len();
+        let mut list = list;
+        if !asked { list.extend(self.shelf.iter().filter(|f| Self::installed(&f.id, cx).is_none()).cloned()); }
         div().size_full().flex().flex_col().child(self.head("Extensions", u).child(button("vi", "cloud-download", "Import from VS Code", u).on_click(|_, w, cx| w.dispatch_action(Box::new(ImportVsCode), cx))).child(button("vx", "package", "Install from a .vsix file", u).on_click(|_, w, cx| w.dispatch_action(Box::new(InstallVsix), cx))))
             .child(div().px(px(12.)).pb(px(8.)).flex().flex_col().gap(px(8.)).child(boxed(&self.ext_query, u)).when_some(self.ext_busy.clone(), |d, t| d.child(div().text_size(px(12.)).text_color(u.dim).child(SharedString::from(t))))
                 .when(!asked, |d| d.child(div().flex().gap(px(6.)).children(["Themes", "Icons", "Snippets"].map(|t| div().id(t).px(px(9.)).py(px(3.)).rounded(px(12.)).border_1().border_color(u.input_border).text_size(px(12.)).hover(|s| s.bg(u.hover)).child(t).on_click(cx.listener(move |w, _, _, cx| { let q = match t { "Icons" => "icon theme", "Themes" => "theme", _ => "snippets" }; w.ext_query.clone().update(cx, |e, cx| e.set_text(q, cx)); w.find_extensions(cx); })))))))
             .when(none, |d| d.child(div().px(px(16.)).text_size(px(12.5)).text_color(u.dim).child("Nothing is installed yet. VS Code extensions with themes, icons, snippets or languages work here, and so do some that run code. A badge says which.")))
-            .child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().map(|(i, f)| {
+            .child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().flat_map(|(i, f)| {
+                let title = (i == own && !asked).then(|| div().px(px(8.)).pt(px(14.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(u.dim).child("From Kalpa's library").into_any_element());
                 let has = Self::installed(&f.id, cx).is_some();
                 let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
                 let (g, h, k) = (f.clone(), f.clone(), f.clone());
-                div().id(("ext", i)).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
+                let row = div().id(("ext", i)).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
                         .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(icon("cloud-download", 11., u.dim)).child(SharedString::from(count(f.downloads)))))
                         .child(div().flex().items_center().h(px(22.)).children(ok.map(|ok| verdict(ok, u))).child(div().flex_1()).when(!has && ok == Some(true) && !matches!(extensions::support(&f.id, &Value::Null), Support::Server(..)), |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child("Installed")))))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, id) = (k.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
-                    .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)))
+                    .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)));
+                title.into_iter().chain([row.into_any_element()])
             })))
     }
     fn tile(&self, id: &str, name: &str, size: f32, u: &Ui) -> AnyElement {
@@ -614,7 +630,9 @@ impl Workspace {
         let head = |t: &'static str| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).pb(px(6.)).border_b_1().border_color(u.border).child(t);
         let link = |id: &'static str, t: &'static str, url: String| div().id(id).text_color(u.link).cursor_pointer().hover(|s| s.underline()).child(t).on_click(move |_, _, cx| cx.open_url(&url));
         let fact = |k: &'static str, v: String| (!v.is_empty()).then(|| div().flex().gap(px(10.)).child(div().w(px(82.)).flex_none().text_color(u.dim).child(k)).child(div().flex_1().min_w_0().child(SharedString::from(v))));
-        let registry = f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{a}/{b}")).unwrap_or_default();
+        let own = crate::library::ours(&f.id);
+        let (site, registry) = if own { ("Web page", format!("{}/extensions/{key}", crate::library::SITE)) } else { ("Open VSX page", f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{a}/{b}")).unwrap_or_default()) };
+        let fresh = (mine.is_some() && crate::library::stale(&f.id)).then(|| f.clone());
         let readme: Vec<AnyElement> = match d {
             None => vec![div().text_color(u.dim).child("Loading details…").into_any_element()],
             Some(d) if d.failed => vec![div().text_color(u.dim).child("The details can't be loaded. Check the connection and open this page again.").into_any_element()],
@@ -625,12 +643,13 @@ impl Workspace {
                 Piece::Picture(p) => d.pictures.get(p).map(|(p, w, _)| div().w_full().flex().child(img(p.clone()).max_w_full().w(px(w.min(620.))).object_fit(ObjectFit::Contain)).into_any_element()),
             }).collect(),
         };
-        let leave = (mine.is_some() && extensions::needs_leave(&f.id)).then(|| (f.id.clone(), extensions::leave(&f.id) == Some(true)));
+        let leave = (mine.is_some() && (extensions::needs_leave(&f.id) || crate::kit::asks(&f.id))).then(|| (f.id.clone(), extensions::leave(&f.id) == Some(true)));
         div().image_cache(retain_all("extpics")).id("extpage").size_full().overflow_y_scroll().child(div().p(px(30.)).max_w(px(1040.)).flex().flex_col().gap(px(22.))
             .child(div().flex().gap(px(22.)).child(self.tile(&f.id, &f.name, 96., u)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(div().flex().flex_wrap().items_center().gap(px(10.)).child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(f.name.clone()))).children(ok.map(|ok| verdict(ok, u))))
                 .child(div().flex().flex_wrap().items_center().gap(px(12.)).text_color(u.dim).child(SharedString::from(f.publisher.clone())).when(downloads > 0, |x| x.child(div().flex().items_center().gap(px(4.)).child(icon("cloud-download", 13., u.dim)).child(SharedString::from(count(downloads))))).children(d.and_then(|d| d.rating).map(|r| div().flex().items_center().gap(px(4.)).child(icon("star-full", 13., u.warn)).child(format!("{r:.1}")))).child(SharedString::from(format!("v{}", f.version))))
                 .child(SharedString::from(f.about.clone()))
                 .child(div().flex().items_center().gap(px(10.)).mt(px(4.)).children(if mine.is_some() { Some(text_button("un", "Uninstall", false, u).on_click(cx.listener(move |w, _, _, cx| w.uninstall(&id, cx)))) } else if ok == Some(true) && program.is_none() { Some(text_button("in", "Install", true, u).on_click(cx.listener(move |w, _, _, cx| w.install(g.clone(), cx)))) } else { None })
+                    .children(fresh.map(|f| text_button("fresh", "Update", true, u).on_click(cx.listener(move |w, _, _, cx| w.install(f.clone(), cx)))))
                     .children(leave.map(|(id, yes)| text_button(("leave", yes as usize), if yes { "Stop allowing" } else { "Allow" }, !yes, u).tooltip(tip(if yes { "It no longer runs until you allow it again" } else { "Then it can change your files, start programs and use the network" })).on_click(cx.listener(move |w, _, _, cx| w.change_leave(&id, !yes, cx)))))
                     .children(program.map(|(b, on)| div().text_size(px(12.)).text_color(u.dim).child(if on { format!("Built in, using {b} on this Mac") } else { format!("Built in. Install {b} on this Mac to use it") }))))))
             .when(!themes.is_empty(), |d| d.child(div().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::SEMIBOLD).child("Color themes")).child(div().flex().flex_wrap().gap(px(7.)).children(themes.into_iter().enumerate().map(|(i, t)| text_button(("th", i), t.clone(), false, u).on_click(cx.listener(move |w, _, _, cx| { Settings::set(cx, "workbench.colorTheme", json!(t)); w.reload_settings(cx); })))))))
@@ -639,7 +658,7 @@ impl Workspace {
                 .child(div().flex_1().min_w(px(320.)).flex().flex_col().gap(px(12.)).child(head("Details")).children(readme))
                 .child(div().w(px(230.)).flex_none().flex().flex_col().gap(px(22.)).text_size(px(12.5))
                     .children(d.filter(|d| !d.categories.is_empty()).map(|d| div().flex().flex_col().gap(px(9.)).child(head("Categories")).child(div().flex().flex_wrap().gap(px(6.)).children(d.categories.iter().map(|c| div().px(px(8.)).py(px(2.)).rounded(px(5.)).border_1().border_color(u.border).child(SharedString::from(c.clone())))))))
-                    .child(div().flex().flex_col().gap(px(7.)).child(head("Resources")).child(link("rg", "Open VSX page", registry)).children(d.and_then(|d| d.repo.clone()).map(|r| link("rp", "Repository", r))))
+                    .child(div().flex().flex_col().gap(px(7.)).child(head("Resources")).child(link("rg", site, registry)).children(d.and_then(|d| d.repo.clone()).map(|r| link("rp", "Repository", r))))
                     .child(div().flex().flex_col().gap(px(7.)).child(head("More info")).children(fact("Identifier", f.id.clone())).children(fact("Version", f.version.clone())).children(fact("Updated", d.map(|d| d.updated.clone()).unwrap_or_default())).children(fact("Licence", d.map(|d| d.license.clone()).unwrap_or_default()))))))
     }
 
@@ -677,6 +696,8 @@ impl Workspace {
             .child(group("Tools"))
             .child(row("Language servers", "Errors, completion and go to definition. A server can use much more memory than the editor. Rust's starts with the project, the others with their first file, and each stops when you close its last file.").child(toggle("kalpa.languageServers", true)))
             .child(row("Offer to install language tools", "For TypeScript, JavaScript, Python and HTML. To install one yourself, run Install Language Tools from the command palette.").child(toggle("kalpa.offerLanguageTools", true)))
+            .child(row("Look for new versions of Kalpa Code", "Once a day. It asks before it downloads one.").child(toggle("kalpa.checkForUpdates", true)))
+            .child(row("Update extensions by themselves", "The ones from Kalpa's library").child(toggle("extensions.autoUpdate", true)))
             .child(row("Terminal font size", "").child(step("terminal.integrated.fontSize", 12., 8., 30.))))
     }
 }

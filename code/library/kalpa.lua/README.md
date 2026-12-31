@@ -1,0 +1,1 @@
+Lua files get suggestions, errors as you type, and jumping to where a name is defined. They come from [LuaLS](https://luals.github.io), which Kalpa Code offers to download the first time you open a Lua file.

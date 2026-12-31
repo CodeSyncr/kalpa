@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+{{template "head"}}
+<title>{{.Name}} for Kalpa Code</title>
+<meta name="description" content="{{.About}}">
+</head>
+<body>
+<a class="skip" href="#about">Skip to the description</a>
+<header class="grid top one">
+  <nav aria-label="Where you are"><a href="/code#extensions">Kalpa Code extensions</a></nav>
+  <h1>{{.Name}}</h1>
+  <div class="lead">
+    <p class="big">{{.About}}</p>
+    <p><a class="action" href="{{link .ID}}">Open in Kalpa Code</a></p>
+    <p class="small">Then press Install. If nothing opens, <a href="/code">get Kalpa Code</a> 0.2.0 or later first.</p>
+  </div>
+</header>
+<main class="grid page">
+  <article id="about">{{.HTML}}</article>
+  <aside aria-label="Facts">
+    <dl>
+      <dt>Version</dt><dd>{{.Version}}</dd>
+      {{with .Needs}}<dt>Needs</dt>{{range .}}<dd>{{.}}</dd>{{end}}{{end}}
+      {{with .Fetches}}<dt>Offers to download</dt>{{range .}}<dd>{{.}}</dd>{{end}}{{end}}
+      {{with .Also}}<dt>Installs with it</dt>{{range .}}<dd><a href="/code/extensions/{{.ID}}">{{.Name}}</a></dd>{{end}}{{end}}
+      <dt>Licence</dt><dd>{{.License}}</dd>
+      <dt>Package</dt><dd><a href="/code/v1/files/{{.SHA256}}/{{.File}}">{{.File}}</a>, {{kb .Size}}</dd>
+      <dt>Identifier</dt><dd>{{.ID}}</dd>
+    </dl>
+  </aside>
+</main>
+{{template "foot"}}
+</body>
+</html>

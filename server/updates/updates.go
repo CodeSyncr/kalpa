@@ -41,7 +41,7 @@ func (p *Provider) channels(c *nhttp.Context) error {
 	ents, _ := os.ReadDir(p.Dir)
 	out := []string{}
 	for _, e := range ents {
-		if e.IsDir() && e.Name() != "chunks" && e.Name() != "releases" && nameRe.MatchString(e.Name()) {
+		if e.IsDir() && e.Name() != "chunks" && e.Name() != "releases" && e.Name() != "code" && nameRe.MatchString(e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
@@ -66,7 +66,7 @@ func allowed(p string) bool {
 	}
 	dirs := parts[:len(parts)-1]
 	switch {
-	case len(dirs) == 3 && dirs[0] != "releases" && dirs[0] != "chunks":
+	case len(dirs) == 3 && dirs[0] != "code" && dirs[0] != "releases" && dirs[0] != "chunks":
 	case len(dirs) == 4 && dirs[0] == "releases":
 	default:
 		return false

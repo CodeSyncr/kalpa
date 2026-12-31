@@ -53,15 +53,19 @@ start needs right-click ▸ Open.
 
 ## Extensions
 
-Extensions come from [Open VSX](https://open-vsx.org), a `.vsix` file, or your VS Code folder (Import from VS Code).
+Extensions come from Kalpa's own library, [Open VSX](https://open-vsx.org), a `.vsix` file, or your VS Code folder (Import from VS Code).
+
+Kalpa's library has Dart, Flutter, Lua, Markdown, Terraform and TOML. They have no code of their own: each says which programs of the
+language Kalpa Code runs. They are listed in the Extensions panel and at https://kalpa.nimbusgo.space/code, and are kept up to date
+(`extensions.autoUpdate`). How to make one is in [library/README.md](library/README.md).
 
 | In the extension | Here |
 | --- | --- |
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
 | JavaScript of indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler | Runs, without Node |
-| JavaScript of Auto Rename Tag, Todo Tree and Tailwind CSS IntelliSense | Runs, without Node, once you allow it |
-| Other JavaScript (ESLint, GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
+| JavaScript of Auto Rename Tag, Todo Tree, Tailwind CSS IntelliSense and ESLint | Runs, without Node, once you allow it |
+| Other JavaScript (GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
 
 JavaScript runs on QuickJS, in a small process beside the app that starts only when an extension needs it. It can read files,
 but not write any, start programs or use the network. An extension that hangs or takes too much memory is stopped and the
@@ -75,12 +79,25 @@ Tailwind CSS IntelliSense works in projects that use Tailwind: class suggestions
 pointer, warnings with fixes, and "Tailwind CSS: Sort Selection" in the command palette. The check that proposes shorter class names
 is off, as it makes the start slow; `"tailwindCSS.lint.suggestCanonicalClasses": "suggestion"` in the settings turns it on.
 
+ESLint works in projects that have ESLint 8 or later installed: marks, quick fixes, "ESLint: Fix all auto-fixable Problems", and fixes on
+saving with `"editor.codeActionsOnSave": { "source.fixAll.eslint": "explicit" }`. It runs the ESLint of the project.
+
 An extension with a side panel, such as Todo Tree, has its icon under the others at the left, and its menus and buttons in the panel.
 What it wants to find again, such as folders you closed, is kept in `extension-data` in the app's folder.
 
 Commands of extensions are in the palette and can have shortcuts. Their settings go in `settings.json`, under the names they have in VS Code.
 
 Each extension has a badge, Supported or Not supported, in the list and on its page.
+
+## Updates
+
+Once a day Kalpa Code asks kalpa.nimbusgo.space for a new version of itself and of the extensions from its library, and nothing else is
+sent. A new version is offered with what changed. It is downloaded when you choose Update, checked against Kalpa's signature, and
+takes over when you quit or restart. `kalpa.checkForUpdates` turns that off, and "Check for Updates…" looks at once.
+
+To publish one: raise the version in `Cargo.toml`, say what changed in `CHANGES.md`, and run `macos/make-dmg.sh`,
+`kalpa publish-code --app` and `../server/send-code.sh`. The signing key is `keys/kalpa-code.key`. Git ignores it, and without it no
+Kalpa Code that is already installed can be updated, so keep a copy somewhere safe.
 
 ## Files
 

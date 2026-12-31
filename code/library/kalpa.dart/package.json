@@ -1,0 +1,48 @@
+{
+  "name": "dart",
+  "publisher": "kalpa",
+  "displayName": "Dart",
+  "description": "Suggestions, errors, formatting and debugging for Dart, from the Dart SDK itself",
+  "version": "1.0.0",
+  "license": "MIT OR Apache-2.0",
+  "categories": ["Programming Languages", "Debuggers"],
+  "repository": "https://github.com/CodeSyncr/kalpa",
+  "engines": { "kalpa": "1" },
+  "contributes": {
+    "languages": [{ "id": "dart", "extensions": [".dart"], "configuration": "./language.json" }],
+    "configuration": {
+      "title": "Dart",
+      "properties": {
+        "dart.lineLength": { "type": "integer", "default": 80, "description": "The longest line that formatting makes." },
+        "dart.completeFunctionCalls": { "type": "boolean", "default": true, "description": "Adds brackets when a function is chosen from the list." },
+        "dart.showTodos": { "type": "boolean", "default": false, "description": "Lists TODO comments among the problems." },
+        "dart.enableSnippets": { "type": "boolean", "default": true, "description": "Offers snippets among the suggestions." }
+      }
+    }
+  },
+  "kalpa": {
+    "needs": [{ "program": "dart", "languages": ["dart"], "say": "Dart files need the Dart SDK, which also comes with Flutter", "url": "https://dart.dev/get-dart" }],
+    "servers": [{
+      "name": "dart",
+      "run": ["dart", "language-server", "--client-id=kalpa-code"],
+      "languages": ["dart"],
+      "marks": ["pubspec.yaml"],
+      "init": { "onlyAnalyzeProjectsWithOpenFiles": true, "suggestFromUnimportedLibraries": true }
+    }],
+    "debuggers": [{
+      "type": "dart",
+      "run": ["dart", "debug_adapter"],
+      "languages": ["dart"],
+      "marks": ["pubspec.yaml"],
+      "program": "bin/${folder}.dart",
+      "test": { "ends": "_test.dart", "run": ["dart", "debug_adapter", "--test"], "over": { "event": "dart.testNotification", "type": "done" } }
+    }],
+    "commands": [
+      { "title": "Dart: Get Packages", "run": ["dart", "pub", "get"], "marks": ["pubspec.yaml"] },
+      { "title": "Dart: Upgrade Packages", "run": ["dart", "pub", "upgrade"], "marks": ["pubspec.yaml"] },
+      { "title": "Dart: Show Outdated Packages", "run": ["dart", "pub", "outdated"], "marks": ["pubspec.yaml"] },
+      { "title": "Dart: Run All Tests", "run": ["dart", "test"], "marks": ["pubspec.yaml"] },
+      { "title": "Dart: Fix Everything That Can Be", "run": ["dart", "fix", "--apply"], "marks": ["pubspec.yaml"] }
+    ]
+  }
+}

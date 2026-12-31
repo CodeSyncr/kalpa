@@ -8,7 +8,7 @@ actions!(editor, [Left, Right, Up, Down, SelLeft, SelRight, SelUp, SelDown, Word
     Home, End, SelHome, SelEnd, DocStart, DocEnd, SelDocStart, SelDocEnd, PageUp, PageDown, SelPageUp, SelPageDown,
     Backspace, Delete, DeleteWord, DeleteWordRight, DeleteToStart, Newline, NewlineBelow, NewlineAbove, HardNewline, Tab, Outdent, Escape, SelectAll, Copy, Cut, Paste, Undo, Redo,
     ToggleComment, BlockComment, LineUp, LineDown, CopyLineUp, CopyLineDown, DeleteLine, NextMatch, AllMatches, CursorAbove, CursorBelow,
-    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature, SortClasses]);
+    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature, SortClasses, FixLint]);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Full, Line, Auto }
@@ -85,7 +85,8 @@ pub struct Editor {
     pub server: Option<Rc<lsp::Server>>,
     /// A second server, for formatting and style.
     pub helper: Option<Rc<lsp::Server>>, /// Tailwind's server, and what the suggestions at the cursor are for if they are its own.
-    pub wind: Option<Rc<lsp::Server>>, windy: Option<tailwind::Place>, tinting: Task<()>,
+    pub wind: Option<Rc<lsp::Server>>, windy: Option<tailwind::Place>, tinting: Task<()>, /// ESLint's.
+    pub lint: Option<Rc<lsp::Server>>,
     painted: Option<Painted>,
     drag: Drag,
     marked: Option<Range<usize>>,
@@ -163,7 +164,7 @@ impl Editor {
         let version = buf.borrow().version;
         Editor { focus, buf, seen: version, sels: vec![Sel::caret(0)], mode, placeholder: "".into(), masked_height: 10, read_only: false, preview: false, wrap,
             scroll: point(0., 0.), glide: Spring::new(0., 26.), tail: (Spring::new(0., 24.), Spring::new(0., 24.)), follow: None, rows: None, rows_key: (u64::MAX, 0, 0), folds: Default::default(), fold_gen: 0,
-            tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, wind: None, windy: None, tinting: Task::ready(()), painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
+            tab, spaces, rules, diags: vec![], hunks: vec![], sheet: None, blame: None, here: None, peek: None, conflicts: (u64::MAX, Default::default()), margin: None, server: None, helper: None, wind: None, windy: None, tinting: Task::ready(()), lint: None, painted: None, drag: Drag::No, marked: None, blink: true, _blink: None, find: None,
             popup: None, popup_seq: 0, asking: None, waiting: None, hover: None, sign: None, _hover: None, hover_at: None, coloring: false, snippets, pulse: Instant::now() }
     }
     pub fn field(mode: Mode, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1031,7 +1032,7 @@ impl Editor {
         if self.mode != Mode::Full { return; }
         let (one, word) = (self.sels.len() == 1, self.in_name(c));
         // In prose, Enter should end the line and not take a suggestion.
-        let on = one && !matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log");
+        let on = one && (!matches!(self.buf.borrow().lang.as_str(), "text" | "plaintext" | "markdown" | "diff" | "log") || c != '.' && self.opens());
         let zone = self.zone();
         let quick = on && {
             let s = Settings::get(cx);
@@ -1392,7 +1393,7 @@ impl Editor {
     }
     /// The word at the cursor.
     pub fn word(&self) -> String { let b = self.buf.borrow(); let r = Self::word_at(&b, self.head()); b.slice(r) }
-    pub fn servers(&self) -> impl Iterator<Item = Rc<lsp::Server>> + use<> { self.server.clone().into_iter().chain(self.helper.clone()).chain(self.wind.clone()) }
+    pub fn servers(&self) -> impl Iterator<Item = Rc<lsp::Server>> + use<> { self.server.clone().into_iter().chain(self.helper.clone()).chain(self.wind.clone()).chain(self.lint.clone()) }
     pub fn sync_all(&self) { for s in self.servers() { self.sync(&s); } }
     pub fn position(&self, at: usize) -> Option<(Rc<lsp::Server>, Value)> {
         let s = self.server.clone()?;
@@ -2309,7 +2310,7 @@ impl Render for Editor {
                 FoldAll => |e, _, cx| e.fold_all(true, cx);
                 UnfoldAll => |e, _, cx| e.fold_all(false, cx);
                 Definition => |e, _, cx| e.definition(cx);
-                Complete => |e, _, cx| e.complete(true, cx); SortClasses => |e, _, cx| e.sort_classes(cx);
+                Complete => |e, _, cx| e.complete(true, cx); SortClasses => |e, _, cx| e.sort_classes(cx); FixLint => |e, _, cx| e.fix_all(cx).detach();
                 Hover => |e, _, cx| { let at = e.head(); e.show_hover(at, cx) };
                 FormatDoc => |e, _, cx| e.format(cx).detach();
                 WordWrap => |e, _, cx| { e.wrap = !e.wrap; e.rows_key.0 = u64::MAX; cx.notify() };

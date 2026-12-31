@@ -1,0 +1,9 @@
+[
+  { "id": "bradlc.vscode-tailwindcss", "name": "Tailwind CSS IntelliSense", "about": "Suggests Tailwind classes and shows their colours and CSS" },
+  { "id": "dbaeumer.vscode-eslint", "name": "ESLint", "about": "Marks what ESLint finds and fixes it when you save" },
+  { "id": "Gruntfuggly.todo-tree", "name": "Todo Tree", "about": "Lists the TODO comments of a project in a side panel" },
+  { "id": "formulahendry.auto-rename-tag", "name": "Auto Rename Tag", "about": "Renames the closing HTML tag along with the opening one" },
+  { "id": "oderwat.indent-rainbow", "name": "indent-rainbow", "about": "Colours each step of indentation" },
+  { "id": "wayou.vscode-todo-highlight", "name": "TODO Highlight", "about": "Highlights TODO and FIXME in your code" },
+  { "id": "dzhavat.bracket-pair-toggler", "name": "Bracket Pair Colorization Toggler", "about": "Turns coloured brackets on and off" }
+]

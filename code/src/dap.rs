@@ -2,7 +2,7 @@
 use crate::{cdp, config, tools::{self, Tool}, workspace::name_of};
 use futures::channel::oneshot;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, io::{BufRead, BufReader, Write}, net::TcpStream, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicI64, Ordering}}, time::Duration};
+use std::{collections::HashMap, io::{BufRead, BufReader, Write}, net::TcpStream, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicI64, Ordering}}, time::Duration};
 
 pub enum Said { Event(String, Value), /// The adapter wants something from the app.
     Ask(i64, String, Value), Text(String), Gone }
@@ -11,7 +11,8 @@ pub type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Answer>>>>;
 /// A program being built, so that it can be called off.
 pub type Building = Arc<Mutex<Option<Child>>>;
 
-pub struct Client { tx: Box<dyn Fn(Value) -> bool + Send + Sync>, pending: Pending, next: AtomicI64, end: Mutex<End> }
+pub struct Client { tx: Box<dyn Fn(Value) -> bool + Send + Sync>, pending: Pending, next: AtomicI64, end: Mutex<End>, /// The app is quitting and can't wait long.
+    pub quick: AtomicBool }
 /// What has to be gone before the client is: a program, or a thread of ours.
 enum End { Program(Child), Thread(std::sync::mpsc::Receiver<()>) }
 
@@ -24,10 +25,12 @@ impl Client {
         let (pending, t): (Pending, _) = (Default::default(), tx.clone());
         let p = pending.clone();
         std::thread::spawn(move || { cdp::run(plan, t, rx, p, Arc::new(said)); let _ = done.send(()); });
-        Client { tx: Box::new(move |v| tx.send(cdp::In::Ask(v)).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Thread(end)) }
+        Client { tx: Box::new(move |v| tx.send(cdp::In::Ask(v)).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Thread(end)), quick: Default::default() }
     }
     /// Starts an adapter. With `tcp` it prints the port it listens on, which is how Delve does it.
     fn adapter(mut cmd: Command, tcp: bool, said: impl Fn(Said) + Clone + Send + 'static) -> anyhow::Result<Client> {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd.stdin(if tcp { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let err = child.stderr.take().unwrap();
         let s = said.clone();
@@ -64,7 +67,7 @@ impl Client {
             p.lock().unwrap().clear();
             said(Said::Gone);
         });
-        Ok(Client { tx: Box::new(move |v| tx.send(v).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Program(child)) })
+        Ok(Client { tx: Box::new(move |v| tx.send(v).is_ok()), pending, next: AtomicI64::new(1), end: Mutex::new(End::Program(child)), quick: Default::default() })
     }
     pub fn ask(&self, command: &str, arguments: Value) -> impl Future<Output = Answer> + use<> {
         let seq = self.next.fetch_add(1, Ordering::Relaxed);
@@ -84,7 +87,10 @@ impl Drop for Client {
         drop(self.ask("disconnect", json!({"terminateDebuggee": true})));
         let mut end = self.end.lock().unwrap();
         let c = match &mut *end { End::Program(c) => c, End::Thread(r) => { let _ = r.recv_timeout(Duration::from_millis(900)); return; } };
-        for _ in 0..40 { if !matches!(c.try_wait(), Ok(None)) { return; } std::thread::sleep(Duration::from_millis(20)); }
+        for _ in 0..if self.quick.load(Ordering::Relaxed) { 40 } else { 300 } { if !matches!(c.try_wait(), Ok(None)) { break; } std::thread::sleep(Duration::from_millis(20)); }
+        // What the adapter started goes with it. Flutter's leaves the app behind even when it ends by itself.
+        #[cfg(unix)]
+        unsafe { libc::killpg(c.id() as i32, libc::SIGKILL); }
         let _ = c.kill();
         let _ = c.wait();
     }
@@ -118,7 +124,8 @@ impl<E: std::fmt::Display> From<E> for No { fn from(e: E) -> Self { No::Because(
 pub enum How { Adapter(Command, bool), Ours(cdp::Plan) }
 pub struct Ready { pub how: How, pub kind: Kind, pub attach: bool, pub args: Value, pub temp: Option<PathBuf> }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Native, Go, Python, Js }
+pub enum Kind { Native, Go, Python, Js, /// From one of Kalpa's own extensions, by its type.
+    Kit(&'static str) }
 
 /// Which debugger a `type` in launch.json means. VS Code has had several names for each.
 pub fn kind(t: &str) -> Result<Kind, String> {
@@ -130,6 +137,7 @@ pub fn kind(t: &str) -> Result<Kind, String> {
         "chrome" | "pwa-chrome" | "msedge" | "pwa-msedge" | "firefox" => return Err("Web pages can't be debugged here yet. Kalpa Code can debug JavaScript and TypeScript that run in Node or Deno.".into()),
         "extensionHost" => return Err("VS Code extensions can't be debugged here.".into()),
         "" => return Err("This configuration has no \"type\".".into()),
+        t if let Some(t) = crate::kit::debugs(t) => Kind::Kit(t),
         t => return Err(format!("Kalpa Code can't debug \"{t}\". It can debug Rust, C, C++, Swift, Go, Python, JavaScript and TypeScript.")),
     })
 }
@@ -139,6 +147,7 @@ fn up<'a>(from: &'a Path, name: &str) -> Option<&'a Path> { from.ancestors().fin
 /// A configuration for the open file, or for the folder if the file isn't a program.
 pub fn guess(file: Option<&Path>, lang: &str, roots: &[PathBuf]) -> Result<Value, String> {
     let cfg = |v: Value| Ok(v);
+    if let Some(c) = crate::kit::guess(file.map(|f| (f, crate::theme::lang_id(lang))), roots) { return Ok(c); }
     if let Some(f) = file {
         let (dir, s) = (f.parent().unwrap_or(f), f.display().to_string());
         match crate::theme::lang_id(lang) {
@@ -261,6 +270,7 @@ pub fn prepare(c: &Value, root: &Path, building: &Building, say: &(impl Fn(Strin
     let own = |n: &str| tools::find(n).ok_or_else(|| No::Need(tools::TOOLS.iter().find(|t| t.name == n).unwrap()));
     match kind {
         Kind::Js => script(c, root, &cwd, env, say),
+        Kind::Kit(t) => { let cmd = crate::kit::prepare(t, c, &mut a, env)?; Ok(Ready { how: How::Adapter(cmd, false), kind, attach, args: Value::Object(a), temp: None }) }
         Kind::Native => {
             let dap = lldb()?;
             let mut temp = None;
