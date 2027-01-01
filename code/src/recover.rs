@@ -5,7 +5,7 @@
 use crate::{buffer::Buffer, config, editor::Editor, theme, workspace::*};
 use gpui::*;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashSet, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{OnceLock, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{cell::RefCell, collections::HashSet, fs, path::{Path, PathBuf}, rc::{Rc, Weak}, sync::{OnceLock, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 fn top() -> PathBuf { config::data_dir().join("backups") }
 fn millis() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
@@ -17,7 +17,8 @@ fn mine() -> Option<&'static Path> {
         let d = top().join(format!("{}-{}", millis(), std::process::id()));
         fs::create_dir_all(&d).ok()?;
         // What is in here may be private, and the original may have been too.
-        let _ = fs::set_permissions(top(), fs::Permissions::from_mode(0o700));
+        #[cfg(unix)]
+        let _ = fs::set_permissions(top(), std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let f = fs::File::create(d.join("lock")).ok()?;
         f.try_lock().ok()?;
         Some((d, f))

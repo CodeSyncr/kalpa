@@ -61,6 +61,13 @@ type (
 		Mac     map[string]codeFile `json:"mac"` // what the app updates itself from, by processor
 		Disk    codeFile            `json:"disk"`
 		DiskFor string              `json:"disk_for"`
+		Others  []codeOther         `json:"others,omitempty"` // installers for Windows and Linux
+	}
+	codeOther struct {
+		OS   string `json:"os"`
+		Kind string `json:"kind"`
+		Arch string `json:"arch"`
+		codeFile
 	}
 	codeManifest struct {
 		Name        string   `json:"name"`
@@ -97,12 +104,16 @@ func cmdPublishCode(args []string, stdout, stderr io.Writer) error {
 	key := fl.String("key", "keys/kalpa-code.key", "signing key")
 	store := fl.String("store", "", "store folder (default: <out>/code)")
 	app := fl.Bool("app", false, "publish the app in code/target/mac too")
+	without := fl.String("without", "", "leave out the installers for this system: windows or linux")
 	pos, err := parse(fl, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 0 {
-		return errors.New("usage: kalpa publish-code [--app] [--store DIR]")
+		return errors.New("usage: kalpa publish-code [--app [--without SYSTEM]] [--store DIR]")
+	}
+	if *without != "" && *without != "windows" && *without != "linux" {
+		return fmt.Errorf("--without %s: it takes windows or linux", *without)
 	}
 	root, err := repoRoot()
 	if err != nil {
@@ -126,11 +137,14 @@ func cmdPublishCode(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "%-18s %-8s %4d KB\n", e.ID, e.Version, e.Size>>10+1)
 	}
 	if *app {
-		a, err := publishApp(filepath.Join(root, "code"), *store, signer, time.Now())
+		a, err := publishApp(filepath.Join(root, "code"), *store, *without, signer, time.Now())
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "%-18s %-8s %4d MB\n", "Kalpa Code", a.Version, a.Disk.Size>>20)
+		for _, o := range a.Others {
+			fmt.Fprintf(stdout, "%-18s %-8s %4d MB\n", "  "+o.OS+" "+o.Kind, a.Version, o.Size>>20)
+		}
 	}
 	fmt.Fprintf(stdout, "written to %s\n", *store)
 	return nil
@@ -214,7 +228,7 @@ func publishLibrary(from, store string, signer *sign.Signer) (*codeLibrary, erro
 	return lib, writeSigned(store, "library", signer, lib)
 }
 
-func publishApp(crate, store string, signer *sign.Signer, now time.Time) (*codeApp, error) {
+func publishApp(crate, store, without string, signer *sign.Signer, now time.Time) (*codeApp, error) {
 	out := filepath.Join(crate, "target", "mac")
 	zips, err := filepath.Glob(filepath.Join(out, "Kalpa-Code-*.zip"))
 	if err != nil {
@@ -242,6 +256,9 @@ func publishApp(crate, store string, signer *sign.Signer, now time.Time) (*codeA
 		return nil, err
 	}
 	files[dmg] = a.Disk
+	if a.Others, err = otherInstallers(crate, a.Version, without, files); err != nil {
+		return nil, err
+	}
 	changes, err := os.ReadFile(filepath.Join(crate, "CHANGES.md"))
 	if err != nil {
 		return nil, err
@@ -253,7 +270,7 @@ func publishApp(crate, store string, signer *sign.Signer, now time.Time) (*codeA
 	if err := readSigned(store, "app", signer, was); err != nil {
 		return nil, err
 	}
-	if was.Version != "" && !newer(a.Version, was.Version) && (a.Version != was.Version || a.Disk.SHA256 != was.Disk.SHA256) {
+	if was.Version != "" && !newer(a.Version, was.Version) && (a.Version != was.Version || a.Disk.SHA256 != was.Disk.SHA256 || !slices.Equal(a.Others, was.Others) && len(was.Others) > 0) {
 		return nil, fmt.Errorf("%s is out already: give this one a higher version", was.Version)
 	}
 	for from, f := range files {
@@ -266,6 +283,36 @@ func publishApp(crate, store string, signer *sign.Signer, now time.Time) (*codeA
 		}
 	}
 	return a, writeSigned(store, "app", signer, a)
+}
+
+// otherInstallers finds what code/pc/make.sh has built, in the order the page lists it. A
+// system that wasn't built, or is named in without, is left out, and one of another version is an error.
+func otherInstallers(crate, version, without string, files map[string]codeFile) ([]codeOther, error) {
+	var v []codeOther
+	for _, o := range []struct{ os, kind string }{{"windows", "exe"}, {"linux", "deb"}, {"linux", "tar.gz"}} {
+		if o.os == without {
+			continue
+		}
+		dir := filepath.Join(crate, "target", o.os)
+		all, err := filepath.Glob(filepath.Join(dir, "Kalpa-Code-*."+o.kind))
+		if err != nil {
+			return nil, err
+		}
+		if len(all) == 0 {
+			continue
+		}
+		p := filepath.Join(dir, "Kalpa-Code-"+version+"-x86_64."+o.kind)
+		if len(all) > 1 || all[0] != p {
+			return nil, fmt.Errorf("%s isn't %s: run code/pc/make.sh again", all[0], version)
+		}
+		f, err := describeFile(p)
+		if err != nil {
+			return nil, err
+		}
+		files[p] = f
+		v = append(v, codeOther{o.os, o.kind, "x86_64", f})
+	}
+	return v, nil
 }
 
 // notesFor gives the points under a version's heading.

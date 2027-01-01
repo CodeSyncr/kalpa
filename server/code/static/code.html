@@ -2,42 +2,82 @@
 <html lang="en">
 <head>
 {{template "head"}}
-<title>Kalpa Code: a code editor for the Mac, and its extensions</title>
-<meta name="description" content="Kalpa's own code editor, written in Rust, with Claude Code built in. Download it and see which languages and extensions it has.">
+<title>Kalpa Code: a native code editor with Claude Code built in</title>
+<meta name="description" content="A code editor written in Rust and drawn on the GPU, with Claude Code built in and VS Code's shortcuts. No browser inside.">
+<script src="/code/code.js" defer></script>
 </head>
 <body>
-<a class="skip" href="#extensions">Skip to the extensions</a>
-<header class="grid top">
-  <h1>Kalpa Code</h1>
-  <div class="lead">
-    <p class="big">A code editor for the Mac, written in Rust, with Claude Code built in.</p>
-    {{with .App}}<p><a class="action" href="/code/v1/files/{{.Disk.SHA256}}/{{.Disk.File}}">Download for Mac</a></p>
-    <p class="small">Version {{.Version}}, {{mb .Disk.Size}}. For Macs with {{chip .DiskFor}} and macOS 13 or later.</p>
-    <p class="small">Apple hasn't checked this app, so macOS stops it the first time. Open System Settings, then Privacy &amp; Security, and choose Open Anyway.</p>
-    {{else}}<p>There is no download yet.</p>{{end}}
+<a class="skip" href="#download">Skip to the downloads</a>
+<header class="night hero">
+  {{template "bar"}}
+  <div class="grid pitch">
+    <h1>A code editor that isn't a web browser</h1>
+    <div class="lead">
+      <p>Kalpa Code is written in Rust and drawn on the GPU, with Claude Code built in. The shortcuts are the ones you know from VS&nbsp;Code.</p>
+      {{with .App}}{{with index .Downloads 0}}<p><a class="action" id="get" href="{{.Path}}">Download for {{.Name}}</a></p>
+      <p class="small" id="about-get">{{.Say}}</p>{{end}}{{else}}<p>There is no download yet.</p>{{end}}
+    </div>
+    <button class="perch" type="button" aria-label="Say hello to Ketu, the comet">{{template "ketu"}}</button>
   </div>
+  <div class="grid"><picture class="window">
+    <source media="(max-width: 699px)" srcset="/code/claude-758.webp" width="758" height="1622">
+    <img src="/code/window-1296.webp" srcset="/code/window-1296.webp 1296w, /code/window-2592.webp 2592w" sizes="(min-width: 1700px) 1540px, 89vw" width="1296" height="846" fetchpriority="high" alt="Kalpa Code with a Rust file open. In the panel beside it Claude has read a change and asks to run a command that checks it.">
+  </picture></div>
 </header>
 <main>
-<section class="grid library" id="extensions" aria-labelledby="ext">
+<section class="night debug" aria-labelledby="debug"><div class="grid">
+  <div class="words">
+    <h2 id="debug">Stop the program and look inside</h2>
+    <p>Set a breakpoint, press F5, and read every value where it stands. It debugs JavaScript and TypeScript in your own Node or Deno, and Rust, C, C++, Swift, Go, Python and Dart.</p>
+  </div>
+  <img src="/code/debug-780.webp" srcset="/code/debug-780.webp 780w, /code/debug-1560.webp 1560w" sizes="(min-width: 900px) 62vw, 90vw" width="1560" height="1058" loading="lazy" alt="A JavaScript program paused at a breakpoint, with its variables and call stack at the left.">
+</div></section>
+<section class="ember" aria-labelledby="vs"><div class="grid">
+  <h2 id="vs">Your VS Code extensions can come along</h2>
+  <img src="/code/tailwind-780.webp" srcset="/code/tailwind-780.webp 780w, /code/tailwind-1560.webp 1560w" sizes="(min-width: 900px) 54vw, 90vw" width="1560" height="957" loading="lazy" alt="Tailwind class suggestions with a colour square beside each, in a React file.">
+  <div class="words">
+    <p>We run each of these in the editor before it gets a Supported badge. None of them needs Node to be installed. Themes, icons and snippets from Open VSX work too.</p>
+    {{with .Tested}}<ul class="names">{{range .}}
+      <li><a href="{{vsx .ID}}">{{.Name}}</a><span>{{.About}}</span></li>{{end}}
+    </ul>{{end}}
+  </div>
+</div></section>
+<section class="night box" aria-labelledby="box"><div class="grid">
+  <h2 id="box">Also in the box</h2>
+  <dl>
+    <div><dt>Git</dt><dd>Stage, commit, amend, stash, branches, history, conflicts, and who wrote a line.</dd></div>
+    <div><dt>Terminal and tasks</dt><dd>Reads your <code>tasks.json</code>, finds npm, Cargo, Go, Swift and make tasks, and puts errors in Problems.</dd></div>
+    <div><dt>Search</dt><dd>All of VS Code's own source, about 22,000 files, takes about a second.</dd></div>
+    <div><dt>Unsaved work</dt><dd>Copied aside while you type, and back after a crash or a power cut.</dd></div>
+    <div><dt>Claude sessions</dt><dd>Side by side in tabs, with fork, rewind, and a review of every change.</dd></div>
+    <div><dt>Quiet</dt><dd>Left alone, it uses next to no processor time, and Ketu rests too.</dd></div>
+  </dl>
+</div></section>
+<section class="paper library" id="extensions" aria-labelledby="ext"><div class="grid">
   <h2 id="ext">Extensions we make</h2>
-  {{if .Extensions}}<p class="intro">They bring a language's own tools into the editor. Install one here or from the Extensions panel in the app, which keeps them up to date.</p>
+  {{if .Extensions}}<p class="intro">Each brings a language's own tools into the editor. Install one here or from the Extensions panel, which keeps them up to date.</p>
   <ul class="rows">{{range .Extensions}}
     <li><a href="/code/extensions/{{.ID}}"><strong>{{.Name}}</strong><span>{{.About}}</span></a></li>{{end}}
   </ul>
   {{else}}<p class="intro">None are published yet.</p>{{end}}
-</section>
-{{with .Tested}}<section class="grid tested" aria-labelledby="tested">
-  <h2 id="tested">From the VS Code world</h2>
-  <p class="intro">We ran each of these in Kalpa Code, without Node. Themes, icons and snippets from Open VSX work too.</p>
-  <ul class="names">{{range .}}
-    <li><a href="{{vsx .ID}}">{{.Name}}</a><span>{{.About}}</span></li>{{end}}
+</div></section>
+{{with .App}}<section class="night downloads" id="download" aria-labelledby="down"><div class="grid">
+  <h2 id="down">Get {{.Version}}</h2>
+  <ul>{{range .Downloads}}
+    <li data-os="{{.OS}}" data-name="{{.Name}}" data-say="{{.Say}}"><a href="{{.Path}}"><strong>{{.Name}}</strong><span>{{.Label}}</span></a><p>{{.Need}}</p></li>{{end}}
   </ul>
-</section>{{end}}
-{{with .App}}{{if .Notes}}<section class="grid news" aria-labelledby="news">
-  <h2 id="news">New in {{.Version}}</h2>
+  <div class="first">
+    <h3>The first start</h3>
+    <p><b>On a Mac</b>, Apple hasn't checked this app, so macOS stops it once. Open System Settings, then Privacy &amp; Security, and choose Open Anyway.</p>
+    {{if .Has "windows"}}<p><b>On Windows</b>, SmartScreen doesn't know the installer yet. Choose More info, then Run anyway. This is a first version for Windows. Extensions that run JavaScript don't work on Windows yet.</p>{{end}}
+    {{if .Has "linux"}}<p><b>On Linux</b>, you need a graphics driver with Vulkan. The package adds Kalpa Code to your applications menu.</p>{{end}}
+  </div>
+</div></section>
+{{if .Notes}}<section class="night news" id="news" aria-labelledby="new"><div class="grid">
+  <h2 id="new">New in this version</h2>
   <div class="notes"><ul>{{range .Notes}}<li>{{.}}</li>{{end}}</ul>
-  <p class="small"><time datetime="{{.Date}}">{{day .Date}}</time>. If you have Kalpa Code already, it offers you this version by itself.</p></div>
-</section>{{end}}{{end}}
+  <p class="small"><time datetime="{{.Date}}">{{day .Date}}</time>. If you have Kalpa Code already, it offers you new versions by itself.</p></div>
+</div></section>{{end}}{{end}}
 </main>
 {{template "foot"}}
 </body>

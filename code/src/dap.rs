@@ -354,7 +354,7 @@ fn script(c: &Value, root: &Path, cwd: &Path, env: Map<String, Value>, say: &(im
     }
     if !cwd.is_dir() { return Err(No::Because(format!("The folder {} doesn't exist.", cwd.display()))); }
     let shell = c["type"] == "node-terminal";
-    let name = if shell { "/bin/zsh" } else { text("runtimeExecutable").unwrap_or(if c["type"] == "deno" { "deno" } else { "node" }) };
+    let name = if shell { config::SHELL } else { text("runtimeExecutable").unwrap_or(if c["type"] == "deno" { "deno" } else { "node" }) };
     let base = name_of(Path::new(name));
     let exe = if name.contains('/') { Some(cwd.join(name)).filter(|p| p.is_file()) } else { cwd.ancestors().map(|d| d.join("node_modules/.bin").join(name)).find(|p| p.is_file()).or_else(|| config::which(name)) };
     let exe = exe.ok_or_else(|| No::Because(match &*base { "node" => "Running JavaScript needs Node or Deno, and Node isn't installed. Kalpa Code itself uses neither.".into(), b => format!("{b} isn't installed.") }))?;

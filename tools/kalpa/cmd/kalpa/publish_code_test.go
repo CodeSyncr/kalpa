@@ -72,7 +72,7 @@ func TestPublishCode(t *testing.T) {
 	write("target/mac/Kalpa-Code-0.10.0-arm64.zip", "zip")
 	write("target/mac/Kalpa-Code-0.10.0.dmg", "dmg")
 	write("CHANGES.md", "## 0.10.0\n\n- One\n- Two\n\n## 0.9.0\n- Old\n")
-	app := func() (*codeApp, error) { return publishApp(crate, store, signer, time.Unix(0, 0)) }
+	app := func() (*codeApp, error) { return publishApp(crate, store, "", signer, time.Unix(0, 0)) }
 	a, err := app()
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +80,27 @@ func TestPublishCode(t *testing.T) {
 	if a.Version != "0.10.0" || len(a.Notes) != 2 || a.Mac["arm64"].Size != 3 || a.Date != "1970-01-01" {
 		t.Errorf("%+v", a)
 	}
+	// Installers for other systems may follow, but not change, and not be of another version.
+	write("target/linux/Kalpa-Code-0.10.0-x86_64.deb", "deb")
+	write("target/windows/Kalpa-Code-0.10.0-x86_64.exe", "exe!")
+	if v, err := otherInstallers(crate, "0.10.0", "windows", map[string]codeFile{}); err != nil || len(v) != 1 || v[0].OS != "linux" {
+		t.Errorf("without windows: %+v %v", v, err)
+	}
+	if a, err = app(); err != nil || len(a.Others) != 2 || a.Others[0].OS != "windows" || a.Others[0].Size != 4 || a.Others[1].Kind != "deb" {
+		t.Errorf("%+v %v", a, err)
+	} else if b, err := os.ReadFile(filepath.Join(store, "files", a.Others[1].SHA256, a.Others[1].File)); string(b) != "deb" {
+		t.Errorf("%q %v", b, err)
+	}
+	write("target/linux/Kalpa-Code-0.10.0-x86_64.deb", "changed")
+	if _, err := app(); err == nil {
+		t.Error("an installer changed under the same version")
+	}
+	write("target/linux/Kalpa-Code-0.10.0-x86_64.deb", "deb")
+	write("target/linux/Kalpa-Code-0.9.0-x86_64.tar.gz", "old")
+	if _, err := app(); err == nil || !strings.Contains(err.Error(), "make.sh") {
+		t.Errorf("an old installer was published: %v", err)
+	}
+	os.Remove(filepath.Join(crate, "target/linux/Kalpa-Code-0.9.0-x86_64.tar.gz"))
 	write("target/mac/Kalpa-Code-0.10.0.dmg", "other")
 	if _, err := app(); err == nil {
 		t.Error("the same version was published twice")

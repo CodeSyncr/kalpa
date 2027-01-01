@@ -8,13 +8,14 @@ actions!(editor, [Left, Right, Up, Down, SelLeft, SelRight, SelUp, SelDown, Word
     Home, End, SelHome, SelEnd, DocStart, DocEnd, SelDocStart, SelDocEnd, PageUp, PageDown, SelPageUp, SelPageDown,
     Backspace, Delete, DeleteWord, DeleteWordRight, DeleteToStart, Newline, NewlineBelow, NewlineAbove, HardNewline, Tab, Outdent, Escape, SelectAll, Copy, Cut, Paste, Undo, Redo,
     ToggleComment, BlockComment, LineUp, LineDown, CopyLineUp, CopyLineDown, DeleteLine, NextMatch, AllMatches, CursorAbove, CursorBelow,
-    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature, SortClasses, FixLint]);
+    Find, Replace, FindNext, FindPrev, Fold, Unfold, FoldAll, UnfoldAll, Definition, Complete, Hover, FormatDoc, FormatPart, WordWrap, SelectLine, JumpBracket, NextProblem, Rename, References, QuickFix, Signature, SortClasses, FixLint]);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Full, Line, Auto }
 #[derive(Clone, Debug)]
 pub enum Event { Changed, Moved, Submit, Cancel, Up, Down, GoTo(Value), Focused, Rename, References, QuickFix, /// The margin was clicked beside a line.
-    Break(usize), BreakMenu(usize, Point<Pixels>) }
+    Break(usize), /// The file should be formatted, or only what is selected.
+    Format(bool), BreakMenu(usize, Point<Pixels>) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row { pub line: usize, pub start: usize, pub end: usize }
@@ -796,6 +797,17 @@ impl Editor {
 
     /// Puts new text in from the disk, touching only what differs, so cursors and undo survive.
     pub fn reload(&mut self, text: &str, cx: &mut Context<Self>) {
+        let ro = std::mem::take(&mut self.read_only);
+        let scroll = self.scroll;
+        self.become_text(text, cx);
+        self.read_only = ro;
+        self.scroll = scroll;
+        self.follow = None;
+        self.buf.borrow_mut().mark_saved();
+        cx.emit(Event::Moved);
+    }
+    /// Makes the text into another one, line by line, so that cursors stay where they belong.
+    pub fn become_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let fresh = Buffer::new(text);
         let edits = {
             let b = self.buf.borrow();
@@ -806,14 +818,7 @@ impl Editor {
             let mut starts = vec![0]; for s in &old { starts.push(starts.last().unwrap() + s.chars().count()); }
             d.ops().iter().filter(|o| o.tag() != similar::DiffTag::Equal).map(|o| (starts[o.old_range().start]..starts[o.old_range().end], new[o.new_range()].concat())).collect::<Vec<_>>()
         };
-        let ro = std::mem::take(&mut self.read_only);
-        let scroll = self.scroll;
-        self.edit_lines(edits, cx);
-        self.read_only = ro;
-        self.scroll = scroll;
-        self.follow = None;
-        self.buf.borrow_mut().mark_saved();
-        cx.emit(Event::Moved);
+        self.apply(edits, cx);
     }
 
     // ---- folding ----
@@ -1439,21 +1444,33 @@ impl Editor {
         while a > 1 && b.char(a - 1) == Some('.') && b.char(a - 2).is_some_and(|c| class(c) == 0) { a = Self::word_at(&b, a - 2).start; }
         b.slice(a..r.end)
     }
-    /// Asks the server to tidy the file. Finishes with nothing when it can't.
-    pub fn format(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let Some(s) = self.helper.clone().or(self.server.clone()).filter(|_| self.buf.borrow().path.is_some()) else { return Task::ready(()) };
+    /// The lines with the selection, without the end of the last one.
+    pub fn chosen_lines(&self) -> Range<usize> {
+        let b = self.buf.borrow();
+        let s = self.sels.iter().max_by_key(|s| s.end() - s.start()).copied().unwrap_or(Sel::caret(0));
+        let (first, last) = (b.pos(s.start()).0, b.pos(s.end()));
+        // A selection that ends where a line starts has nothing of that line.
+        let last = if last.1 == 0 && last.0 > first { last.0 - 1 } else { last.0 };
+        if s.is_empty() { b.at(first, 0)..b.at(last, usize::MAX) } else { s.start()..s.end() }
+    }
+    /// Asks the language server to tidy the file, or a part of it. Nothing if there is none that can.
+    pub fn format(&mut self, part: Option<Range<usize>>, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let path = self.buf.borrow().path.clone()?;
+        let s = [&self.helper, &self.server].into_iter().flatten().find(|s| s.can(if part.is_some() { "/documentRangeFormattingProvider" } else { "/documentFormattingProvider" }))?.clone();
         self.sync(&s);
         let v = self.buf.borrow().version;
-        let r = s.request("textDocument/formatting", json!({"textDocument":{"uri":lsp::uri(self.buf.borrow().path.as_ref().unwrap())},"options":{"tabSize":self.tab,"insertSpaces":self.spaces}}));
+        let mut ask = json!({"textDocument":{"uri":lsp::uri(&path)},"options":{"tabSize":self.tab,"insertSpaces":self.spaces}});
+        if let Some(r) = &part { let b = self.buf.borrow(); let p = |at| { let (l, c) = b.to_lsp(at); json!({"line":l,"character":c}) }; ask["range"] = json!({"start":p(r.start),"end":p(r.end)}); }
+        let r = s.request(if part.is_some() { "textDocument/rangeFormatting" } else { "textDocument/formatting" }, ask);
         let wait = cx.background_executor().timer(Duration::from_secs(3));
-        cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
             let v2 = match futures::future::select(r, wait).await { futures::future::Either::Left((v, _)) => v.unwrap_or_default(), _ => return };
             let _ = this.update(cx, |e, cx| {
                 if e.buf.borrow().version != v { return; }
                 let edits = { let b = e.buf.borrow(); v2.as_array().into_iter().flatten().filter_map(|x| Some((lsp_range(&b, &x["range"]), x["newText"].as_str()?.to_string()))).collect::<Vec<_>>() };
                 e.edit_lines(edits, cx);
             });
-        })
+        }))
     }
     fn next_problem(&mut self, cx: &mut Context<Self>) {
         let mut v: Vec<(usize, usize)> = self.diags.iter().map(|d| d.start).collect();
@@ -1633,7 +1650,7 @@ impl Editor {
             self.drag = Drag::Text(3, at);
             return self.select(vec![Sel::new(r.start, r.end)], cx);
         }
-        if e.modifiers.platform && self.mode == Mode::Full { self.select(vec![Sel::caret(at)], cx); return self.definition(cx); }
+        if e.modifiers.secondary(cx) && self.mode == Mode::Full { self.select(vec![Sel::caret(at)], cx); return self.definition(cx); }
         let n = e.click_count.min(3) as u8;
         let mut v = if e.modifiers.alt { self.sels.clone() } else { vec![] };
         if e.modifiers.shift && !e.modifiers.alt { let a = self.sels.last().map_or(0, |s| s.anchor); v.push(Sel::new(a, at)); }
@@ -1653,7 +1670,7 @@ impl Editor {
         let (f, some, edit) = (self.focus.clone(), self.selected_len() > 0, !self.read_only);
         let full = self.mode == Mode::Full;
         let m = menu::Items::default()
-            .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(self.server.is_some(), "Find All References", References, &f, cx).action(self.server.is_some(), "Rename Symbol…", Rename, &f, cx).action(self.server.is_some(), "Quick Fix…", QuickFix, &f, cx).line().action(true, "Change All Occurrences", AllMatches, &f, cx).action(self.server.is_some() || self.helper.is_some(), "Format Document", FormatDoc, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
+            .when(full && edit, |m| m.action(self.server.is_some(), "Go to Definition", Definition, &f, cx).action(self.server.is_some(), "Find All References", References, &f, cx).action(self.server.is_some(), "Rename Symbol…", Rename, &f, cx).action(self.server.is_some(), "Quick Fix…", QuickFix, &f, cx).line().action(true, "Change All Occurrences", AllMatches, &f, cx).action(true, "Format Document", FormatDoc, &f, cx).action(some, "Format Selection", FormatPart, &f, cx).action(true, "Toggle Comment", ToggleComment, &f, cx).line())
             .action(edit && (full || some), "Cut", Cut, &f, cx).action(full || some, "Copy", Copy, &f, cx).action(edit, "Paste", Paste, &f, cx).action(true, "Select All", SelectAll, &f, cx)
             .when(full, |m| m.line().action(true, "Find", Find, &f, cx).when(edit, |m| m.action(true, "Toggle Breakpoint", ws::ToggleBreak, &f, cx).action(true, "File History", ws::FileHistory, &f, cx).action(true, "Ask Claude About This", ws::AskSelection, &f, cx)).line().action(true, "Command Palette…", ws::Commands, &f, cx));
         menu::show(e.position, m, window, cx);
@@ -2312,7 +2329,7 @@ impl Render for Editor {
                 Definition => |e, _, cx| e.definition(cx);
                 Complete => |e, _, cx| e.complete(true, cx); SortClasses => |e, _, cx| e.sort_classes(cx); FixLint => |e, _, cx| e.fix_all(cx).detach();
                 Hover => |e, _, cx| { let at = e.head(); e.show_hover(at, cx) };
-                FormatDoc => |e, _, cx| e.format(cx).detach();
+                FormatDoc => |_, _, cx| cx.emit(Event::Format(false)); FormatPart => |_, _, cx| cx.emit(Event::Format(true));
                 WordWrap => |e, _, cx| { e.wrap = !e.wrap; e.rows_key.0 = u64::MAX; cx.notify() };
                 NextProblem => |e, _, cx| e.next_problem(cx);
                 Rename => |_, _, cx| cx.emit(Event::Rename);
@@ -2350,7 +2367,7 @@ pub fn keys() -> Vec<KeyBinding> {
         f => { "alt-k" AskSelection, "cmd-enter" NewlineBelow, "shift-cmd-enter" NewlineAbove, "cmd-/" ToggleComment, "shift-alt-a" BlockComment, "alt-up" LineUp, "alt-down" LineDown, "shift-alt-up" CopyLineUp, "shift-alt-down" CopyLineDown,
             "shift-cmd-k" DeleteLine, "cmd-d" NextMatch, "shift-cmd-l" AllMatches, "alt-cmd-up" CursorAbove, "alt-cmd-down" CursorBelow, "cmd-l" SelectLine, "shift-cmd-\\" JumpBracket,
             "cmd-]" Tab, "cmd-[" Outdent, "cmd-f" Find, "alt-cmd-f" Replace, "cmd-g" FindNext, "shift-cmd-g" FindPrev, "f3" FindNext, "shift-f3" FindPrev, "alt-cmd-[" Fold, "alt-cmd-]" Unfold, "cmd-k cmd-0" FoldAll, "cmd-k cmd-j" UnfoldAll,
-            "f12" Definition, "ctrl-space" Complete, "cmd-k cmd-i" Hover, "shift-alt-f" FormatDoc, "alt-z" WordWrap, "f8" NextProblem, "f2" Rename, "shift-f12" References, "cmd-." QuickFix, "shift-cmd-space" Signature }
+            "f12" Definition, "ctrl-space" Complete, "cmd-k cmd-i" Hover, "shift-alt-f" FormatDoc, "cmd-k cmd-f" FormatPart, "alt-z" WordWrap, "f8" NextProblem, "f2" Rename, "shift-f12" References, "cmd-." QuickFix, "shift-cmd-space" Signature }
     }
 }
 

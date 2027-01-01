@@ -48,7 +48,7 @@ fn id_of(m: &Value) -> String { format!("{}.{}", m["publisher"].as_str().unwrap_
 /// Extensions whose code has been tried here, and runs.
 const TRIED: &[&str] = &["oderwat.indent-rainbow", "wayou.vscode-todo-highlight", "dzhavat.bracket-pair-toggler"];
 /// The same for those that change files, start programs or use the network. They only run once someone allowed it.
-const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree", crate::tailwind::ID, crate::eslint::ID];
+const TRIED_OPEN: &[&str] = &["formulahendry.auto-rename-tag", "gruntfuggly.todo-tree", crate::tailwind::ID, crate::eslint::ID, "esbenp.prettier-vscode"];
 #[cfg(test)]
 pub fn tried() -> Vec<String> { TRIED.iter().chain(TRIED_OPEN).map(|t| t.to_lowercase()).collect() }
 /// Whether an extension needs to be allowed before it runs.
@@ -72,7 +72,8 @@ pub fn support(id: &str, manifest: &Value) -> Support {
     if let Some((_, bin)) = SERVERS.iter().find(|(e, _)| e.eq_ignore_ascii_case(id)) {
         return Support::Server(bin, crate::tools::find(bin).is_some());
     }
-    if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) || needs_leave(id) { return Support::Runs; }
+    // What Node has is only there on Unix so far.
+    if TRIED.iter().any(|t| t.eq_ignore_ascii_case(id)) || cfg!(unix) && needs_leave(id) { return Support::Runs; }
     if crate::kit::is_kit(manifest) { return Support::Data; }
     let code = manifest["main"].is_string() || manifest["browser"].is_string();
     let data = ["themes", "iconThemes", "grammars", "snippets"].iter().any(|k| manifest["contributes"][*k].as_array().is_some_and(|a| !a.is_empty()));

@@ -113,7 +113,10 @@ pub fn merge(old: &[Diag], by: &str, new: Vec<Diag>) -> Vec<Diag> {
 
 pub fn uri(p: &Path) -> String {
     let mut s = String::from("file://");
-    for b in p.to_string_lossy().bytes() {
+    let t = p.to_string_lossy();
+    // `C:\a` is `/C:/a` there.
+    let t = if cfg!(windows) { format!("/{}", t.trim_start_matches(r"\\?\").replace('\\', "/")) } else { t.into_owned() };
+    for b in t.bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { s.push(b as char) } else { s += &format!("%{b:02X}") }
     }
     s
@@ -125,7 +128,9 @@ pub fn from_uri(u: &str) -> Option<PathBuf> {
         if s[i] == b'%' && let Some(b) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) { v.push(b); i += 3; }
         else { v.push(s[i]); i += 1; }
     }
-    String::from_utf8(v).ok().map(PathBuf::from)
+    let s = String::from_utf8(v).ok()?;
+    if cfg!(windows) && s.as_bytes().get(2) == Some(&b':') { return Some(format!("{}{}", s[1..2].to_uppercase(), &s[2..]).replace('/', "\\").into()); }
+    Some(s.into())
 }
 
 pub fn read(r: &mut impl BufRead) -> Option<Value> {

@@ -188,7 +188,7 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 - A signed list has no date limit, so a server could go on showing an old one. The app never goes back to an older version for it.
 - Panels of extensions show trees only. Those with web pages, views inside the Explorer, drag and drop and checkboxes are missing.
 - ESLint's server holds about 140 MB in a small TypeScript project, and is idle after 2 seconds. An ESLint that is installed while the project is open is seen after "ESLint: Restart ESLint Server".
-- GitLens, Prettier and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
+- GitLens and most other JavaScript extensions, their debuggers among them, don't work. They need more of the
   `vscode` module (suggestions, language servers, web pages), and to be tried.
 - Missing from Node's modules: web servers, Brotli, encryption, worker threads and native add-ons. A program that an allowed extension starts
   on purpose to outlive it (`detached`) goes on after the app ends, as with Node.
@@ -200,4 +200,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
   (`sudo DevToolsSecurity -enable`). The app says so if starting takes long, and never turns it on itself.
 - Codicons, Seti icons, themes and snippets come from VS Code (MIT and CC BY 4.0); see
   `code/assets/THIRD-PARTY.md`.
-- GPUI also runs on Linux, so the same crate can come to Kalpa itself. That hasn't been tried.
+- The same crate runs on Linux, so it can come to Kalpa itself. It was used on Debian 13 and Ubuntu 24.04 under X11 with a software Vulkan
+  driver. With Mesa 23.2's the window stays black. Wayland, a real graphics card and a HiDPI screen weren't tried.
+- The helper is only closed off by the system on macOS. Elsewhere it has no functions to write files, start programs or use the network,
+  but nothing else holds it back.
+- Windows is built on Linux with `cargo-xwin`. The toolkit wants its shaders from Microsoft's `fxc.exe`, so they are kept ready-made in
+  `code/pc/shaders`, tied to the toolkit's source by its hash. `node.rs` needs Unix, so extensions that were allowed more don't run there.
+- Prettier's process holds 26 to 34 MB. Its results are the same as those of the real Node for nine kinds of files.

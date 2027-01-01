@@ -3,14 +3,19 @@
 use crate::{config::{self, Settings}, library::{self, File}};
 use gpui::{App, AppContext, BorrowAppContext, Global};
 use serde::Deserialize;
-use std::{collections::HashMap, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
+use std::{collections::HashMap, path::PathBuf, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
 
 pub const ARG: &str = "--update";
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
 const ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
 
 #[derive(Deserialize, Clone, Debug)]
-pub struct New { pub version: String, #[serde(default)] pub notes: Vec<String>, #[serde(default)] mac: HashMap<String, File> }
+pub struct New { pub version: String, #[serde(default)] pub notes: Vec<String>, #[serde(default)] mac: HashMap<String, File>, #[serde(default)] others: Vec<Other> }
+/// An installer for Windows or Linux. People run those themselves.
+#[derive(Deserialize, Clone, Debug)]
+struct Other { os: String, arch: String }
+impl New { /// Whether there is one for this computer.
+    fn here(&self) -> bool { if cfg!(target_os = "macos") { self.mac.contains_key(ARCH) } else { self.others.iter().any(|o| o.os == std::env::consts::OS && o.arch == ARCH) } } }
 #[derive(Clone)]
 pub enum State { None, Found(New), Getting(New, Arc<AtomicUsize>), Ready(New, PathBuf) }
 pub struct Updates { pub state: State, /// Put off until the next start.
@@ -19,6 +24,9 @@ pub struct Updates { pub state: State, /// Put off until the next start.
 impl Global for Updates {}
 
 /// The .app we run from, if it is one that can be replaced.
+#[cfg(not(target_os = "macos"))]
+fn bundle() -> Option<PathBuf> { None }
+#[cfg(target_os = "macos")]
 fn bundle() -> Option<PathBuf> {
     let p = std::env::current_exe().ok()?.canonicalize().ok()?;
     let app = p.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
@@ -57,7 +65,7 @@ pub async fn look(cx: &mut gpui::AsyncApp) -> Result<bool, String> {
         }
     }).await.map_err(|e: anyhow::Error| e.to_string())?;
     let Some(new) = new else { return Ok(false) };
-    let yes = library::newer(&new.version, NOW) && new.mac.contains_key(ARCH);
+    let yes = library::newer(&new.version, NOW) && new.here();
     if yes { cx.update(|cx| set(cx, |u| { u.state = State::Found(new); u.later = false; })); }
     Ok(yes)
 }
@@ -122,10 +130,14 @@ fn swap(cx: &mut App) {
     let (State::Ready(_, new), Some(old)) = (&u.state, bundle()) else { return };
     let mut c = Command::new(new.join("Contents/MacOS/kalpa-code"));
     c.arg(ARG).arg(std::process::id().to_string()).arg(new).arg(old).arg(if u.again.is_some() { "open" } else { "stay" }).args(u.again.iter().flatten());
+    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
-/// What the new one does when the old one starts it like that.
+/// What the new one does when the old one starts it like that. Only on a Mac.
+#[cfg(not(unix))]
+pub fn run() -> ! { std::process::exit(2) }
+#[cfg(unix)]
 pub fn run() -> ! {
     let a: Vec<PathBuf> = std::env::args_os().skip(2).map(PathBuf::from).collect();
     let [pid, new, old, open, roots @ ..] = &a[..] else { std::process::exit(2) };
@@ -140,8 +152,9 @@ pub fn run() -> ! {
     }
     std::process::exit(done.is_err() as i32)
 }
+#[cfg(unix)]
 /// Puts `new` where `old` is, or leaves everything as it was.
-fn replace(new: &Path, old: &Path) -> std::io::Result<()> {
+fn replace(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
     let dir = old.parent().ok_or(std::io::ErrorKind::NotFound)?;
     let [next, last] = ["next", "last"].map(|n| dir.join(format!(".Kalpa Code {n}-{}.app", std::process::id())));
     // It may be on another disk.

@@ -355,6 +355,23 @@ fn shorten(text: &mut String, cuts: &mut Vec<(usize, usize)>) {
 }
 
 /// Processor time this thread has used, so that a busy Mac doesn't make a line look slow.
+#[cfg(windows)]
+pub fn cpu() -> Duration {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Time { low: u32, high: u32 }
+    #[link(name = "kernel32")]
+    unsafe extern "system" { fn GetCurrentThread() -> isize; fn GetThreadTimes(t: isize, born: *mut Time, ended: *mut Time, kernel: *mut Time, user: *mut Time) -> i32; }
+    let mut t: [Time; 4] = Default::default();
+    let [a, b, k, u] = &mut t;
+    // Safety: it only fills in the four times.
+    unsafe { GetThreadTimes(GetCurrentThread(), a, b, k, u); }
+    // They count in tenths of a microsecond.
+    let n = |t: &Time| (t.high as u64) << 32 | t.low as u64;
+    Duration::from_nanos((n(k) + n(u)) * 100)
+}
+/// Processor time this thread has used, so that a busy Mac doesn't make a line look slow.
+#[cfg(unix)]
 pub fn cpu() -> Duration {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // Safety: it only fills in `t`.

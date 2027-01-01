@@ -10,10 +10,16 @@ Ketu, a comet whose eyes are two text cursors, keeps you company.
 cd code
 cargo run --release -- ~/some/project   # from source
 macos/make-dmg.sh                       # Kalpa Code.app and a .dmg, in target/mac/
+pc/make.sh                              # for Linux and Windows, with Docker: a .deb, a .tar.gz and an .exe
 ```
 
 You need Rust and the Xcode command line tools. The app is signed ad hoc, so on another Mac the first
 start needs right-click ▸ Open.
+
+**Linux** (x86-64, glibc 2.35 or later) needs a Vulkan driver. It was tried on Debian 13 and Ubuntu 24.04 under X11, with a software
+driver; Mesa 23.2's, which Ubuntu 22.04 has, left the window black. **Windows** (x86-64, 10 or later) is built from here too, and has
+not been run on a Windows computer yet. On both, ⌘ is Ctrl, the menu is the button at the top left, new versions are downloaded from
+the page, language tools aren't fetched for you, and there is no voice. On Windows, extensions that need what Node has don't run.
 
 ## What works
 
@@ -64,8 +70,8 @@ language Kalpa Code runs. They are listed in the Extensions panel and at https:/
 | Color themes, file icons, snippets, grammars, language rules | Work |
 | Language support that is a program of its own | Kalpa Code runs that program directly |
 | JavaScript of indent-rainbow, TODO Highlight and Bracket Pair Colorization Toggler | Runs, without Node |
-| JavaScript of Auto Rename Tag, Todo Tree, Tailwind CSS IntelliSense and ESLint | Runs, without Node, once you allow it |
-| Other JavaScript (GitLens, Prettier, extensions' own debuggers…) | Doesn't run yet |
+| JavaScript of Auto Rename Tag, Todo Tree, Tailwind CSS IntelliSense, ESLint and Prettier | Runs, without Node, once you allow it |
+| Other JavaScript (GitLens, extensions' own debuggers…) | Doesn't run yet |
 
 JavaScript runs on QuickJS, in a small process beside the app that starts only when an extension needs it. It can read files,
 but not write any, start programs or use the network. An extension that hangs or takes too much memory is stopped and the
@@ -82,6 +88,11 @@ is off, as it makes the start slow; `"tailwindCSS.lint.suggestCanonicalClasses":
 ESLint works in projects that have ESLint 8 or later installed: marks, quick fixes, "ESLint: Fix all auto-fixable Problems", and fixes on
 saving with `"editor.codeActionsOnSave": { "source.fixAll.eslint": "explicit" }`. It runs the ESLint of the project.
 
+Prettier formats the languages it knows, with the project's own Prettier if it has one and its own copy otherwise, by the rules in
+`.prettierrc`, `.editorconfig` and `.prettierignore`. "Format Document" and "Format Selection" use it, and saving does with
+`"editor.formatOnSave": true`. Where a language server can format too, the extension goes first; `"editor.defaultFormatter"` decides
+otherwise. Settings can be for one language: `"[css]": { "editor.formatOnSave": false }`.
+
 An extension with a side panel, such as Todo Tree, has its icon under the others at the left, and its menus and buttons in the panel.
 What it wants to find again, such as folders you closed, is kept in `extension-data` in the app's folder.
 
@@ -95,14 +106,14 @@ Once a day Kalpa Code asks kalpa.nimbusgo.space for a new version of itself and 
 sent. A new version is offered with what changed. It is downloaded when you choose Update, checked against Kalpa's signature, and
 takes over when you quit or restart. `kalpa.checkForUpdates` turns that off, and "Check for Updates…" looks at once.
 
-To publish one: raise the version in `Cargo.toml`, say what changed in `CHANGES.md`, and run `macos/make-dmg.sh`,
+To publish one: raise the version in `Cargo.toml`, say what changed in `CHANGES.md`, and run `macos/make-dmg.sh`, `pc/make.sh`,
 `kalpa publish-code --app` and `../server/send-code.sh`. The signing key is `keys/kalpa-code.key`. Git ignores it, and without it no
 Kalpa Code that is already installed can be updated, so keep a copy somewhere safe.
 
 ## Files
 
 Settings are in `~/Library/Application Support/Kalpa Code/settings.json`, with `keybindings.json` and the copies of unsaved
-work (`backups`) beside it. Changes to settings and shortcuts count as soon as they are saved, whichever program saved them.
+work (`backups`) beside it. On Linux that folder is `~/.config/kalpa-code`, and on Windows `%APPDATA%\Kalpa Code`. Changes to settings and shortcuts count as soon as they are saved, whichever program saved them.
 `KALPA_CODE_HOME` moves that folder.
 
 ## Tests

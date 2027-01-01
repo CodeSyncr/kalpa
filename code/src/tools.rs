@@ -63,6 +63,7 @@ pub fn missing(lang: &str) -> Vec<&'static Tool> {
 
 /// Downloads a tool, checks it, and puts it in place in one step.
 pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
+    anyhow::ensure!(cfg!(target_os = "macos"), "Kalpa Code has no download of {} for this system yet. Install it yourself, and it is found on the PATH", t.name);
     let (url, sum) = if ARM { t.arm } else { t.intel };
     let bytes = crate::extensions::fetch_with(url, 100 << 20, |n| { got.fetch_add(n, Ordering::Relaxed); })?;
     check(&bytes, sum)?;

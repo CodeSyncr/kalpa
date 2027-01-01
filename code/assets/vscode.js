@@ -440,6 +440,9 @@
 
   // ---- the module ----
 
+  // Extensions that can tidy a text, and patterns of files that they watch.
+  const tidiers = new Set(), watches = new Set();
+  const tidier = (ext, part) => (sel, f) => { const t = { ext, part, sel, f }; tidiers.add(t); return new Disposable(() => tidiers.delete(t)); };
   function module(ext) {
     const on = k => (f, self, keep) => events[k].add(ext, f, self, keep);
     return {
@@ -527,7 +530,12 @@
         }),
         openTextDocument: openText,
         registerTextDocumentContentProvider(scheme, f) { const m = { ext, f }; makers.set(scheme, m); return new Disposable(() => { if (makers.get(scheme) === m) makers.delete(scheme); }); },
-        createFileSystemWatcher() { unseen(ext, 'a watch on files that others change'); return { ...Object.fromEntries(['onDidCreate', 'onDidChange', 'onDidDelete'].map(k => [k, () => new Disposable(() => {})])), dispose() {} }; },
+        createFileSystemWatcher(glob, noNew = false, noChange = false, noGone = false) {
+          const base = glob.baseUri?.fsPath ?? glob.base, w = { glob: base ? `${base}/${glob.pattern}` : glob, on: [undefined, noNew, noChange, noGone].map(no => no ? undefined : new Emitter()) };
+          watches.add(w);
+          const on = i => (f, self, keep) => w.on[i]?.add(ext, f, self, keep) ?? new Disposable(() => {});
+          return { ignoreCreateEvents: noNew, ignoreChangeEvents: noChange, ignoreDeleteEvents: noGone, onDidCreate: on(1), onDidChange: on(2), onDidDelete: on(3), dispose() { watches.delete(w); } };
+        },
       },
       languages: {
         match: fits, getLanguages: async () => [...new Set(Object.values(langs))], setLanguageConfiguration: () => new Disposable(() => {}), onDidChangeDiagnostics: () => new Disposable(() => {}), getDiagnostics: u => u ? [] : [],
@@ -535,7 +543,9 @@
           const all = new Map(), key = u => u.toString();
           return { name, set(u, v) { if (Array.isArray(u)) { for (const [a, b] of u) this.set(a, b); return; } if (v?.length) { all.set(key(u), [u, v]); unseen(ext, 'problems it finds'); } else all.delete(key(u)); }, delete(u) { all.delete(key(u)); }, clear() { all.clear(); }, get: u => all.get(key(u))?.[1], has: u => all.has(key(u)), forEach(f) { for (const [u, v] of all.values()) f(u, v, this); }, *[Symbol.iterator]() { yield* all.values(); }, dispose() { all.clear(); } };
         },
-        ...Object.fromEntries(Object.entries({ CompletionItemProvider: 'suggestions', HoverProvider: 'hover texts', SignatureHelpProvider: 'hints on parameters', DefinitionProvider: 'definitions', DeclarationProvider: 'declarations', TypeDefinitionProvider: 'type definitions', ImplementationProvider: 'implementations', ReferenceProvider: 'references', DocumentHighlightProvider: 'highlights', DocumentSymbolProvider: 'symbols', WorkspaceSymbolProvider: 'symbols of the project', CodeActionsProvider: 'quick fixes', CodeLensProvider: 'code lenses', DocumentFormattingEditProvider: 'formatting', DocumentRangeFormattingEditProvider: 'formatting', OnTypeFormattingEditProvider: 'formatting while typing', RenameProvider: 'renaming', DocumentLinkProvider: 'links', ColorProvider: 'colours', FoldingRangeProvider: 'folding', SelectionRangeProvider: 'selections', CallHierarchyProvider: 'call hierarchies', TypeHierarchyProvider: 'type hierarchies', LinkedEditingRangeProvider: 'linked editing', DocumentSemanticTokensProvider: 'semantic colours', DocumentRangeSemanticTokensProvider: 'semantic colours', InlayHintsProvider: 'inlay hints', InlineValuesProvider: 'inline values', InlineCompletionItemProvider: 'inline suggestions', EvaluatableExpressionProvider: 'expressions' }).map(([k, what]) => [`register${k}`, () => unseen(ext, what)])),
+        ...Object.fromEntries(Object.entries({ CompletionItemProvider: 'suggestions', HoverProvider: 'hover texts', SignatureHelpProvider: 'hints on parameters', DefinitionProvider: 'definitions', DeclarationProvider: 'declarations', TypeDefinitionProvider: 'type definitions', ImplementationProvider: 'implementations', ReferenceProvider: 'references', DocumentHighlightProvider: 'highlights', DocumentSymbolProvider: 'symbols', WorkspaceSymbolProvider: 'symbols of the project', CodeActionsProvider: 'quick fixes', CodeLensProvider: 'code lenses', OnTypeFormattingEditProvider: 'formatting while typing', RenameProvider: 'renaming', DocumentLinkProvider: 'links', ColorProvider: 'colours', FoldingRangeProvider: 'folding', SelectionRangeProvider: 'selections', CallHierarchyProvider: 'call hierarchies', TypeHierarchyProvider: 'type hierarchies', LinkedEditingRangeProvider: 'linked editing', DocumentSemanticTokensProvider: 'semantic colours', DocumentRangeSemanticTokensProvider: 'semantic colours', InlayHintsProvider: 'inlay hints', InlineValuesProvider: 'inline values', InlineCompletionItemProvider: 'inline suggestions', EvaluatableExpressionProvider: 'expressions' }).map(([k, what]) => [`register${k}`, () => unseen(ext, what)])),
+        registerDocumentFormattingEditProvider: tidier(ext, false), registerDocumentRangeFormattingEditProvider: tidier(ext, true),
+        createLanguageStatusItem: (id, selector) => ({ id, selector, text: '', severity: 0, busy: false, dispose() {} }),
       },
       env: { appName: 'Kalpa Code', appHost: 'desktop', appRoot: root, uriScheme: 'vscode', language: 'en', machineId: 'kalpa', sessionId: 'kalpa', isNewAppInstall: false, isTelemetryEnabled: false, onDidChangeTelemetryEnabled: () => new Disposable(() => {}), createTelemetryLogger: () => ({ logUsage() {}, logError() {}, dispose() {}, onDidChangeEnableStates: () => new Disposable(() => {}), isUsageEnabled: false, isErrorsEnabled: false }), remoteName: undefined, shell: '/bin/zsh', uiKind: 1, logLevel: 3, onDidChangeLogLevel: () => new Disposable(() => {}), openExternal: u => ask('open', { url: u.toString() }), asExternalUri: async u => u },
       extensions: { get all() { return [...exts.values()].map(about); }, getExtension: id => { const e = [...exts.values()].find(e => e.id.toLowerCase() === id.toLowerCase()); return e && about(e); }, onDidChange: () => new Disposable(() => {}) },
@@ -628,9 +638,11 @@
   if (node) {
     const bare = n => n.startsWith('node:') ? n.slice(5) : n;
     const parts = n => { const i = /^(file:|\.|\/)/.test(n) ? n.indexOf('?') : -1; return i < 0 ? [n, ''] : [n.slice(0, i), n.slice(i)]; };
-    const plain = n => { const [f] = parts(n); return asks(main ?? running, '/')(f); };
+    const plain = n => { if (n.startsWith('vscode:')) { const e = exts.get(n.slice(7)); return e.api ??= module(e); } const [f] = parts(n); return asks(main ?? running, '/')(f); };
+    // Each extension has a `vscode` of its own.
+    const mine = file => [...exts.values()].find(e => file.startsWith(e.dir + '/')) ?? running;
     Object.defineProperty(globalThis, '__import', { value: {
-      resolve(base, name) { const [n, q] = parts(name); try { return node.has(n) ? `node:${bare(n)}` : resolve(n, folder(parts(base)[0]), 'import') + q; } catch (e) { if (e.code === 'MODULE_NOT_FOUND') e.code = 'ERR_MODULE_NOT_FOUND'; throw e; } },
+      resolve(base, name) { if (name === 'vscode' && !host.script) return `vscode:${mine(base).id}`; const [n, q] = parts(name); try { return node.has(n) ? `node:${bare(n)}` : resolve(n, folder(parts(base)[0]), 'import') + q; } catch (e) { if (e.code === 'MODULE_NOT_FOUND') e.code = 'ERR_MODULE_NOT_FOUND'; throw e; } },
       get: plain,
       code(name) {
         const [f] = parts(name);
@@ -667,6 +679,8 @@
       // The app tells the things of two helpers apart by their numbers.
       ids = m.from ?? 0;
       for (const e of m.extensions) { const ext = { ...e, modules: new Map() }; ext.own = own(ext); more(ext.own[0]); exts.set(e.id, ext); }
+      // Files of the new kind find these where everything else is, so they are for whoever runs.
+      if (node) { const any = [0, 1, 2, 3].map(i => i ? (...a) => running.own[i](...a) : new Proxy({}, { get: (_, k) => running.own[0][k] })); [globalThis.console, globalThis.setTimeout, globalThis.setInterval, globalThis.setImmediate] = any; }
       from.folders(m, true);
     },
     folders(m, first) {
@@ -701,6 +715,28 @@
       if (changed.length) events.settings.fire({ affectsConfiguration: s => changed.some(k => k === s || k.startsWith(s + '.') || s.startsWith(k + '.')) });
     },
     theme(m) { if (dark !== m.dark) { dark = m.dark; events.theme.fire({ kind: dark ? 2 : 1 }); } },
+    // What became of files: 1 is new, 2 is changed and 3 is gone. One that is new may have replaced another.
+    files(m) {
+      const all = m.all.map(f => f[0]);
+      for (const w of [...watches]) host.sift(w.glob, all).forEach((yes, i) => { if (yes) for (const k of m.all[i][1] === 1 ? [2, 1] : [m.all[i][1]]) w.on[k]?.fire(Uri.file(all[i])); });
+    },
+    // Tidies a text, or a part of it, with whatever fits it best.
+    async format(m) {
+      // One that is still starting may be the one for it.
+      await Promise.allSettled([...exts.values()].map(e => e.ready));
+      const d = docs.get(m.uri), by = m.by?.toLowerCase(), version = d?.version;
+      const best = part => [...tidiers].filter(t => t.part === part && (!by || t.ext.id.toLowerCase() === by)).map(t => [fits(t.sel, d), t]).filter(([n]) => n).sort((a, b) => b[0] - a[0])[0]?.[1];
+      const t = d && (m.at ? best(true) : best(false) ?? best(true));
+      if (!t) return send('formatted', { n: m.n, fits: false });
+      let edits = [], error;
+      try {
+        running = t.ext;
+        const o = { tabSize: m.tab, insertSpaces: m.spaces }, r = m.at ? new Range(d.positionAt(m.at[0]), d.positionAt(m.at[1])) : new Range(d.positionAt(0), d.positionAt(d.getText().length));
+        const list = await (t.part ? t.f.provideDocumentRangeFormattingEdits(d, r, o, never) : t.f.provideDocumentFormattingEdits(d, o, never));
+        if (d.version === version) edits = (list ?? []).map(e => [d.offsetAt(e.range.start), d.offsetAt(e.range.end), words(e.newText).replace(/\r\n?/g, '\n')]);
+      } catch (e) { blame(t.ext, e); error = much(e) ? MUCH : words(e?.message ?? e); }
+      send('formatted', { n: m.n, id: t.ext.id, fits: true, edits, error });
+    },
     // Someone chose a command. An extension that is only waking up now gets to finish that first.
     async run(m) {
       const ext = exts.get(m.ext);
@@ -776,7 +812,7 @@
       const now = host.now();
       // A count that goes up with every file needn't be shown with every file.
       if (status.size && now - shown >= 60) { for (const item of status.values()) send('status', item); status.clear(); shown = now; }
-      const want = { texts: ['active', 'editors', 'selection', 'change', 'open', 'close', 'save'].some(k => events[k].heard), selections: events.selection.heard };
+      const want = { texts: ['active', 'editors', 'selection', 'change', 'open', 'close', 'save'].some(k => events[k].heard), selections: events.selection.heard, files: watches.size > 0 };
       if (!host.script && told !== (told = JSON.stringify(want))) send('want', want);
       if (queue.length) return 0;
       let wait = status.size ? shown + 60 - now : Infinity;

@@ -1,5 +1,6 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
-mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod eslint; mod extensions; mod find; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod library; mod kit; mod listen; mod lsp; mod markdown; mod menu; mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod update; mod voice; mod watch; mod views; mod when; mod workspace;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod eslint; mod extensions; mod find; mod format; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod library; mod kit; mod listen; mod lsp; mod markdown; mod menu; #[cfg_attr(not(unix), path = "node_none.rs")] mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod update; mod voice; mod watch; mod views; mod when; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};
@@ -18,9 +19,10 @@ fn open_with(paths: Vec<PathBuf>, lost: Option<recover::Lost>, cx: &mut App) {
     let at = point(px((f32::from(size.width) - w) / 2. + n * 26.), px((f32::from(size.height) - h) / 2. + n * 26.));
     let o = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, gpui::size(px(w), px(h))))),
-        titlebar: Some(TitlebarOptions { title: Some("Kalpa Code".into()), appears_transparent: true, traffic_light_position: Some(point(px(13.), px(12.))) }),
+        titlebar: Some(TitlebarOptions { title: Some("Kalpa Code".into()), appears_transparent: cfg!(target_os = "macos"), traffic_light_position: Some(point(px(13.), px(12.))) }),
         window_min_size: Some(gpui::size(px(640.), px(420.))),
         show: !quiet(), focus: !quiet(),
+        app_id: Some("kalpa-code".into()),
         ..Default::default()
     };
     cx.open_window(o, |window, cx| cx.new(|cx| { let mut w = Workspace::new(paths, window, cx); if let Some(l) = lost { w.bring_back(l, window, cx); } w })).detach_and_log_err(cx);
@@ -105,6 +107,9 @@ fn start(cx: &mut App) {
     cx.set_global(f);
     update::start(cx);
     keys::apply(cx);
+    // Only a Mac keeps an app that has no window.
+    #[cfg(not(target_os = "macos"))]
+    cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
     cx.on_action(|_: &NewWindow, cx| open_window(vec![], cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -133,7 +138,10 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|a| a == update::ARG) { update::run() }
     if std::env::args_os().nth(1).is_some_and(|a| a == host::ARG) { host::run() }
     if std::env::args_os().nth(1).is_some_and(|a| a == host::NODE) { host::script() }
-    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(|a| a.to_str().and_then(path_of).unwrap_or_else(|| a.into())).filter(|p| p.exists()).collect();
+    // Linux and Windows hand over a link like this.
+    let link: Vec<String> = std::env::args().skip(1).filter_map(|a| page_of(&a)).collect();
+    output::listen();
     let app = gpui_platform::application();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
     app.on_open_urls(move |u| { let _ = tx.unbounded_send(u); });
@@ -143,7 +151,7 @@ fn main() {
         cx.spawn(async move |cx| {
             use futures::StreamExt;
             // Finder sends the files just after launch; wait for them, so there is one window and not two.
-            let (mut first, mut pages) = (paths, vec![]);
+            let (mut first, mut pages) = (paths, link);
             if first.is_empty() { cx.background_executor().timer(std::time::Duration::from_millis(60)).await; while let Ok(u) = rx.try_recv() { first.extend(u.iter().filter_map(|u| path_of(u))); pages.extend(u.iter().filter_map(|u| page_of(u))); } }
             cx.update(|cx| { first_windows(first, cx); for id in pages { show_page(cx, id); } });
             while let Some(u) = rx.next().await {

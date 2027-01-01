@@ -106,7 +106,7 @@ fn line(raw: &Value, root: &Path) -> Result<Option<Line>, String> {
                 let sh = &raw["options"]["shell"];
                 let mut a: Vec<String> = sh["args"].as_array().map_or(vec!["-c".into()], |a| a.iter().map(text).collect());
                 a.push(l.clone());
-                (sh["executable"].as_str().map(String::from).or_else(|| config::shell_env().get("SHELL").cloned()).unwrap_or("/bin/zsh".into()), a, l)
+                (sh["executable"].as_str().map(String::from).or_else(|| config::shell_env().get("SHELL").cloned()).unwrap_or(config::SHELL.into()), a, l)
             }
         }
         k => return Err(format!("tasks of type “{k}” come from an extension, which can't run here")),

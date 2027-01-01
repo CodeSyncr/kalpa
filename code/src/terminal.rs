@@ -26,8 +26,8 @@ impl Terminal {
     /// Starts a program, or your shell. What it says goes to `copy` too.
     pub fn open(cwd: &Path, run: Option<(String, Vec<String>)>, copy: Option<SyncSender<Vec<u8>>>, cx: &mut App) -> anyhow::Result<Entity<Self>> {
         let env = config::shell_env();
-        let (program, args) = run.unwrap_or_else(|| (env.get("SHELL").cloned().unwrap_or("/bin/zsh".into()), vec!["-l".into()]));
-        let title = program.rsplit('/').next().unwrap_or("shell").to_string();
+        let (program, args) = run.unwrap_or_else(|| (env.get("SHELL").cloned().unwrap_or(config::SHELL.into()), if cfg!(windows) { vec![] } else { vec!["-l".into()] }));
+        let title = program.rsplit(['/', '\\']).next().unwrap_or("shell").to_string();
         let mut vars = env.clone();
         for k in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "TERM_SESSION_ID"] { vars.remove(k); }
         vars.insert("TERM".into(), "xterm-256color".into());
@@ -36,7 +36,7 @@ impl Terminal {
         vars.entry("LANG".into()).or_insert("en_US.UTF-8".into());
         let size = Size { cols: 80, rows: 24 };
         let ws = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 18 };
-        let pty = tty::new(&tty::Options { shell: Some(tty::Shell::new(program, args)), working_directory: Some(cwd.into()), drain_on_exit: true, env: vars }, ws, 0)?;
+        let pty = tty::new(&tty::Options { shell: Some(tty::Shell::new(program, args)), working_directory: Some(cwd.into()), drain_on_exit: true, env: vars, #[cfg(windows)] escape_args: true }, ws, 0)?;
         let (tx, mut rx) = mpsc::unbounded();
         let proxy = Proxy(tx);
         let term = Arc::new(FairMutex::new(Term::new(Config { scrolling_history: 5000, ..Default::default() }, &size, proxy.clone())));

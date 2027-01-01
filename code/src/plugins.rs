@@ -2,7 +2,7 @@
 //! one is needed and ends with the window. Extensions that someone allowed to do what programs may have a second one. It hears what the window shows. Marks on the text, items in the status bar,
 //! output and questions come back.
 use crate::{buffer::{Buffer, Cut}, config::{self, Settings}, css, extensions::{self, Extension, Installed, Support}, host, icons::icon, lsp, output, palette::{self, Palette, Pic}, theme::{self, Ui, ui}, workspace::*};
-use futures::{StreamExt, channel::mpsc};
+use futures::{StreamExt, channel::{mpsc, oneshot}};
 use gpui::{prelude::*, *};
 use ropey::Rope;
 use serde::Deserialize;
@@ -126,7 +126,8 @@ enum News { Marks(Marks), Said(Value), End(Option<i32>) }
 struct Doc { version: u64, mtime: Option<SystemTime>, lang: String, units: usize, buf: usize }
 struct Helper { out: Sender<Line>, run: u64, folders: Vec<PathBuf>, settings: Map<String, Value>, dark: bool, docs: HashMap<String, Doc>, editors: Value, sels: HashMap<u64, Value>, /// The trees that it knows to be in sight.
     shown: Vec<&'static str>, theme: String, /// Whether any extension listens to what happens to texts, and to the cursor.
-    want: (bool, bool), _hear: Task<()> }
+    want: (bool, bool), /// The same for files that change on the disk.
+    files: bool, _hear: Task<()> }
 impl Drop for Helper { fn drop(&mut self) { let _ = self.out.send(Line::End); } }
 /// An item in the status bar.
 struct Shown { n: u64, by: String, left: bool, priority: f64, text: String, tip: String, command: Option<String>, args: Vec<Value>, color: Value }
@@ -139,6 +140,7 @@ pub struct Plugins { /// The usual helper, which can only read, and the one for 
     asked: HashSet<String>, leave: Vec<(String, Option<(String, Vec<Value>)>)>, ends: Vec<Instant>, /// How marks look, and what that was made from.
     styles: HashMap<u64, (Value, Looks)>, /// The folder that extensions keep things for.
     home: Option<PathBuf>, /// What extensions add to the side bar and to menus, the trees there, and what they say for the conditions of menus.
+    tidying: HashMap<u64, (bool, oneshot::Sender<Value>)>, asks: u64,
     pub offer: crate::views::Offer, pub views: HashMap<&'static str, crate::views::View>, pub facts: HashMap<String, Value>, status: Vec<Shown>, pub said: Vec<Channel> }
 
 /// A question of an extension. If it is put away, no answer is the answer.
@@ -178,11 +180,13 @@ impl Helper {
     }
 }
 
+fn uri_of(b: &Buffer, buf: usize) -> String { b.path.as_ref().map_or_else(|| format!("untitled:Untitled-{buf:x}"), |p| lsp::uri(p)) }
+
 /// The installed extensions that have code which runs here.
 pub fn running(set: &Installed) -> Vec<Rc<Extension>> { set.0.iter().filter(|e| !e.builtin && e.support() == Support::Runs && ![crate::tailwind::ID, crate::eslint::ID].contains(&&*e.id())).cloned().collect() }
 /// Things that come from the helper with more rights have numbers from here on.
 const FREE: u64 = 1 << 40;
-fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
+pub fn name_by(id: &str, cx: &App) -> String { cx.global::<Installed>().0.iter().find(|e| e.id() == id).map_or(id.into(), |e| e.name()) }
 
 /// Names from extensions that last as long as the app, each kept only once.
 pub fn lasting(s: &str) -> &'static str {
@@ -220,7 +224,7 @@ fn languages(set: &Installed) -> Map<String, Value> {
     m
 }
 /// Changes to a text, counted in UTF-16, as changes by character. Nothing if two of them touch the same letters.
-fn edits(t: &Rope, v: &Value) -> Option<Vec<(std::ops::Range<usize>, String)>> {
+pub fn edits(t: &Rope, v: &Value) -> Option<Vec<(std::ops::Range<usize>, String)>> {
     let to = |n: u64| t.utf16_cu_to_char((n as usize).min(t.len_utf16_cu()));
     let mut v = v.as_array()?.iter().map(|e| { let (a, z) = (to(e[0].as_u64()?), to(e[1].as_u64()?)); (a <= z).then(|| (a..z, e[2].as_str().unwrap_or("").to_string())) }).collect::<Option<Vec<_>>>()?;
     v.sort_by_key(|e| (e.0.start, e.0.end));
@@ -266,6 +270,7 @@ impl Workspace {
     fn end_plugins(&mut self, free: bool, cx: &mut Context<Self>) {
         let p = &mut self.plugins;
         p.helpers[free as usize] = None;
+        p.tidying.retain(|_, t| t.0 != free);
         p.styles.retain(|n, _| (*n >= FREE) != free);
         p.status.retain(|s| (s.n >= FREE) != free);
         p.said.retain(|c| c.free != free);
@@ -345,7 +350,7 @@ impl Workspace {
         let list: Vec<_> = running(all).into_iter().filter(|e| !self.plugins.stopped.contains(&e.id()) && extensions::needs_leave(&e.id()) == free && (!free || extensions::leave(&e.id()) == Some(true))).collect();
         let (langs, mut defaults): (_, Map<String, Value>) = (languages(all), serde_json::from_str(config::DEFAULTS).unwrap());
         for e in &list { defaults.extend(e.settings()); }
-        let start = || -> std::io::Result<_> { let mut c = std::process::Command::new(std::env::current_exe()?); c.args([host::ARG, &host::version()]).env_clear().current_dir("/"); if free { c.arg(host::OPEN).envs(config::shell_env()).current_dir(config::home()); } c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() };
+        let start = || -> std::io::Result<_> { let mut c = std::process::Command::new(std::env::current_exe()?); c.args([host::ARG, &host::version()]).env_clear().current_dir("/"); #[cfg(windows)] c.env("SystemRoot", std::env::var_os("SystemRoot").unwrap_or_default()); #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); if free { c.arg(host::OPEN).envs(config::shell_env()).current_dir(config::home()); } c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() };
         let mut child = match start() { Ok(c) => c, Err(e) => { self.toast(format!("Extensions can't run: {e}"), true, cx); return false; } };
         let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
         std::thread::spawn(move || for l in BufReader::new(stderr).lines() { let Ok(l) = l else { break }; output::say("Extensions", &l); });
@@ -376,7 +381,7 @@ impl Workspace {
         });
         let (folders, settings, dark) = (self.roots.clone(), Settings::get(cx).map.clone(), ui(cx).dark);
         let here = here(&self.roots);
-        let h = Helper { out, run, folders, settings, dark, docs: Default::default(), editors: Value::Null, sels: Default::default(), shown: vec![], theme: ui(cx).name.clone(), want: (false, false), _hear };
+        let h = Helper { out, run, folders, settings, dark, docs: Default::default(), editors: Value::Null, sels: Default::default(), shown: vec![], theme: ui(cx).name.clone(), want: (false, false), files: false, _hear };
         h.say(json!({"t":"start","from":if free { FREE } else { 0 },"defaults":defaults,"settings":h.settings,"dark":dark,"langs":langs,"folders":h.folders,"extensions":list.iter().map(|e| {
             // Only those that may write get a place for it, but all can have a few things kept.
             let (id, at) = (e.id(), store(&e.id()));
@@ -422,7 +427,7 @@ impl Workspace {
             let b = r.buf.borrow();
             if b.rope.len_bytes() > host::LARGEST { continue; }
             let buf = Rc::as_ptr(&r.buf) as usize;
-            let uri = b.path.as_ref().map_or_else(|| format!("untitled:Untitled-{buf:x}"), |p| lsp::uri(p));
+            let uri = uri_of(&b, buf);
             h.text(&uri, &b, buf);
             eds.push(json!({"id":id,"uri":uri,"tab":r.tab,"spaces":r.spaces,"column":i + 1}));
             if i == self.group { on = json!(id); }
@@ -465,7 +470,7 @@ impl Workspace {
                 self.toast(text, true, cx);
             }
             "done" => if let Some(e) = m["error"].as_str() { self.toast(if s("id").is_empty() { e.into() } else { format!("{}: {e}", by()) }, true, cx) },
-            "want" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.want = (m["texts"] == true, m["selections"] == true); } self.tell_plugins(false, cx); }
+            "want" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.want = (m["texts"] == true, m["selections"] == true); h.files = m["files"] == true; } self.tell_plugins(false, cx); }
             "style" => {
                 let n = m["n"].as_u64().unwrap_or(0);
                 if m["css"].is_object() { let u = ui(cx); let looks = [false, true].map(|d| Look::read(&m["css"], d, &|c| u.color(c))); self.plugins.styles.insert(n, (m["css"].clone(), Rc::new(looks))); return; }
@@ -493,6 +498,7 @@ impl Workspace {
                 const KEEP: usize = 1 << 20;
                 if c.text.len() > 2 * KEEP { let at = c.text.ceil_char_boundary(c.text.len() - KEEP); let at = c.text[at..].find('\n').map_or(at, |n| at + n + 1); c.text.drain(..at); }
             }
+            "formatted" => if let Some(r) = m["n"].as_u64().and_then(|n| self.plugins.tidying.remove(&n)) { let _ = r.1.send(m); },
             "tree" | "view" | "context" => self.view_news(&m, cx),
             // A tree that was just made doesn't know yet whether it is in sight.
             "grown" => { if let Some(h) = &mut self.plugins.helpers[free as usize] { h.shown.retain(|v| m["view"] != **v); } self.plugins.views.entry(lasting(&s("view"))).or_default().collapse = m["collapse"] == true; self.tell_plugins(false, cx); }
@@ -644,6 +650,24 @@ impl Workspace {
     pub fn plugins_stale(&self, cx: &App) -> bool { self.plugins.seen != 0 && (self.plugins.home.as_ref() != self.roots.first() || self.plugins.seen != cx.global::<Installed>().0.as_ptr() as usize) }
 }
 impl Plugins {
+    /// Asks a helper to format a text. The answer says whether any extension there can.
+    pub fn ask_format(&mut self, free: bool, b: &Buffer, buf: usize, mut m: Value) -> Option<oneshot::Receiver<Value>> {
+        let h = self.helpers[free as usize].as_mut()?;
+        let uri = uri_of(b, buf);
+        h.text(&uri, b, buf);
+        self.asks += 1;
+        (m["t"], m["n"], m["uri"]) = ("format".into(), self.asks.into(), uri.into());
+        h.say(m);
+        let (tx, rx) = oneshot::channel();
+        // Nobody waits any longer for those that took too long.
+        self.tidying.retain(|_, t| !t.1.is_canceled());
+        self.tidying.insert(self.asks, (free, tx));
+        Some(rx)
+    }
+    /// Tells extensions what became of files.
+    pub fn files(&self, v: &[(PathBuf, crate::watch::Fate)]) {
+        for h in self.helpers.iter().flatten().filter(|h| h.files) { h.say(json!({"t":"files","all":v.iter().map(|(p, f)| json!([p, *f as u8])).collect::<Vec<_>>()})); }
+    }
     /// Tells a helper something, if it runs.
     pub fn say(&self, free: bool, m: Value) { if let Some(h) = &self.helpers[free as usize] { h.say(m); } }
 }

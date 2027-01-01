@@ -2,6 +2,14 @@
 
 The app shows the points of a version when it offers the update.
 
+## 0.3.0
+
+- Kalpa Code for Linux
+- The Prettier extension runs, and formats when you save
+- Format only the lines you selected (⌘K ⌘F, or Ctrl+K Ctrl+F)
+- Settings can differ by language, such as `"[css]"`, and name a default formatter
+- Problems of the graphics driver are listed in the Output panel
+
 ## 0.2.0
 
 - Kalpa's own extension library, starting with Dart, Flutter, Lua, Markdown, Terraform and TOML

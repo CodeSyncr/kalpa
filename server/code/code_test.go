@@ -57,8 +57,8 @@ func TestCode(t *testing.T) {
 	write("library.json.sig", "sig")
 	write("files/"+sum+"/a.zip", "PK")
 	has("/code", 200, "For &lt;b&gt;Dart", `href="/code/extensions/kalpa.flutter"`, "https://open-vsx.org/extension/a/b.c", "There is no download yet")
-	write("app.json", `{"version":"0.2.0","date":"2027-01-01","notes":["One <i>"],"disk":{"file":"K.dmg","sha256":"`+sum+`","size":1048577},"disk_for":"arm64"}`)
-	has("/code", 200, "Version 0.2.0, 2 MB", "Apple silicon", "One &lt;i&gt;", "1 January 2027", "/code/v1/files/"+sum+"/K.dmg")
+	write("app.json", `{"version":"0.2.0","date":"2027-01-01","notes":["One <i>"],"disk":{"file":"K.dmg","sha256":"`+sum+`","size":1048577},"disk_for":"arm64","others":[{"os":"windows","kind":"exe","arch":"x86_64","file":"K.exe","sha256":"`+sum+`","size":5}]}`)
+	has("/code", 200, "Version 0.2.0, 2 MB", "Apple silicon", "One &lt;i&gt;", "1 January 2027", "/code/v1/files/"+sum+"/K.dmg", "/K.exe", "64-bit Windows")
 	has("/code/extensions/kalpa.dart", 200, "<h2>Run</h2>", `href="kalpacode://extension/kalpa.dart"`, "a.zip")
 	if b := get("/code/extensions/kalpa.dart").Body.String(); strings.Contains(b, "<script") || strings.Contains(b, "javascript:") {
 		t.Error("a readme's own HTML got through")
@@ -66,6 +66,10 @@ func TestCode(t *testing.T) {
 	has("/code/extensions/kalpa.flutter", 200, `<a href="/code/extensions/kalpa.dart">Dart</a>`)
 	has("/code/extensions/kalpa.nope", 404, "Not here")
 	has("/code/code.css", 200, "Rozha")
+	has("/code/code.js", 200, "Ketu")
+	if w := get("/code/window-1296.webp"); w.Code != 200 || w.Header().Get("Content-Type") != "image/webp" {
+		t.Error("no picture")
+	}
 	if w := get("/code"); !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Error("no policy")
 	}

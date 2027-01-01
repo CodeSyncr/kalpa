@@ -30,6 +30,9 @@ const ENOUGH: Duration = Duration::from_secs(10);
 /// What comes in: a line from the app, or something that happened outside.
 pub enum In { Line(String), Event(u32, &'static str, Val), End }
 pub enum Val { None, Text(String), Bytes(Vec<u8>) }
+impl<'js> rquickjs::IntoJs<'js> for Val {
+    fn into_js(self, cx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> { match self { Val::None => Ok(Value::new_null(cx.clone())), Val::Text(s) => rquickjs::IntoJs::into_js(s, cx), Val::Bytes(b) => Ok(rquickjs::TypedArray::<u8>::new(cx.clone(), b)?.into_value()) } }
+}
 /// What a helper is for.
 pub enum Kind<'a> { Closed, Open(SyncSender<In>), Script(SyncSender<In>, &'a [String]) }
 /// The number of the open line to the program that started this one with `fork`.
@@ -39,7 +42,7 @@ type Kept = Persistent<Value<'static>>;
 pub struct Host {
     module: Persistent<Object<'static>>,
     lost: Rc<RefCell<Vec<(Kept, Kept)>>>,
-    ended: Rc<Cell<bool>>, over: Rc<Cell<bool>>, until: Rc<Cell<Duration>>, enough: Duration,
+    ended: Rc<Cell<bool>>, over: Rc<Cell<bool>>, until: Rc<Cell<Duration>>, enough: Duration, most: usize,
     things: node::Things, cx: Context, rt: Runtime,
 }
 
@@ -81,6 +84,8 @@ impl Host {
                 let roots: Vec<PathBuf> = roots.iter().filter_map(|r| real(&may, r).map(|_| r.into())).collect();
                 find(&roots, &want, &not, most as usize).map_err(|e| Exception::throw_message(&cx, &e.to_string()))
             })?)?;
+            // Which of many files a pattern is for.
+            host.set("sift", Function::new(cx.clone(), |g: String, v: Vec<String>| { let g = globset::GlobBuilder::new(&g).literal_separator(true).build().ok().map(|g| g.compile_matcher()); v.into_iter().map(|p| g.as_ref().is_some_and(|g| g.is_match(p))).collect::<Vec<bool>>() })?)?;
             host.set("fits", Function::new(cx.clone(), |g: String, p: String| globset::GlobBuilder::new(&g).literal_separator(true).build().is_ok_and(|g| g.compile_matcher().is_match(p)))?)?;
             host.set("compile", Function::new(cx.clone(), compile)?)?;
             if free { host.set("module", Function::new(cx.clone(), module)?)?; }
@@ -89,7 +94,7 @@ impl Host {
             let made = cx.eval_with_options::<Function, _>(MODULE, o).and_then(|f| f.call::<_, Object>((host,)));
             match made.catch(&cx) { Ok(m) => Ok(Persistent::save(&cx, m)), Err(e) => { eprintln!("{e}"); Err(rquickjs::Error::Exception) } }
         })?;
-        Ok(Host { module, lost, ended, over, until, enough, things, cx, rt })
+        Ok(Host { module, lost, ended, over, until, enough, most, things, cx, rt })
     }
     /// Runs one of the module's functions, and then the promises that follow from it.
     fn step<A: for<'a> IntoArgs<'a>>(&self, name: &str, args: A) -> f64 {
@@ -106,9 +111,9 @@ impl Host {
                 Err(CaughtError::Error(e)) => eprintln!("{name}: {e}"),
             }
             while bad.is_none() && let Err(e) = cx.drain_jobs() { bad = e.into_value(&cx).ok(); }
-            if self.over.take() { self.until.set(Duration::MAX); told(&m, "stopped", bad.unwrap_or(Value::new_undefined(cx.clone()))); return -1.; }
-            if let Some(e) = bad { told(&m, "lost", e); }
-            for (_, e) in self.lost.take() { if let Ok(e) = e.restore(&cx) { told(&m, "lost", e); } }
+            if self.over.take() { self.until.set(Duration::MAX); told(&m, "stopped", bad.unwrap_or(Value::new_undefined(cx.clone())), self.most); return -1.; }
+            if let Some(e) = bad { told(&m, "lost", e, self.most); }
+            for (_, e) in self.lost.take() { if let Ok(e) = e.restore(&cx) { told(&m, "lost", e, self.most); } }
             wait
         })
     }
@@ -124,8 +129,11 @@ impl Host {
     pub fn ended(&self) -> bool { self.ended.get() }
 }
 
-fn told<'js>(m: &Object<'js>, name: &str, e: Value<'js>) {
-    if let Err(e) = m.get::<_, Function>(name).and_then(|f| f.call::<_, ()>((e,))).catch(m.ctx()) { eprintln!("{name}: {e}"); }
+fn told<'js>(m: &Object<'js>, name: &str, e: Value<'js>, most: usize) {
+    let tell = || m.get::<_, Function>(name).and_then(|f| f.call::<_, ()>((e.clone(),))).catch(m.ctx());
+    // With no memory left there is none for this call either, so it gets some.
+    let r = tell().or_else(|no| if full(m.ctx().clone(), most) { tell() } else { Err(no) });
+    if let Err(e) = r { eprintln!("{name}: {e}"); }
 }
 /// A module of the new kind, for `require`. A small one imports it, so that it's the same one that `import` gives.
 fn module<'js>(cx: Ctx<'js>, file: String) -> rquickjs::Result<Value<'js>> {

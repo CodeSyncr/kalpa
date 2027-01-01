@@ -312,9 +312,6 @@ impl Things {
         for t in self.0.borrow().values() { if let Some((pid, false, gone)) = &t.child && !gone.load(Ordering::SeqCst) { /* Safety: it is a child that hasn't been waited for. */ unsafe { libc::kill(*pid as i32, libc::SIGTERM); } } }
     }
 }
-impl<'js> IntoJs<'js> for Val {
-    fn into_js(self, cx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> { match self { Val::None => Ok(Value::new_null(cx.clone())), Val::Text(s) => s.into_js(cx), Val::Bytes(b) => Ok(Bytes::new(cx.clone(), b)?.into_value()) } }
-}
 type Peers = Arc<Mutex<HashMap<u32, Sock>>>;
 
 /// `sys`, and the function of `node.js` that wants it. `argv` is what a script was started with, and nothing in the helper of a window.
@@ -331,7 +328,7 @@ pub fn set<'js>(cx: &Ctx<'js>, host: &Object<'js>, tx: Tx, argv: Option<&[String
     f!("cwd", || std::env::current_dir().map_or("/".into(), |p| p.to_string_lossy().into_owned()));
     f!("chdir", |cx: Ctx<'js>, p: String| std::env::set_current_dir(&p).map_err(|e| thrown(&cx, e, "chdir", Some(&p), None)));
     f!("hash", |cx: Ctx<'js>, a: String, key: Option<Bytes<'js>>, b: Bytes<'js>| Bytes::new(cx, hash(&a, key.as_ref().map(|k| slice(k)), slice(&b))));
-    f!("random", |cx: Ctx<'js>, n: usize| { let mut b = vec![0u8; n.min(64 << 20)]; /* Safety: it fills exactly these bytes. */ unsafe { libc::arc4random_buf(b.as_mut_ptr().cast(), b.len()); } Bytes::new(cx, b) });
+    f!("random", |cx: Ctx<'js>, n: usize| { let mut b = vec![0u8; n.min(64 << 20)]; if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).is_err() { return Err(odd(&cx, "ERR_OPERATION_FAILED", "The system gave no random numbers")); } Bytes::new(cx, b) });
     f!("zlib", |cx: Ctx<'js>, how: String, b: Bytes<'js>, level: i32| match zlib(&how, slice(&b), level) { Ok(v) => Bytes::new(cx, v), Err(e) => Err(odd(&cx, "Z_DATA_ERROR", &e.to_string())) });
     f!("memory", || { let mut u = std::mem::MaybeUninit::<libc::rusage>::zeroed(); /* Safety: it fills in `u`, which is also valid as it was. */ unsafe { libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr()); u.assume_init().ru_maxrss as f64 } });
     f!("exit", { let all = Things(all.clone()); move |code: i32| -> () { all.end(); let _ = io::stdout().flush(); std::process::exit(code) } });
@@ -465,6 +462,22 @@ pub fn set<'js>(cx: &Ctx<'js>, host: &Object<'js>, tx: Tx, argv: Option<&[String
     host.set("node", cx.eval_with_options::<Function, _>(CODE, o)?)
 }
 
+/// What Node calls the system.
+const SYSTEM: &str = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+/// The processor's name, the memory in bytes and the seconds since the start.
+#[cfg(target_os = "macos")]
+fn machine() -> (String, u64, f64) {
+    let up = sysctl(c"kern.boottime").first_chunk::<8>().map_or(0., |b| UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64() - i64::from_ne_bytes(*b) as f64);
+    (String::from_utf8_lossy(&sysctl(c"machdep.cpu.brand_string")).trim_end_matches('\0').to_string(), <[u8; 8]>::try_from(sysctl(c"hw.memsize")).map_or(0, u64::from_ne_bytes), up)
+}
+#[cfg(not(target_os = "macos"))]
+fn machine() -> (String, u64, f64) {
+    let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    let after = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.split_once(':').map(|v| v.1.trim().to_string())).unwrap_or_default();
+    let memory = after(&read("/proc/meminfo"), "MemTotal").split(' ').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) << 10;
+    (after(&read("/proc/cpuinfo"), "model name"), memory, read("/proc/uptime").split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0.))
+}
+#[cfg(target_os = "macos")]
 fn sysctl(name: &std::ffi::CStr) -> Vec<u8> {
     let mut n = 0;
     // Safety: the first call only asks for the length, and the second fills in no more than that.
@@ -476,12 +489,10 @@ fn system() -> String {
     // Safety: all zeros is a valid `utsname`, and each of its texts ends with a zero.
     let u = unsafe { libc::uname(u.as_mut_ptr()); u.assume_init() };
     let s = |c: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(c.as_ptr()) }.to_string_lossy().into_owned();
-    let text = |v: Vec<u8>| String::from_utf8_lossy(&v).trim_end_matches('\0').to_string();
-    let memory = <[u8; 8]>::try_from(sysctl(c"hw.memsize")).map_or(0, u64::from_ne_bytes);
-    let up = sysctl(c"kern.boottime").first_chunk::<8>().map_or(0., |b| UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64() - i64::from_ne_bytes(*b) as f64);
+    let (cpu, memory, up) = machine();
     // Safety: plain system calls.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    json!({"platform":"darwin","type":s(&u.sysname),"release":s(&u.release),"version":s(&u.version),"machine":s(&u.machine),"host":s(&u.nodename),"arch":arch(),"home":config::home(),"cpus":std::thread::available_parallelism().map_or(1, usize::from),"cpu":text(sysctl(c"machdep.cpu.brand_string")),"memory":memory,"uptime":up,"uid":uid,"gid":gid}).to_string()
+    json!({"platform":SYSTEM,"type":s(&u.sysname),"release":s(&u.release),"version":s(&u.version),"machine":s(&u.machine),"host":s(&u.nodename),"arch":arch(),"home":config::home(),"cpus":std::thread::available_parallelism().map_or(1, usize::from),"cpu":cpu,"memory":memory,"uptime":up,"uid":uid,"gid":gid}).to_string()
 }
 fn about(argv: Option<&[String]>) -> String {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -489,5 +500,5 @@ fn about(argv: Option<&[String]>) -> String {
     // Safety: plain system calls.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let all: Vec<String> = [exe.to_string_lossy().into_owned()].into_iter().chain(argv.unwrap_or_default().iter().cloned()).collect();
-    json!({"exe":exe,"argv":all,"env":env,"pid":std::process::id(),"ppid":std::os::unix::process::parent_id(),"platform":"darwin","arch":arch(),"uid":uid,"gid":gid,"ipc":argv.is_some() && host::line().is_some()}).to_string()
+    json!({"exe":exe,"argv":all,"env":env,"pid":std::process::id(),"ppid":std::os::unix::process::parent_id(),"platform":SYSTEM,"arch":arch(),"uid":uid,"gid":gid,"ipc":argv.is_some() && host::line().is_some()}).to_string()
 }

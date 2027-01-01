@@ -107,7 +107,7 @@ impl Workspace {
         }).collect::<Vec<_>>() })).track_scroll(&p.scroll).flex_1().min_h_0().w_full();
         let taking = p.taking.as_ref().map(|t| {
             let clash = keys::clash(t.id, &t.keys, cx);
-            let say: SharedString = if t.hint { "Hold ⌘, ⌃ or ⌥ as well, or use a function key.".into() } else if t.keys.is_empty() { "Press two in a row to use both together.".into() } else if clash.is_empty() { "Nothing else uses these.".into() } else { format!("Used by {} now. These keys will do this instead.", clash.join(", ")).into() };
+            let say: SharedString = if t.hint { if cfg!(target_os = "macos") { "Hold ⌘, ⌃ or ⌥ as well, or use a function key." } else { "Hold Ctrl or Alt as well, or use a function key." }.into() } else if t.keys.is_empty() { "Press two in a row to use both together.".into() } else if clash.is_empty() { "Nothing else uses these.".into() } else { format!("Used by {} now. These keys will do this instead.", clash.join(", ")).into() };
             div().id("taking").absolute().inset_0().occlude().flex().items_center().justify_center().bg(black().opacity(0.35)).child(div().w(px(430.)).p(px(22.)).flex().flex_col().gap(px(12.)).items_center().bg(u.widget).border_1().border_color(u.widget_border).rounded(px(12.)).shadow_lg()
                 .child(div().text_size(px(13.)).text_color(u.dim).child(format!("Press the keys for {}", t.title)))
                 .child(div().h(px(38.)).flex().items_center().gap(px(8.)).children(t.keys.iter().map(|k| div().px(px(12.)).h(px(34.)).flex().items_center().rounded(px(7.)).bg(u.input_bg).border_1().border_color(u.accent).text_size(px(17.)).child(k.show()))).when(t.keys.is_empty(), |d| d.child(div().text_color(u.dim).text_size(px(17.)).child("…"))))

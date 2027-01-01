@@ -4,7 +4,7 @@ use crate::tasks::{Finding, Matcher};
 use alacritty_terminal::{event::{OnResize, WindowSize}, tty::{ChildEvent, EventedPty, EventedReadWrite, Pty}, vte::{Params, Parser, Perform}};
 use futures::channel::{mpsc, oneshot};
 use polling::{Event, PollMode, Poller};
-use std::{collections::{HashMap, HashSet, hash_map::DefaultHasher}, fs::File, hash::{Hash, Hasher}, io::{self, Read}, mem::take, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{SyncSender, sync_channel}}};
+use std::{collections::{HashMap, HashSet, hash_map::DefaultHasher}, hash::{Hash, Hasher}, io::{self, Read}, mem::take, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{SyncSender, sync_channel}}};
 
 /// The most problems that are kept of one task, and the longest line that is read in full.
 pub const MOST: usize = 20_000;
@@ -22,12 +22,12 @@ impl Read for Tap {
 }
 impl EventedReadWrite for Tap {
     type Reader = Self;
-    type Writer = File;
+    type Writer = <Pty as EventedReadWrite>::Writer;
     unsafe fn register(&mut self, p: &Arc<Poller>, e: Event, m: PollMode) -> io::Result<()> { unsafe { self.pty.register(p, e, m) } }
     fn reregister(&mut self, p: &Arc<Poller>, e: Event, m: PollMode) -> io::Result<()> { self.pty.reregister(p, e, m) }
     fn deregister(&mut self, p: &Arc<Poller>) -> io::Result<()> { self.pty.deregister(p) }
     fn reader(&mut self) -> &mut Self { self }
-    fn writer(&mut self) -> &mut File { self.pty.writer() }
+    fn writer(&mut self) -> &mut Self::Writer { self.pty.writer() }
 }
 impl EventedPty for Tap { fn next_child_event(&mut self) -> Option<ChildEvent> { self.pty.next_child_event() } }
 impl OnResize for Tap { fn on_resize(&mut self, s: WindowSize) { self.pty.on_resize(s) } }

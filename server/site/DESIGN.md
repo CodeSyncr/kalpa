@@ -64,10 +64,22 @@ Look at it at 320, 390, 1024, 1440 and 2560 pixels wide, at noon and at midnight
 
 ## The pages at /code
 
-Reading this as: the download page and extension library of a code editor, for developers checking whether it covers their language.
-Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+Reading this as: the download page and extension library of a code editor, for developers deciding whether to try it. The owner found
+the first version too plain, so this one shows the product.
+Dial: ENERGY 3 / RHYTHM 3 / MOTION 1
 
-They are in `server/code/static`, with the faces, neutrals and amber of this page, and without its drawing, scripts and scroll effects:
-people come to look something up. The extensions are a list with hairlines because it is read by name, the ones from elsewhere are two
-plain columns because they matter less, and amber is only on Download and "Open in Kalpa Code". What they say comes
-from the signed lists, so a page never names something that can't be installed.
+They are in `server/code/static`. Each choice has its reason:
+
+- **Night blue** (`#0d1014`) is the editor's own background, so its pictures sit on the page without a frame of another colour.
+- **Rozha One and Anek Latin** are the faces of Kalpa's page: one family of products.
+- **Ketu** is the motif and the only drawing: he sits on the window at the top and sleeps on the footer. He looks at the pointer and
+  hops when pressed, for a moment, and then nothing moves. With reduced motion he holds still.
+- **Pictures are the real app**, at work on small projects made for them. The debugger's runs off the page because the code to its right
+  doesn't matter; the phone gets the Claude panel alone, as a whole window can't be read there.
+- **The gold section** is for extensions from VS Code, the question people ask first. It is the only one in that colour.
+- **Paper** marks the library, which people come back to and read as a list.
+- **Amber** is only on Download and "Open in Kalpa Code".
+- No glows, shadows, badges, cards or invented numbers. The one figure (22,000 files in about a second) was measured.
+
+The button offers the download for the visitor's system; without the script it is the Mac's, and all of them are listed below.
+What the pages say comes from the signed lists, so they never name something that can't be installed.

@@ -1,10 +1,25 @@
 {{define "head"}}<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="/site/icon.svg">
 <link rel="preload" href="/site/rozha-one.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/code/code.css">{{end}}
 
+{{define "bar"}}<div class="grid bar"><a class="brand" href="/code">Kalpa Code</a>
+<nav aria-label="Kalpa Code"><a href="/code#extensions">Extensions</a><a href="/code#news">New</a><a href="/code#download">Download</a></nav></div>{{end}}
+
+{{define "ketu"}}<svg class="ketu live" viewBox="0 0 100 100" aria-hidden="true"><g class="body">
+<g class="tail"><path fill="url(#t1)" d="M21.39 43.99C44.31 22.18 68.15 24.19 94.42 19.48C89.64 35.03 76.24 64.06 54.61 80.01Z"/><path fill="url(#t2)" d="M26.47 49.51C45.72 31.28 63.98 31.10 86.04 27.21C79.78 37.80 67.36 60.82 49.53 74.50Z"/><path fill="url(#t3)" d="M31.56 55.02C46.20 41.26 58.38 39.32 75.56 36.87C68.25 42.11 57.68 58.32 44.44 68.98Z"/></g>
+<circle cx="38" cy="62" r="25" fill="url(#h1)"/><circle cx="36.5" cy="64" r="20.5" fill="url(#h2)"/>
+<g class="eyes"><rect class="eye" x="26.3" y="54.75" width="4.2" height="12.5" rx="2.1" fill="#3a1d0c"/><rect class="eye" x="41.5" y="54.75" width="4.2" height="12.5" rx="2.1" fill="#3a1d0c"/><rect x="28" y="56.7" width="1.7" height="2.6" rx=".8" fill="#fff3d6"/><rect x="43.2" y="56.7" width="1.7" height="2.6" rx=".8" fill="#fff3d6"/><rect x="19.2" y="67.3" width="5.5" height="3.4" rx="1.7" fill="#e8602f" opacity=".38"/><rect x="47.2" y="67.3" width="5.5" height="3.4" rx="1.7" fill="#e8602f" opacity=".38"/><path class="smile" d="M32.6 70Q36 74.5 39.4 70" fill="none" stroke="#3a1d0c" stroke-width="1.9"/></g></g>
+<defs><linearGradient id="t1" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#f0a35e" stop-opacity=".41"/><stop offset="1" stop-color="#e8743b" stop-opacity=".25"/></linearGradient><linearGradient id="t2" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#ffd48a" stop-opacity=".68"/><stop offset="1" stop-color="#f0a35e" stop-opacity=".4"/></linearGradient><linearGradient id="t3" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#fff3d6"/><stop offset="1" stop-color="#ffd48a" stop-opacity=".75"/></linearGradient><linearGradient id="h1" x1=".6" y1="0" x2=".4" y2="1"><stop stop-color="#ffc56f"/><stop offset="1" stop-color="#ee8344"/></linearGradient><linearGradient id="h2" x1=".6" y1="0" x2=".4" y2="1"><stop stop-color="#ffdf9e"/><stop offset="1" stop-color="#f9ae62"/></linearGradient></defs></svg>{{end}}
+
 {{define "foot"}}<footer class="grid">
-  <p>Kalpa Code is part of <a href="/">Kalpa</a>, an operating system in development.</p>
-  <p><a href="https://github.com/CodeSyncr/kalpa/tree/main/code">Read its source</a></p>
+  <div class="asleep"><svg class="ketu" viewBox="0 0 100 100" aria-hidden="true"><g class="body">
+<g class="tail"><path fill="url(#zt1)" d="M21.39 43.99C44.31 22.18 68.15 24.19 94.42 19.48C89.64 35.03 76.24 64.06 54.61 80.01Z"/><path fill="url(#zt2)" d="M26.47 49.51C45.72 31.28 63.98 31.10 86.04 27.21C79.78 37.80 67.36 60.82 49.53 74.50Z"/><path fill="url(#zt3)" d="M31.56 55.02C46.20 41.26 58.38 39.32 75.56 36.87C68.25 42.11 57.68 58.32 44.44 68.98Z"/></g>
+<circle cx="38" cy="62" r="25" fill="url(#zh1)"/><circle cx="36.5" cy="64" r="20.5" fill="url(#zh2)"/>
+<rect x="24.9" y="61" width="7" height="2.2" rx="1.1" fill="#3a1d0c"/><rect x="40.1" y="61" width="7" height="2.2" rx="1.1" fill="#3a1d0c"/><path d="M34.2 70Q36 71.3 37.8 70" fill="none" stroke="#3a1d0c" stroke-width="1.9"/></g>
+<defs><linearGradient id="zt1" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#f0a35e" stop-opacity=".41"/><stop offset="1" stop-color="#e8743b" stop-opacity=".25"/></linearGradient><linearGradient id="zt2" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#ffd48a" stop-opacity=".68"/><stop offset="1" stop-color="#f0a35e" stop-opacity=".4"/></linearGradient><linearGradient id="zt3" x1="0" y1="1" x2="1" y2="0"><stop offset=".25" stop-color="#fff3d6"/><stop offset="1" stop-color="#ffd48a" stop-opacity=".75"/></linearGradient><linearGradient id="zh1" x1=".6" y1="0" x2=".4" y2="1"><stop stop-color="#ffc56f"/><stop offset="1" stop-color="#ee8344"/></linearGradient><linearGradient id="zh2" x1=".6" y1="0" x2=".4" y2="1"><stop stop-color="#ffdf9e"/><stop offset="1" stop-color="#f9ae62"/></linearGradient></defs></svg></div>
+  <p>Ketu, the comet, lives in the editor's corner and streams when you type.</p>
+  <p>Kalpa Code is part of <a href="/">Kalpa</a>, an operating system in development. <a href="https://github.com/CodeSyncr/kalpa/tree/main/code">Read its source</a></p>
 </footer>{{end}}

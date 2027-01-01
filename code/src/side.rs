@@ -6,6 +6,9 @@ use std::{collections::{HashMap, HashSet}, ops::Range, path::{Path, PathBuf}, rc
 
 /// Moves something to the Trash; nothing is ever deleted outright.
 pub fn trash(p: &Path) -> anyhow::Result<()> { trash_all(&[p]) }
+#[cfg(not(target_os = "macos"))]
+fn trash_all(all: &[impl AsRef<Path>]) -> anyhow::Result<()> { Ok(trash::delete_all(all.iter().map(|p| p.as_ref()))?) }
+#[cfg(target_os = "macos")]
 fn trash_all(all: &[impl AsRef<Path>]) -> anyhow::Result<()> {
     if Path::new("/usr/bin/trash").exists() {
         for v in all.chunks(500) {
@@ -208,8 +211,8 @@ impl Workspace {
         let cur = i.map(|i| self.entries[i].clone());
         let go = |w: &mut Self, i: usize| { w.picked = Some(w.entries[i].path.clone()); w.tree_scroll.scroll_to_item(i, ScrollStrategy::Nearest); };
         match (e.keystroke.key.as_str(), cur) {
-            ("backspace", Some(c)) if e.keystroke.modifiers.platform => self.delete(c.path, window, cx),
-            _ if e.keystroke.modifiers.platform || e.keystroke.modifiers.control => return,
+            ("backspace", Some(c)) if e.keystroke.modifiers.secondary(cx) => self.delete(c.path, window, cx),
+            _ if e.keystroke.modifiers.secondary(cx) || e.keystroke.modifiers.control => return,
             ("down", _) => go(self, i.map_or(0, |i| (i + 1).min(self.entries.len() - 1))),
             ("up", _) => go(self, i.map_or(0, |i| i.saturating_sub(1))),
             ("right", Some(c)) if c.dir && !self.expanded.contains(&c.path) => self.toggle_dir(&c.path, cx),
@@ -233,7 +236,7 @@ impl Workspace {
             else { m.add("Add Folder to Workspace…", |_, window, cx| window.dispatch_action(Box::new(AddFolder), cx)).when(root && self.roots.len() > 1, |m| m.add("Remove Folder from Workspace", move |w, window, cx| w.remove_root(&p, window, cx))) };
         self.open_menu(at, m, window, cx);
     }
-    pub fn path_items(&self, m: Items, p: &Path) -> Items { let (q, r) = (p.to_path_buf(), p.to_path_buf()); m.when(p.is_file() && self.git.as_ref().is_some_and(|g| p.starts_with(&g.repo)), |m| m.add("File History", move |w, window, cx| w.show_past(crate::history::View::History, Some(r.clone()), window, cx))).add("Reveal in Finder", move |_, _, cx| cx.reveal_path(&q)).copy("Copy Path", p.display().to_string()).copy("Copy Relative Path", self.relative(p)) }
+    pub fn path_items(&self, m: Items, p: &Path) -> Items { let (q, r) = (p.to_path_buf(), p.to_path_buf()); m.when(p.is_file() && self.git.as_ref().is_some_and(|g| p.starts_with(&g.repo)), |m| m.add("File History", move |w, window, cx| w.show_past(crate::history::View::History, Some(r.clone()), window, cx))).add(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in Folder" }, move |_, _, cx| cx.reveal_path(&q)).copy("Copy Path", p.display().to_string()).copy("Copy Relative Path", self.relative(p)) }
     fn start_naming(&mut self, at: PathBuf, new_dir: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let old = if new_dir.is_none() { name_of(&at) } else { String::new() };
         let field = cx.new(|cx| { let mut e = Editor::field(Mode::Line, "", window, cx); e.set_text(&old, cx); let end = old.rfind('.').filter(|i| *i > 0).map_or(old.chars().count(), |i| old[..i].chars().count()); e.go_to_range(0..end, cx); e });
@@ -690,7 +693,7 @@ impl Workspace {
             .child(row("Close brackets for me", "").child(choice("editor.autoClosingBrackets", "always", &[("always", "On"), ("never", "Off")])))
             .child(group("Files"))
             .child(row("Auto save", "Save a moment after you stop typing").child(choice("files.autoSave", "off", &[("off", "Off"), ("afterDelay", "On")])))
-            .child(row("Format on save", "Needs a language server").child(toggle("editor.formatOnSave", false)))
+            .child(row("Format on save", "With an extension like Prettier, or a language server").child(toggle("editor.formatOnSave", false)))
             .child(row("Trim spaces at line ends on save", "").child(toggle("files.trimTrailingWhitespace", false)))
             .child(row("End files with a new line", "").child(toggle("files.insertFinalNewline", false)))
             .child(group("Tools"))

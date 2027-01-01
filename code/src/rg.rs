@@ -20,7 +20,10 @@ pub fn root() -> std::io::Result<PathBuf> {
     // Another window may do the same just now, so the new one takes the place of the old one at once.
     let new = dir.join(format!("rg-{}", std::process::id()));
     let _ = std::fs::remove_file(&new);
+    #[cfg(unix)]
     std::os::unix::fs::symlink(exe, &new)?;
+    #[cfg(not(unix))]
+    std::fs::copy(exe, &new)?;
     std::fs::rename(new, at)?;
     Ok(root)
 }

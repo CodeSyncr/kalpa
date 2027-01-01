@@ -1,6 +1,6 @@
 //! Debugging JavaScript and TypeScript. Node and Deno have a debugger built in, which speaks the Chrome DevTools
 //! Protocol; this stands between it and the app as a debug adapter would, without needing Node for that.
-use crate::{dap::{Pending, Said, plain, pour}, srcmap::{END, Map, names, tag, tidy, unescape}};
+use crate::{config, dap::{Pending, Said, plain, pour}, srcmap::{END, Map, names, tag, tidy, unescape}};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, io::{BufRead, BufReader, Read, Write}, net::{Shutdown, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, mpsc::{Receiver, RecvTimeoutError, Sender, channel}}, time::{Duration, Instant}};
 
@@ -128,8 +128,11 @@ impl Js {
             self.child = None;
             // Its last words come first. A program it left behind may hold on to them, so not for long.
             for p in std::mem::take(&mut self.pours) { let _ = p.recv_timeout(Duration::from_millis(300)); }
-            use std::os::unix::process::ExitStatusExt;
-            self.event("exited", json!({"exitCode": s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))}));
+            #[cfg(unix)]
+            let how = s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(0));
+            #[cfg(not(unix))]
+            let how = s.code().unwrap_or(1);
+            self.event("exited", json!({"exitCode": how}));
             self.finish();
         } else if self.plan.terminal.is_some() && self.had && self.targets.is_empty() {
             // One program often starts the next.
@@ -142,19 +145,20 @@ impl Js {
         if let Some(mut c) = self.child.take() {
             let group = c.id() as i32;
             // All it started goes too: first asked nicely, then not.
-            unsafe { libc::kill(-group, libc::SIGTERM); }
+            config::stop(group, true, false);
             for _ in 0..15 { if !matches!(c.try_wait(), Ok(None)) { break; } std::thread::sleep(Duration::from_millis(20)); }
-            unsafe { libc::kill(-group, libc::SIGKILL); }
+            config::stop(group, true, true);
             let _ = c.wait();
-        } else if self.plan.terminal.is_some() { for p in &self.pids { unsafe { libc::kill(*p, libc::SIGTERM); } } }
+        } else if self.plan.terminal.is_some() { for p in &self.pids { config::stop(*p, false, false); } }
         self.pending.lock().unwrap().clear();
     }
     fn launch(&mut self) -> Result<Value, String> {
         self.event("initialized", json!({}));
         if let Some(v) = self.plan.terminal.clone() { let id = self.id(); (self.tell)(Said::Ask(id, "runInTerminal".into(), v)); return Ok(json!({})); }
         let Some(mut c) = self.plan.cmd.take() else { return Ok(json!({})) };
-        use std::os::unix::process::CommandExt;
-        let mut c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         let (o, e) = (c.stdout.take().unwrap(), c.stderr.take().unwrap());
         let (a, b) = (self.tell.clone(), self.tell.clone());
         let ((d1, r1), (d2, r2)) = (channel(), channel());
@@ -836,12 +840,14 @@ fn strings(text: &str) -> impl Iterator<Item = (&str, &str)> {
 
 fn to_path(url: &str) -> Option<PathBuf> {
     let p = if let Some(p) = url.strip_prefix("file://") { unescape(p.split(['?', '#']).next()?) } else if url.starts_with('/') { url.split('?').next()?.to_string() } else { return None };
-    Some(tidy(Path::new(&p)))
+    // `/C:/a` is `C:/a`.
+    let p = if cfg!(windows) && p.as_bytes().get(2) == Some(&b':') { &p[1..] } else { &p };
+    Some(tidy(Path::new(p)))
 }
 /// Matches a file whether it goes by its path or as an address. In those `require` leaves `[id].js` as it is and
 /// `import` writes `%5Bid%5D.js`, so each character may be there either way.
 fn url_pattern(p: &Path) -> String {
-    let p = p.display().to_string();
+    let p = if cfg!(windows) { format!("/{}", p.display()).replace('\\', "/") } else { p.display().to_string() };
     let safe = |c: char| if c.is_ascii() && !c.is_ascii_alphanumeric() && !"_/%- ".contains(c) { format!("\\{c}") } else { c.to_string() };
     let either = |c: char| if c.is_ascii_alphanumeric() || "/-_.".contains(c) { safe(c) } else { format!("(?:{}|{})", safe(c), c.to_string().bytes().map(|b| format!("%{b:02X}")).collect::<String>()) };
     format!("^(?:{}|file://{})(?:\\?.*)?$", p.chars().map(safe).collect::<String>(), p.chars().map(either).collect::<String>())

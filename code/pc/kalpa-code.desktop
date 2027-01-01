@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Kalpa Code
+GenericName=Code Editor
+Comment=Native code editor with Claude Code built in
+Exec=@EXEC@ %U
+Icon=kalpa-code
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=code;editor;programming;claude;
+MimeType=text/plain;inode/directory;x-scheme-handler/kalpacode;
+StartupNotify=true
+StartupWMClass=kalpa-code
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=@EXEC@

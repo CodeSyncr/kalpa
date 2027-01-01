@@ -19,7 +19,7 @@ pub struct RunPlugin(pub &'static str);
 
 pub struct Tip(SharedString);
 impl Render for Tip { fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { let u = ui(cx); let menu = window.root::<Workspace>().flatten().is_some_and(|w| w.read(cx).menu.is_some()); /* A menu that is open would be covered. */ div().when(!menu, |d| d.pt(px(6.)).pl(px(6.)).child(div().px(px(8.)).py(px(4.)).bg(u.widget).border_1().border_color(u.widget_border).rounded(px(6.)).shadow_md().text_size(px(12.)).text_color(u.text).font_family("Geist").child(self.0.clone()))) } }
-pub fn tip(s: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static { let s = s.into(); move |_, cx| cx.new(|_| Tip(s.clone())).into() }
+pub fn tip(s: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static { let s: SharedString = crate::keys::local(s.into()); move |_, cx| cx.new(|_| Tip(s.clone())).into() }
 
 #[derive(Clone)]
 pub enum Tab { Claude(Entity<Claude>), Editor(Entity<Editor>), Image(PathBuf), Diff(Rc<crate::history::DiffView>), Welcome, Settings, Keys, Extension(Found) }
@@ -347,6 +347,7 @@ impl Workspace {
             EdEvent::Changed => w.edited(e, window, cx),
             EdEvent::Moved => { w.tell_claude(cx); cx.notify(); }
             EdEvent::GoTo(v) => w.go_to(v, window, cx),
+            EdEvent::Format(part) => w.format(e, *part, true, cx).detach(),
             EdEvent::Break(l) => w.toggle_break(e, *l, cx),
             EdEvent::BreakMenu(l, at) => w.break_menu(e, *l, *at, window, cx),
             EdEvent::Rename | EdEvent::References | EdEvent::QuickFix => w.on_refactor(e, ev, window, cx),
@@ -428,7 +429,7 @@ impl Workspace {
     pub fn save(&mut self, e: Entity<Editor>, as_new: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         let path = e.read(cx).buf.borrow().path.clone();
         if let Some(p) = path.filter(|_| !as_new) {
-            let format = Settings::get(cx).bool("editor.formatOnSave", false) && e.read(cx).servers().next().is_some();
+            let format = { let l = e.read(cx).buf.borrow().lang.clone(); crate::format::on_save(Settings::get(cx), theme::lang_id(&l)) };
             let fix = e.read(cx).lint.is_some() && crate::eslint::on_save(&Settings::get(cx).map);
             // Someone else may have changed the file since it was read.
             let (dirty, known) = { let b = e.read(cx).buf.clone(); let b = b.borrow(); (b.dirty(), b.mtime) };
@@ -441,7 +442,7 @@ impl Workspace {
             if !format && !fix { if self.write(&e, true, window, cx) && let Some(t) = then { t(self, window, cx) } return; }
             // Fixes first, so that what they leave behind is formatted too.
             let job = if fix { e.update(cx, |e, cx| e.fix_all(cx)) } else { Task::ready(()) };
-            cx.spawn_in(window, async move |this, cx| { job.await; if format { e.update(cx, |e, cx| e.format(cx)).await; } let _ = this.update_in(cx, |w, window, cx| { if w.write(&e, true, window, cx) && let Some(t) = then { t(w, window, cx) } }); }).detach();
+            cx.spawn_in(window, async move |this, cx| { job.await; if format && let Ok(t) = this.update(cx, |w, cx| w.format(&e, false, false, cx)) { t.await; } let _ = this.update_in(cx, |w, window, cx| { if w.write(&e, true, window, cx) && let Some(t) = then { t(w, window, cx) } }); }).detach();
             return;
         }
         let dir = self.roots.first().cloned().unwrap_or(config::home());
@@ -740,7 +741,7 @@ impl Workspace {
         cx.subscribe_in(&c, window, |w, c, e, window, cx| match e {
             Out::Open(p, l) => { w.beside_claude(c, window, cx); w.open(p, Some((*l, 0)), true, window, cx); }
             Out::Busy => { let on = w.claudes().iter().any(|c| c.read(cx).busy); if on != w.claude_busy { w.claude_busy = on; w.feel(if on { Mood::Thinking } else { Mood::Happy }, cx); } cx.notify(); }
-            Out::Install => w.new_terminal(Some(("/bin/zsh".into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec zsh -l".into()])), window, cx),
+            Out::Install => w.new_terminal(Some(if cfg!(windows) { (config::SHELL.into(), vec!["-NoExit".into(), "-Command".into(), "irm https://claude.ai/install.ps1 | iex".into()]) } else { (config::SHELL.into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec \"${SHELL:-sh}\" -l".into()]) }), window, cx),
             Out::SignIn => if let Some(b) = crate::claude::program() { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
             Out::Terminal(what) => if let Some(b) = crate::claude::program() { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
             Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
@@ -860,7 +861,9 @@ if all.is_empty() { return; }
         let b = |id: &'static str, ic: &'static str, t: &'static str, on: bool| div().id(id).p(px(5.)).rounded(px(6.)).hover(|s| s.bg(u.hover)).child(icon(ic, 16., if on { u.title_fg } else { u.act_dim })).tooltip(tip(t)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         div().id("title").flex().flex_none().items_center().h(px(38.)).w_full().bg(u.title_bg).border_b_1().border_color(u.border).text_color(u.title_fg).text_size(px(12.5))
             .on_mouse_down(MouseButton::Left, |e, w, _| if e.click_count == 2 { w.titlebar_double_click() } else { w.start_window_move() })
-            .child(div().w(px(if window.is_fullscreen() { 12. } else { 84. })).flex_none())
+            .child(div().w(px(if !cfg!(target_os = "macos") { 6. } else if window.is_fullscreen() { 12. } else { 84. })).flex_none())
+            // A Mac has these at the top of the screen.
+            .when(!cfg!(target_os = "macos"), |d| d.child(b("mm", "menu", "Menu", true).on_click(cx.listener(|w, _, window, cx| w.main_menu(window, cx)))))
             .child(div().flex_1())
             .child(div().id("center").flex().items_center().justify_center().gap(px(7.)).w(px(420.)).min_w(px(140.)).h(px(25.)).rounded(px(8.)).border_1().border_color(u.input_border.opacity(0.7)).bg(u.input_bg.opacity(0.6)).hover(|s| s.bg(u.hover)).child(icon("search", 13., u.dim)).child(div().truncate().child(SharedString::from(self.title())))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|w, _, window, cx| Palette::open(w, "", window, cx))))
@@ -868,7 +871,33 @@ if all.is_empty() { return; }
             .child(div().flex().items_center().gap(px(1.)).pr(px(8.))
                 .child(b("ts", "layout-sidebar-left", "Side bar (⌘B)", self.side_open).on_click(cx.listener(|w, _, _, cx| { w.side_open = !w.side_open; cx.notify(); })))
                 .child(b("tp", "layout-panel", "Panel (⌘J)", self.panel_open).on_click(cx.listener(|w, _, window, cx| w.toggle_panel(&TogglePanel, window, cx))))
-                .child(b("tc", "layout-sidebar-right", "Claude Code (⌥⌘B)", self.right_open).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); }))))
+                .child(b("tc", "layout-sidebar-right", "Claude Code (⌥⌘B)", self.right_open).on_click(cx.listener(|w, _, window, cx| { let on = !w.right_open; w.show_claude(on, window, cx); })))
+                // Some Linux desktops leave these to the app.
+                .when(!cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. }), |d| d
+                    .child(b("wn", "chrome-minimize", "Minimize", true).ml(px(8.)).on_click(|_, w, _| w.minimize_window()))
+                    .child(b("wx", if window.is_maximized() { "chrome-restore" } else { "chrome-maximize" }, "Maximize", true).on_click(|_, w, _| w.zoom_window()))
+                    .child(b("wc", "chrome-close", "Close", true).on_click(|_, w, cx| w.dispatch_action(Box::new(CloseWindow), cx)))))
+    }
+    /// The edges by which such a window is made larger.
+    fn window_edges(&self, window: &Window) -> Vec<Div> {
+        if cfg!(target_os = "macos") || window.is_maximized() || window.is_fullscreen() || !matches!(window.window_decorations(), Decorations::Client { .. }) { return vec![]; }
+        use ResizeEdge::*;
+        let (thin, long) = (px(5.), px(14.));
+        let e = |d: Div, at: ResizeEdge, c: CursorStyle| d.absolute().cursor(c).occlude().on_mouse_down(MouseButton::Left, move |_, w, _| w.start_window_resize(at));
+        vec![e(div().top_0().left(long).right(long).h(thin), Top, CursorStyle::ResizeUpDown), e(div().bottom_0().left(long).right(long).h(thin), Bottom, CursorStyle::ResizeUpDown),
+            e(div().left_0().top(long).bottom(long).w(thin), Left, CursorStyle::ResizeLeftRight), e(div().right_0().top(long).bottom(long).w(thin), Right, CursorStyle::ResizeLeftRight),
+            e(div().top_0().left_0().w(long).h(thin), TopLeft, CursorStyle::ResizeUpLeftDownRight), e(div().top_0().right_0().w(long).h(thin), TopRight, CursorStyle::ResizeUpRightDownLeft),
+            e(div().bottom_0().left_0().w(long).h(thin), BottomLeft, CursorStyle::ResizeUpRightDownLeft), e(div().bottom_0().right_0().w(long).h(thin), BottomRight, CursorStyle::ResizeUpLeftDownRight)]
+    }
+    /// What the menu bar of a Mac has and nothing else on the screen does. The rest is in the command palette.
+    fn main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        macro_rules! m { ($m:expr; $($n:literal $a:expr),*) => { $m$(.add($n, |_, w, cx| w.dispatch_action(Box::new($a), cx)))* } }
+        let i = m!(Items::default(); "New File" NewFile, "New Window" NewWindow).line();
+        let i = m!(i; "Open Folder…" OpenFolder, "Open File…" OpenFile, "Open Recent…" OpenRecent, "Clone Repository…" GitClone, "Add Folder to Workspace…" AddFolder).line();
+        let i = m!(i; "Save" Save, "Save As…" SaveAs, "Save All" SaveAll).line();
+        let i = m!(i; "Command Palette…" Commands, "Settings" OpenSettings, "Keyboard Shortcuts" OpenKeys, "Color Theme…" PickTheme, "Import from VS Code…" ImportVsCode).line();
+        let i = m!(i; "Check for Updates…" CheckUpdates, "About Kalpa Code" About, "Quit" crate::Quit);
+        self.open_menu(point(px(8.), px(36.)), i, window, cx);
     }
     fn toggle_panel(&mut self, _: &TogglePanel, window: &mut Window, cx: &mut Context<Self>) { if self.panel_open { self.panel_open = false; self.focus_tab(window, cx); } else if self.pane == Pane::Terminal { self.toggle_terminal(&ToggleTerminal, window, cx); } else { self.show_pane(self.pane, window, cx); } cx.notify(); }
     fn activity_bar(&self, u: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1056,7 +1085,7 @@ if all.is_empty() { return; }
         let g = cx.try_global::<update::Updates>().filter(|g| !g.later)?;
         let (title, text, notes) = match &g.state {
             State::None => return None,
-            State::Found(n) => (format!("Kalpa Code {} is out", n.version), format!("You have {}. About {} MB to download.", update::NOW, update::size(n)), n.notes.clone()),
+            State::Found(n) => (format!("Kalpa Code {} is out", n.version), if update::can() { format!("You have {}. About {} MB to download.", update::NOW, update::size(n)) } else { format!("You have {}.", update::NOW) }, n.notes.clone()),
             State::Getting(n, got) => (format!("Downloading Kalpa Code {}…", n.version), format!("{} of about {} MB. You can keep working.", got.load(std::sync::atomic::Ordering::Relaxed) >> 20, update::size(n)), vec![]),
             State::Ready(n, _) => (format!("Kalpa Code {} is ready", n.version), "It takes over the next time you quit. Restarting asks about unsaved files first.".into(), vec![]),
         };
@@ -1113,7 +1142,7 @@ if all.is_empty() { return; }
         if !self.right_open { let on = self.groups.iter().position(|g| matches!(g.tabs.get(g.at), Some(Tab::Claude(_)))); if let Some(g) = on { self.group = g; return self.focus_tab(window, cx); } }
         self.show_claude(true, window, cx); if let Some(c) = self.claude.clone() { c.update(cx, |c, cx| c.focus(window, cx)); } }
     fn import(&mut self, _: &ImportVsCode, window: &mut Window, cx: &mut Context<Self>) {
-        let from = config::home().join("Library/Application Support/Code/User/settings.json");
+        let from = config::for_apps().join("Code/User/settings.json");
         let theirs = config::read_jsonc(&from);
         // Their shortcuts come over whole, but never over any made here.
         let keys = from.with_file_name("keybindings.json");
@@ -1273,6 +1302,7 @@ impl Render for Workspace {
             .children(self.debug_bar(&u, cx))
             .child(div().absolute().top(px(38.)).left_0().right_0().children(self.palette_view(&u, cx)))
             .children(self.menu_view(&u, cx))
+            .children(self.window_edges(window))
     }
 }
 impl Drop for Workspace { fn drop(&mut self) { self.tasks.clear(); } }

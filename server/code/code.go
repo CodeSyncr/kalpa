@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,8 @@ import (
 //go:embed static
 var static embed.FS
 
-// Nothing from other servers and no scripts at all.
-const policy = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+// Nothing from other servers.
+const policy = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 // Provider mounts the library at /code. Dir may be empty or missing: the pages then say so.
 type Provider struct {
@@ -75,6 +76,53 @@ type app struct {
 	Notes   []string `json:"notes"`
 	Disk    file     `json:"disk"`
 	DiskFor string   `json:"disk_for"`
+	Others  []other  `json:"others"`
+}
+
+// other is an installer for Windows or Linux.
+type other struct {
+	OS   string `json:"os"`   // windows or linux
+	Kind string `json:"kind"` // exe, deb or tar.gz
+	Arch string `json:"arch"`
+	file
+}
+
+// Download is one line of the list, as people read it.
+type Download struct {
+	OS, Name, Label, Say, Need, Path string
+}
+
+func (a *app) Downloads() []Download {
+	line := func(os, name, label, need string, f file) Download {
+		size := mb(f.Size)
+		return Download{os, name, label, fmt.Sprintf("Version %s, %s. %s", a.Version, size, need), need, "/code/v1/files/" + f.SHA256 + "/" + f.File}
+	}
+	v := []Download{line("mac", "Mac", "Disk image", "For Macs with "+chip(a.DiskFor)+" and macOS 13 or later.", a.Disk)}
+	for _, o := range a.Others {
+		switch o.Kind {
+		case "exe":
+			v = append(v, line(o.OS, "Windows", "Installer", "For 64-bit Windows 10 or 11.", o.file))
+		case "deb":
+			v = append(v, line(o.OS, "Linux", "Package for Debian and Ubuntu", "For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04 and Debian 13.", o.file))
+		case "tar.gz":
+			v = append(v, line(o.OS, "Linux", "Archive with an install script", "For other Linux systems with glibc 2.35 or later, on the same computers.", o.file))
+		}
+	}
+	return v
+}
+
+// Has says whether there is a download for a system.
+func (a *app) Has(os string) bool {
+	return slices.ContainsFunc(a.Others, func(o other) bool { return o.OS == os })
+}
+
+func mb(n int64) string { return fmt.Sprintf("%d MB", (n+(1<<20)-1)>>20) }
+
+func chip(arch string) string {
+	if arch == "arm64" {
+		return "Apple silicon"
+	}
+	return "Intel"
 }
 
 type store struct {
@@ -87,14 +135,7 @@ func (p *Provider) Register(*nimbus.App) error { return nil }
 
 func (p *Provider) Boot(a *nimbus.App) error {
 	t, err := template.New("").Funcs(template.FuncMap{
-		"mb": func(n int64) string { return fmt.Sprintf("%d MB", (n+(1<<20)-1)>>20) },
 		"kb": func(n int64) string { return fmt.Sprintf("%d KB", (n+1023)>>10) },
-		"chip": func(arch string) string {
-			if arch == "arm64" {
-				return "Apple silicon"
-			}
-			return "Intel"
-		},
 		"day": func(d string) string {
 			t, err := time.Parse(time.DateOnly, d)
 			if err != nil {
@@ -108,16 +149,24 @@ func (p *Provider) Boot(a *nimbus.App) error {
 	if err != nil {
 		return err
 	}
-	css, err := static.ReadFile("static/code.css")
-	if err != nil {
-		return err
-	}
 	get := []string{http.MethodGet, http.MethodHead}
-	a.Router.Route("/code/code.css", get, func(c *nhttp.Context) error {
-		head(c, "public, max-age=300")
-		c.Data(http.StatusOK, "text/css; charset=utf-8", css)
-		return nil
-	})
+	for name, kind := range map[string]string{"*.css": "text/css; charset=utf-8", "*.js": "text/javascript; charset=utf-8", "*.webp": "image/webp"} {
+		found, err := fs.Glob(static, "static/"+name)
+		if err != nil {
+			return err
+		}
+		for _, f := range found {
+			b, err := static.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			a.Router.Route("/code/"+path.Base(f), get, func(c *nhttp.Context) error {
+				head(c, "public, max-age=300")
+				c.Data(http.StatusOK, kind, b)
+				return nil
+			})
+		}
+	}
 	page := func(c *nhttp.Context, status int, name string, data any) error {
 		var b bytes.Buffer
 		if err := t.ExecuteTemplate(&b, name, data); err != nil {

@@ -37,7 +37,7 @@ pub fn commands() -> Vec<Cmd> {
         "workbench.action.openGlobalKeybindings" "Preferences: Open Keyboard Shortcuts" OpenKeys, "workbench.action.openGlobalKeybindingsFile" "Preferences: Open Keyboard Shortcuts (JSON)" OpenKeysFile,
         "workbench.action.editor.changeLanguageMode" "Change Language Mode" PickLanguage, "git.checkout" "Git: Switch Branch…" PickBranch, "git.viewHistory" "Git: Show History" GitHistory, "git.viewFileHistory" "Git: Show File History" FileHistory, "kalpa.git.stashes" "Git: Show Stashes" GitStashes, "git.stash" "Git: Stash Changes…" GitStash, "git.commitAmend" "Git: Amend Last Commit" GitAmend, "git.undoCommit" "Git: Undo Last Commit" GitUndo, "git.clone" "Git: Clone Repository…" GitClone, "git.blame.toggleEditorDecoration" "Git: Show or Hide Line Authors" ToggleBlame,
         "kalpa.installTools" "Install Language Tools…" InstallTools, "kalpa.importFromVsCode" "Extensions: Import from VS Code" ImportVsCode, "workbench.extensions.action.installVSIX" "Extensions: Install from VSIX…" InstallVsix];
-    c![FULL, true => "editor.action.formatDocument" "Format Document" FormatDoc, "tailwindCSS.sortSelection" "Tailwind CSS: Sort Selection" SortClasses, "eslint.executeAutofix" "ESLint: Fix all auto-fixable Problems" FixLint, "actions.find" "Find" Find, "editor.action.startFindReplaceAction" "Replace" Replace, "editor.foldAll" "Fold All" FoldAll, "editor.unfoldAll" "Unfold All" UnfoldAll, "editor.action.commentLine" "Toggle Line Comment" ToggleComment, "editor.action.selectHighlights" "Select All Matches" AllMatches];
+    c![FULL, true => "editor.action.formatDocument" "Format Document" FormatDoc, "editor.action.formatSelection" "Format Selection" FormatPart, "tailwindCSS.sortSelection" "Tailwind CSS: Sort Selection" SortClasses, "eslint.executeAutofix" "ESLint: Fix all auto-fixable Problems" FixLint, "actions.find" "Find" Find, "editor.action.startFindReplaceAction" "Replace" Replace, "editor.foldAll" "Fold All" FoldAll, "editor.unfoldAll" "Unfold All" UnfoldAll, "editor.action.commentLine" "Toggle Line Comment" ToggleComment, "editor.action.selectHighlights" "Select All Matches" AllMatches];
     c![None, true => "workbench.action.openWalkthrough" "Help: Welcome" Welcome, "workbench.action.showAboutDialog" "Help: About Kalpa Code" About, "update.checkForUpdate" "Check for Updates…" CheckUpdates];
     c![None, false => "workbench.action.showCommands" "Show All Commands" Commands, "workbench.action.closeWindow" "Close Window" CloseWindow, "workbench.action.quit" "Quit Kalpa Code" crate::Quit, "kalpa.minimize" "Minimize Window" crate::Minimize, "workbench.action.toggleFullScreen" "Toggle Full Screen" crate::FullScreen, "kalpa.hide" "Hide Kalpa Code" crate::Hide, "kalpa.hideOthers" "Hide Other Apps" crate::HideOthers];
     c![FULL, false => "editor.action.insertLineAfter" "Insert Line Below" NewlineBelow, "editor.action.insertLineBefore" "Insert Line Above" NewlineAbove, "editor.action.blockComment" "Toggle Block Comment" BlockComment, "editor.action.moveLinesUpAction" "Move Line Up" LineUp, "editor.action.moveLinesDownAction" "Move Line Down" LineDown, "editor.action.copyLinesUpAction" "Copy Line Up" CopyLineUp, "editor.action.copyLinesDownAction" "Copy Line Down" CopyLineDown,
@@ -51,6 +51,7 @@ pub fn commands() -> Vec<Cmd> {
         "cursorPageUp" "Cursor Page Up" PageUp, "cursorPageDown" "Cursor Page Down" PageDown, "cursorPageUpSelect" "Select Page Up" SelPageUp, "cursorPageDownSelect" "Select Page Down" SelPageDown];
     c![TERM, false => "workbench.action.terminal.copySelection" "Terminal: Copy" TermCopy, "workbench.action.terminal.paste" "Terminal: Paste" TermPaste, "workbench.action.terminal.clear" "Terminal: Clear" TermClear, "kalpa.terminal.tab" "Terminal: Send Tab" TermKeyTab, "kalpa.terminal.backTab" "Terminal: Send Shift Tab" TermKeyBackTab];
     c![None, true => "workbench.action.restartExtensionHost" "Developer: Restart Extension Host" RestartPlugins, "eslint.restart" "ESLint: Restart ESLint Server" RestartLint];
+    if !MAC { for c in &mut v { if c.id == "revealFileInOS" { c.title = "File: Show in Folder"; } } }
     v.extend(crate::plugins::commands().into_iter().map(|(id, title)| Cmd { id, title, act: Box::new(RunPlugin(id)), ctx: None, listed: true }));
     v
 }
@@ -92,9 +93,34 @@ impl Press {
     fn code(&self) -> String { let p = self.full(); let mut s = String::new(); for (on, t) in [(p.ctrl, "ctrl+"), (p.shift, "shift+"), (p.alt, "alt+"), (p.cmd, "cmd+")] { if on { s += t; } } s + &p.key }
     pub fn show(&self) -> String {
         let p = self.full();
+        if !MAC { return p.words(); }
         let mut s = String::new();
         for (on, c) in [(p.ctrl, "⌃"), (p.alt, "⌥"), (p.shift, "⇧"), (p.cmd, "⌘")] { if on { s.push_str(c); } }
         s + &match &*p.key { "right" => "→".into(), "left" => "←".into(), "up" => "↑".into(), "down" => "↓".into(), "enter" => "↩".into(), "tab" => "⇥".into(), "escape" => "esc".into(), "backspace" => "⌫".into(), "delete" => "⌦".into(), "space" => "Space".into(), k => k.to_uppercase() }
+    }
+    /// As it is written on the keyboards of PCs.
+    fn words(&self) -> String {
+        let mut s = String::new();
+        for (on, t) in [(self.ctrl, "Ctrl+"), (self.shift, "Shift+"), (self.alt, "Alt+"), (self.cmd, if cfg!(windows) { "Win+" } else { "Super+" })] { if on { s += t; } }
+        let k = &self.key;
+        s + &k[..1].to_uppercase() + &k[1..]
+    }
+    /// What a shortcut of the Mac is on a PC, or nothing if it has no place there.
+    fn on_a_pc(&self, editing: bool, terminal: bool) -> Option<Press> {
+        let mut p = self.full();
+        let plain = !p.alt && !p.shift;
+        let arrow = matches!(&*p.key, "left" | "right" | "up" | "down");
+        if p.cmd {
+            if p.ctrl || !p.alt && matches!(&*p.key, "h" | "m" | "backspace" | "g") || p.alt && p.key == "h" || !p.alt && matches!(&*p.key, "left" | "right") { return None; }
+            // Programs in a terminal need Control for themselves.
+            if terminal { p.shift = true; }
+            if !p.alt && arrow { p.key = if p.key == "up" { "home" } else { "end" }.into(); }
+            (p.cmd, p.ctrl) = (false, true);
+        } else if p.ctrl {
+            // Those of Emacs, which every text field of a Mac has.
+            if editing && plain && matches!(&*p.key, "b" | "f" | "p" | "n" | "a" | "e" | "d" | "h") { return None; }
+        } else if p.alt && editing && matches!(&*p.key, "left" | "right" | "backspace" | "delete") { (p.alt, p.ctrl) = (false, true); }
+        Some(p.plain())
     }
     /// Reads `shift+cmd+p`.
     fn read(t: &str) -> Option<Press> {
@@ -113,6 +139,29 @@ impl Press {
         let named = ["left", "right", "up", "down", "enter", "tab", "escape", "backspace", "delete", "insert", "space", "home", "end", "pageup", "pagedown"].contains(&&*p.key) || p.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)));
         (named || p.key.chars().count() == 1).then(|| p.plain())
     }
+}
+const MAC: bool = cfg!(target_os = "macos");
+/// The built-in shortcuts as they are on a PC.
+fn for_pc(built: Vec<KeyBinding>, cx: &App) -> Vec<KeyBinding> {
+    let mut v: Vec<KeyBinding> = built.iter().filter_map(|b| {
+        let ctx = b.predicate().map(|p| p.to_string()).unwrap_or_default();
+        let on_pc: Keys = keys_of(b).iter().map(|p| p.on_a_pc(ctx.contains("Editor"), ctx == "Terminal")).collect::<Option<_>>()?;
+        // One letter with Control belongs to the terminal while that is in use.
+        let free = ctx.is_empty() && on_pc[0].ctrl && !on_pc[0].shift && !on_pc[0].alt && on_pc[0].key.len() == 1;
+        let on = if free { KeyBindingContextPredicate::parse("!Terminal").ok().map(Rc::new) } else { b.predicate() };
+        KeyBinding::load(&on_pc.iter().map(Press::gpui).collect::<Vec<_>>().join(" "), b.action().boxed_clone(), on, false, None, cx).ok()
+    }).collect();
+    v.extend([KeyBinding::new("ctrl-y", Redo, ANY), KeyBinding::new("ctrl-h", Replace, FULL)]);
+    v
+}
+/// A hint with the shortcuts in it written as they are on this system.
+pub fn local(t: gpui::SharedString) -> gpui::SharedString { if MAC || !t.contains(['⌘', '⌃', '⌥', '⇧']) { t } else { spelled(&t).into() } }
+fn spelled(t: &str) -> String {
+    let (mut out, mut held) = (String::new(), [false; 3]);
+    for c in t.chars() {
+        match c { '⌘' | '⌃' => held[0] = true, '⇧' => held[1] = true, '⌥' => held[2] = true, c => { for (on, n) in held.iter_mut().zip(["Ctrl+", "Shift+", "Alt+"]) { if std::mem::take(on) { out += n; } } out.push(c); } }
+    }
+    out
 }
 pub type Keys = Vec<Press>;
 pub fn read_keys(t: &str) -> Option<Keys> { let v: Option<Keys> = t.split_whitespace().map(Press::read).collect(); v.filter(|v| !v.is_empty()) }
@@ -211,6 +260,7 @@ pub fn apply(cx: &mut App) {
     let cmds = commands();
     let (rules, mut bad, broken) = load();
     let built: Vec<KeyBinding> = workspace_keys().into_iter().chain(editor::keys()).chain(crate::terminal::keys()).chain(crate::app_keys()).collect();
+    let built = if MAC { built } else { for_pc(built, cx) };
     let v = mix(&rules, &cmds, &built, &mut bad);
     cx.clear_key_bindings();
     let mut on = vec![];
@@ -326,6 +376,13 @@ mod tests {
     use super::{commands, load, mix, read_keys, rewrite, rule, show, when};
     use gpui::KeyBinding;
     use serde_json::json;
+    #[test]
+    fn shortcuts_of_a_pc() {
+        let pc = |t: &str, editing, terminal| super::Press::read(t).unwrap().on_a_pc(editing, terminal).map_or("none".into(), |p| p.full().words());
+        for (t, w) in [("shift+cmd+p", "Ctrl+Shift+P"), ("cmd+up", "Ctrl+Home"), ("cmd+left", "none"), ("alt+left", "Ctrl+Left"), ("shift+alt+up", "Shift+Alt+Up"), ("alt+cmd+up", "Ctrl+Alt+Up"), ("ctrl+f", "none"), ("ctrl+space", "Ctrl+Space"), ("cmd+z", "Ctrl+Z"), ("f12", "F12")] { assert_eq!(pc(t, true, false), w, "{t}"); }
+        assert_eq!((pc("cmd+c", false, true), pc("ctrl+`", false, false)), ("Ctrl+Shift+C".into(), "Ctrl+`".into()));
+        assert_eq!(super::spelled("Claude Code (⌥⌘B), ⇧⌘Esc"), "Claude Code (Ctrl+Alt+B), Ctrl+Shift+Esc");
+    }
     #[test]
     fn keys_read_and_show() {
         for (t, s) in [("shift+cmd+p", "⇧⌘P"), ("cmd+k cmd+s", "⌘K ⌘S"), ("ctrl+shift+`", "⌃⇧`"), ("cmd++", "⇧⌘="), ("cmd+[BracketLeft]", "⌘["), ("alt+f12", "⌥F12"), ("ctrl+-", "⌃-"), ("cmd+[KeyP]", "⌘P")] { assert_eq!(show(&read_keys(t).expect(t)), s, "{t}"); }
