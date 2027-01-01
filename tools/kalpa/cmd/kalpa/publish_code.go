@@ -270,7 +270,7 @@ func publishApp(crate, store, without string, signer *sign.Signer, now time.Time
 	if err := readSigned(store, "app", signer, was); err != nil {
 		return nil, err
 	}
-	if was.Version != "" && !newer(a.Version, was.Version) && (a.Version != was.Version || a.Disk.SHA256 != was.Disk.SHA256 || !slices.Equal(a.Others, was.Others) && len(was.Others) > 0) {
+	if was.Version != "" && !newer(a.Version, was.Version) && (a.Version != was.Version || a.Disk.SHA256 != was.Disk.SHA256 || !keepsOthers(a.Others, was.Others)) {
 		return nil, fmt.Errorf("%s is out already: give this one a higher version", was.Version)
 	}
 	for from, f := range files {
@@ -283,6 +283,17 @@ func publishApp(crate, store, without string, signer *sign.Signer, now time.Time
 		}
 	}
 	return a, writeSigned(store, "app", signer, a)
+}
+
+// keepsOthers reports whether every installer that is out stays as it is. A system can
+// join a version later.
+func keepsOthers(now, was []codeOther) bool {
+	for _, o := range was {
+		if !slices.Contains(now, o) {
+			return false
+		}
+	}
+	return true
 }
 
 // otherInstallers finds what code/pc/make.sh has built, in the order the page lists it. A

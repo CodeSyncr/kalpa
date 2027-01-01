@@ -86,10 +86,16 @@ func TestPublishCode(t *testing.T) {
 	if v, err := otherInstallers(crate, "0.10.0", "windows", map[string]codeFile{}); err != nil || len(v) != 1 || v[0].OS != "linux" {
 		t.Errorf("without windows: %+v %v", v, err)
 	}
+	if a, err = publishApp(crate, store, "windows", signer, time.Unix(0, 0)); err != nil || len(a.Others) != 1 {
+		t.Errorf("Linux first: %+v %v", a, err)
+	}
 	if a, err = app(); err != nil || len(a.Others) != 2 || a.Others[0].OS != "windows" || a.Others[0].Size != 4 || a.Others[1].Kind != "deb" {
 		t.Errorf("%+v %v", a, err)
 	} else if b, err := os.ReadFile(filepath.Join(store, "files", a.Others[1].SHA256, a.Others[1].File)); string(b) != "deb" {
 		t.Errorf("%q %v", b, err)
+	}
+	if _, err := publishApp(crate, store, "windows", signer, time.Unix(0, 0)); err == nil {
+		t.Error("an installer that is out was taken away")
 	}
 	write("target/linux/Kalpa-Code-0.10.0-x86_64.deb", "changed")
 	if _, err := app(); err == nil {
