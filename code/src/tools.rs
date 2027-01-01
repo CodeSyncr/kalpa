@@ -1,6 +1,5 @@
 //! Language tools the app can fetch by itself: native programs, never Node. The version and checksum of each are fixed here.
 use crate::config;
-use sha2::{Digest, Sha256};
 use std::{io::Cursor, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering}};
 
 /// A download and its SHA-256.
@@ -65,8 +64,7 @@ pub fn missing(lang: &str) -> Vec<&'static Tool> {
 pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
     anyhow::ensure!(cfg!(target_os = "macos"), "Kalpa Code has no download of {} for this system yet. Install it yourself, and it is found on the PATH", t.name);
     let (url, sum) = if ARM { t.arm } else { t.intel };
-    let bytes = crate::extensions::fetch_with(url, 100 << 20, |n| { got.fetch_add(n, Ordering::Relaxed); })?;
-    check(&bytes, sum)?;
+    let bytes = crate::resume::fetch(url, sum, 100 << 20, |n| got.store(n, Ordering::Relaxed))?;
     let dir = t.dir();
     let part = format!(".{}-part-", t.name);
     let tmp = dir.with_file_name(format!("{part}{}", std::process::id()));
@@ -86,11 +84,6 @@ pub fn install(t: &Tool, got: &AtomicUsize) -> anyhow::Result<()> {
     if done.is_err() { let _ = std::fs::remove_dir_all(&tmp); }
     done
 }
-fn check(bytes: &[u8], sum: &str) -> anyhow::Result<()> {
-    let got: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-    anyhow::ensure!(got == sum, "the download isn't the file that was expected");
-    Ok(())
-}
 /// Archives refuse entries that would land outside `to`. Anything else is the program itself, packed or not.
 fn unpack(bytes: &[u8], url: &str, name: &str, to: &Path) -> anyhow::Result<()> {
     let is = |ends: &[&str]| ends.iter().any(|e| url.ends_with(e));
@@ -107,6 +100,5 @@ mod tests {
     #[test]
     fn tools_are_pinned() {
         for t in TOOLS { for (url, sum) in [t.arm, t.intel] { assert!(url.starts_with("https://") && url.contains(t.version) && sum.len() == 64, "{}", t.name); } }
-        assert!(check(b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad").is_ok() && check(b"abd", TOOLS[0].arm.1).is_err());
     }
 }

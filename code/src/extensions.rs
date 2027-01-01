@@ -202,17 +202,17 @@ pub struct Found { pub id: String, pub name: String, pub publisher: String, pub 
 const REGISTRY: &str = "https://open-vsx.org";
 const MAX_VSIX: u64 = 200 << 20;
 
-pub fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> { fetch_with(url, limit, |_| {}) }
-/// Says how much has come so far as it goes.
-pub fn fetch_with(url: &str, limit: u64, so_far: impl Fn(usize)) -> anyhow::Result<Vec<u8>> {
+pub fn secure(url: &str) -> anyhow::Result<()> {
     anyhow::ensure!(url.starts_with("https://") || cfg!(any(test, feature = "shot")) && url.starts_with("http://127.0.0.1:"), "not a secure address");
+    Ok(())
+}
+pub fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
+    secure(url)?;
     // A host can have an address that never answers, and macOS would wait on it for over a minute.
     let ask = || ureq::get(url).config().timeout_connect(Some(std::time::Duration::from_secs(8))).build().header("User-Agent", "Kalpa-Code").call();
     let mut r = ask().or_else(|e| if matches!(e, ureq::Error::StatusCode(_)) { Err(e) } else { ask().or_else(|_| ask()) })?;
     let mut v = vec![];
-    let mut from = r.body_mut().as_reader().take(limit + 1);
-    let mut part = vec![0; 64 << 10];
-    loop { let n = from.read(&mut part)?; if n == 0 { break; } v.extend_from_slice(&part[..n]); so_far(n); }
+    r.body_mut().as_reader().take(limit + 1).read_to_end(&mut v)?;
     anyhow::ensure!(v.len() as u64 <= limit, "the file is too large");
     Ok(v)
 }

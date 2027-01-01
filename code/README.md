@@ -104,7 +104,8 @@ Each extension has a badge, Supported or Not supported, in the list and on its p
 
 Once a day Kalpa Code asks kalpa.nimbusgo.space for a new version of itself and of the extensions from its library, and nothing else is
 sent. A new version is offered with what changed. It is downloaded when you choose Update, checked against Kalpa's signature, and
-takes over when you quit or restart. `kalpa.checkForUpdates` turns that off, and "Check for Updates…" looks at once.
+takes over when you quit or restart. If the connection drops, it goes on from where it stopped, also after a restart of the app; so do
+extensions from the library and language tools. What has come waits in `downloads`, beside the settings. `kalpa.checkForUpdates` turns that off, and "Check for Updates…" looks at once.
 
 To publish one: raise the version in `Cargo.toml`, say what changed in `CHANGES.md`, and run `macos/make-dmg.sh`, `pc/make.sh`,
 `kalpa publish-code --app` and `../server/send-code.sh`. The signing key is `keys/kalpa-code.key`. Git ignores it, and without it no

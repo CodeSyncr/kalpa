@@ -1,9 +1,8 @@
 //! Kalpa's own extensions, and new versions of the app, from Kalpa's server. Both lists are signed, and name each
 //! file by its hash, so nothing depends on the server or the way there. `kalpa publish-code` writes them.
-use crate::{config, extensions::{self, Details, Found}};
+use crate::{config, extensions::{self, Details, Found}, resume};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 pub const SITE: &str = "https://kalpa.nimbusgo.space/code";
@@ -45,10 +44,7 @@ pub fn list(name: &str) -> anyhow::Result<Value> {
 pub fn file(f: &File, so_far: impl Fn(usize)) -> anyhow::Result<Vec<u8>> {
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     anyhow::ensure!(plain(&f.file) && plain(&f.sha256) && f.size < 500 << 20, "the list has a bad name in it");
-    let b = extensions::fetch_with(&format!("{}/v1/files/{}/{}", site(), f.sha256, f.file), f.size, so_far)?;
-    let sum: String = Sha256::digest(&b).iter().map(|b| format!("{b:02x}")).collect();
-    anyhow::ensure!(sum == f.sha256, "the download isn't the file that was expected");
-    Ok(b)
+    resume::fetch(&format!("{}/v1/files/{}/{}", site(), f.sha256, f.file), &f.sha256, f.size, so_far)
 }
 
 type Shelf = Arc<Vec<Entry>>;

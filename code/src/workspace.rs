@@ -1083,9 +1083,10 @@ if all.is_empty() { return; }
     fn update_view(&self, u: &Ui, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::update::{self, State};
         let g = cx.try_global::<update::Updates>().filter(|g| !g.later)?;
+        let begun = if let State::Found(n) = &g.state { update::begun(n) } else { 0 };
         let (title, text, notes) = match &g.state {
             State::None => return None,
-            State::Found(n) => (format!("Kalpa Code {} is out", n.version), if update::can() { format!("You have {}. About {} MB to download.", update::NOW, update::size(n)) } else { format!("You have {}.", update::NOW) }, n.notes.clone()),
+            State::Found(n) => (format!("Kalpa Code {} is out", n.version), if !update::can() { format!("You have {}.", update::NOW) } else if begun > 0 { format!("You have {}. {begun} of about {} MB are here already.", update::NOW, update::size(n)) } else { format!("You have {}. About {} MB to download.", update::NOW, update::size(n)) }, n.notes.clone()),
             State::Getting(n, got) => (format!("Downloading Kalpa Code {}…", n.version), format!("{} of about {} MB. You can keep working.", got.load(std::sync::atomic::Ordering::Relaxed) >> 20, update::size(n)), vec![]),
             State::Ready(n, _) => (format!("Kalpa Code {} is ready", n.version), "It takes over the next time you quit. Restarting asks about unsaved files first.".into(), vec![]),
         };
@@ -1096,7 +1097,7 @@ if all.is_empty() { return; }
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
             .when(!notes.is_empty(), |d| d.child(div().flex().flex_col().gap(px(3.)).children(notes.into_iter().take(6).map(|n| div().flex().gap(px(7.)).child(div().flex_none().text_color(u.dim).child("•")).child(div().flex_1().min_w_0().child(SharedString::from(n)))))))
             .child(div().text_color(u.dim).child(SharedString::from(text)))
-            .when(found, |d| d.child(div().flex().gap(px(6.)).child(if can { b("up-yes", "Update", true).on_click(cx.listener(|_, _, _, cx| { let r = update::get(cx); cx.spawn(async move |this, cx| if let Err(e) = r.await { let _ = this.update(cx, |w, cx| w.toast(format!("Kalpa Code wasn't updated: {e}"), true, cx)); }).detach(); })) }
+            .when(found, |d| d.child(div().flex().gap(px(6.)).child(if can { b("up-yes", if begun > 0 { "Continue" } else { "Update" }, true).on_click(cx.listener(|_, _, _, cx| { let r = update::get(cx); cx.spawn(async move |this, cx| if let Err(e) = r.await { let _ = this.update(cx, |w, cx| w.toast(format!("Kalpa Code wasn't updated: {e}"), true, cx)); }).detach(); })) }
                 // It can't replace itself where it is.
                 else { b("up-web", "Open the download page", true).on_click(|_, _, cx| { cx.open_url(crate::library::SITE); update::put_off(cx); }) }).child(later())))
             .when(ready, |d| d.child(div().flex().gap(px(6.)).child(b("up-now", "Restart now", true).on_click(cx.listener(|w, _, _, cx| { let r = w.roots.clone(); cx.defer(move |cx| update::restart(r, cx)); }))).child(later())))

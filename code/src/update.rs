@@ -1,6 +1,6 @@
 //! Replaces the app with a newer one. The new one is fetched and checked while the old one runs, and changes places
 //! with it once that has ended: the old one still reads its own files until then.
-use crate::{config::{self, Settings}, library::{self, File}};
+use crate::{config::{self, Settings}, library::{self, File}, resume};
 use gpui::{App, AppContext, BorrowAppContext, Global};
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
@@ -45,8 +45,11 @@ pub fn start(cx: &mut App) {
     cx.spawn(async move |cx| {
         // Not while everything else is starting.
         cx.background_executor().timer(Duration::from_secs(if cfg!(feature = "shot") { 1 } else { 20 })).await;
+        // One that was cut short is offered again at once, not a day later.
+        let mut first = true;
         loop {
-            if cx.update(|cx| Settings::get(cx).bool("kalpa.checkForUpdates", true)) && cx.background_spawn(async { library::due() }).await {
+            let first = std::mem::take(&mut first);
+            if cx.update(|cx| Settings::get(cx).bool("kalpa.checkForUpdates", true)) && cx.background_spawn(async move { library::due() || first && resume::any() }).await {
                 look(cx).await.ok();
                 freshen(cx).await;
             }
@@ -98,9 +101,11 @@ pub fn get(cx: &mut App) -> gpui::Task<Result<(), String>> {
     })
 }
 pub fn size(n: &New) -> u64 { n.mac.get(ARCH).map_or(0, |f| f.size) >> 20 }
+/// How many MB of it came before the download was cut short.
+pub fn begun(n: &New) -> u64 { n.mac.get(ARCH).map_or(0, |f| resume::begun(&f.sha256)) >> 20 }
 fn stage(n: &New, got: &AtomicUsize) -> anyhow::Result<PathBuf> {
     let f = n.mac.get(ARCH).ok_or_else(|| anyhow::anyhow!("there is none for this Mac"))?;
-    let b = library::file(f, |n| { got.fetch_add(n, Ordering::Relaxed); })?;
+    let b = library::file(f, |n| got.store(n, Ordering::Relaxed))?;
     let dir = config::data_dir().join("update");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;

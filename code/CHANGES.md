@@ -2,6 +2,10 @@
 
 The app shows the points of a version when it offers the update.
 
+## 0.3.1
+
+- A download that is cut short goes on from where it stopped, also after you close the app
+
 ## 0.3.0
 
 - Kalpa Code for Linux

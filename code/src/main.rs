@@ -1,6 +1,6 @@
 //! Kalpa Code: a small native code editor (ADR-0048).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod eslint; mod extensions; mod find; mod format; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod library; mod kit; mod listen; mod lsp; mod markdown; mod menu; #[cfg_attr(not(unix), path = "node_none.rs")] mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod update; mod voice; mod watch; mod views; mod when; mod workspace;
+mod anim; mod buffer; mod cdp; mod claude; mod claude_view; mod comet; mod config; mod css; mod dap; mod debug; mod editor; mod eslint; mod extensions; mod find; mod format; mod git; mod history; mod host; mod hunks; mod icons; mod keys; mod library; mod kit; mod listen; mod lsp; mod markdown; mod menu; #[cfg_attr(not(unix), path = "node_none.rs")] mod node; mod output; mod palette; mod plugins; mod readme; mod recover; mod refactor; mod resume; mod rg; mod shortcuts; mod srcmap; mod side; mod talks; mod tailwind; mod tasks; mod terminal; mod theme; mod tools; mod update; mod voice; mod watch; mod views; mod when; mod workspace;
 use config::Settings;
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, path::PathBuf, sync::Arc};

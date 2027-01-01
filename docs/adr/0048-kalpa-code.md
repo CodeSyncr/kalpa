@@ -69,6 +69,11 @@ small. The new version is unpacked beside the settings and checked while the old
 its place, and starts again if that was asked. If anything fails the old one stays. Where the app can't be replaced, such as on
 the disk image, the download page opens instead.
 
+**Downloads go on where they stopped.** (`code/src/resume.rs`) What has come is kept under the hash of the whole file, so a next try,
+even after the app was closed, asks the server only for the rest. Lost connections are tried again a few times first. The file counts
+only once its hash is right; a damaged beginning is thrown away and fetched again. This serves updates, the library and language tools,
+whose hashes are known beforehand. Extensions from Open VSX have none, so they start over.
+
 **Languages come from language servers** that are programs of their own, such as rust-analyzer, gopls and
 clangd. One starts with the first file that needs it and stops when the last is closed.
 TypeScript 7 (Go), ty and ruff (Rust) and SuperHTML (Zig) do TypeScript, JavaScript, Python and HTML without
