@@ -560,6 +560,25 @@ impl Workspace {
         cx.notify();
     }
     fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) { if let Some(e) = Self::installed(id, cx) { if let Err(e) = extensions::uninstall(&e) { self.toast(e.to_string(), true, cx); } self.rescan_extensions(cx); } }
+    /// Opens a ticket for an extension that doesn't work here: the one somebody made before, or else a new one.
+    fn ask_for(&mut self, f: Found, cx: &mut Context<Self>) {
+        if self.ticket.is_some() { return; }
+        self.ticket = Some(f.id.clone());
+        cx.notify();
+        let id = f.id.clone();
+        let look = cx.background_spawn(async move { crate::ticket::asked(&id) });
+        // Without an answer it is a new one: that somebody asked before is only good to know.
+        let late = cx.background_executor().timer(std::time::Duration::from_secs(6));
+        cx.spawn(async move |this, cx| {
+            let found = match futures::future::select(look, late).await { futures::future::Either::Left((r, _)) => r, _ => None };
+            let _ = this.update(cx, |w, cx| {
+                w.ticket = None;
+                if found.is_some() { w.toast(format!("Someone has asked for {} already. Add a thumbs up to their ticket so that it counts.", f.name), false, cx); }
+                crate::ticket::open(&found.unwrap_or_else(|| crate::ticket::new(&f)), cx);
+                cx.notify();
+            });
+        }).detach();
+    }
     fn show_extension(&mut self, f: Found, window: &mut Window, cx: &mut Context<Self>) {
         let id = f.id.to_lowercase();
         if crate::library::known(&id).is_some() { self.facts.entry(id.clone()).or_default().ok = Some(true); }
@@ -605,12 +624,12 @@ impl Workspace {
                 let title = (i == own && !asked).then(|| div().px(px(8.)).pt(px(14.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(u.dim).child("From Kalpa's library").into_any_element());
                 let has = Self::installed(&f.id, cx).is_some();
                 let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
-                let (g, h, k) = (f.clone(), f.clone(), f.clone());
+                let (g, h, k, t) = (f.clone(), f.clone(), f.clone(), f.clone());
                 let row = div().id(("ext", i)).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
                         .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(icon("cloud-download", 11., u.dim)).child(SharedString::from(count(f.downloads)))))
                         .child(div().flex().items_center().h(px(22.)).children(ok.map(|ok| verdict(ok, u))).child(div().flex_1()).when(!has && ok == Some(true) && !matches!(extensions::support(&f.id, &Value::Null), Support::Server(..)), |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child("Installed")))))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, id) = (k.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, t, id) = (k.clone(), t.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).when(ok == Some(false), |m| m.add("Ask for Support on GitHub", move |w, _, cx| w.ask_for(t.clone(), cx))).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
                     .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)));
                 title.into_iter().chain([row.into_any_element()])
             })))
@@ -628,7 +647,8 @@ impl Workspace {
         let program = if let Support::Server(b, on) = extensions::support(&f.id, &Value::Null) { Some((b, on)) } else { None };
         let themes: Vec<String> = mine.as_ref().map(|e| e.contrib("themes").iter().map(|t| e.nls(t["label"].as_str().unwrap_or(""))).collect()).unwrap_or_default();
         let icons: Vec<(String, String)> = mine.as_ref().map(|e| e.contrib("iconThemes").iter().map(|t| (t["id"].as_str().unwrap_or("").into(), e.nls(t["label"].as_str().unwrap_or("")))).collect()).unwrap_or_default();
-        let (g, id) = (f.clone(), f.id.clone());
+        let (g, id, t) = (f.clone(), f.id.clone(), f.clone());
+        let asking = self.ticket.as_ref() == Some(&f.id);
         let downloads = d.map_or(0, |d| d.downloads).max(f.downloads);
         let head = |t: &'static str| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).pb(px(6.)).border_b_1().border_color(u.border).child(t);
         let link = |id: &'static str, t: &'static str, url: String| div().id(id).text_color(u.link).cursor_pointer().hover(|s| s.underline()).child(t).on_click(move |_, _, cx| cx.open_url(&url));
@@ -652,6 +672,7 @@ impl Workspace {
                 .child(div().flex().flex_wrap().items_center().gap(px(12.)).text_color(u.dim).child(SharedString::from(f.publisher.clone())).when(downloads > 0, |x| x.child(div().flex().items_center().gap(px(4.)).child(icon("cloud-download", 13., u.dim)).child(SharedString::from(count(downloads))))).children(d.and_then(|d| d.rating).map(|r| div().flex().items_center().gap(px(4.)).child(icon("star-full", 13., u.warn)).child(format!("{r:.1}")))).child(SharedString::from(format!("v{}", f.version))))
                 .child(SharedString::from(f.about.clone()))
                 .child(div().flex().items_center().gap(px(10.)).mt(px(4.)).children(if mine.is_some() { Some(text_button("un", "Uninstall", false, u).on_click(cx.listener(move |w, _, _, cx| w.uninstall(&id, cx)))) } else if ok == Some(true) && program.is_none() { Some(text_button("in", "Install", true, u).on_click(cx.listener(move |w, _, _, cx| w.install(g.clone(), cx)))) } else { None })
+                    .when(ok == Some(false), |d| d.child(text_button("ask", if asking { "Opening GitHub…" } else { "Ask for support" }, false, u).on_click(cx.listener(move |w, _, _, cx| w.ask_for(t.clone(), cx)))).child(div().flex_1().min_w_0().text_size(px(12.)).text_color(u.dim).child("Opens a ticket on GitHub for you to check and send")))
                     .children(fresh.map(|f| text_button("fresh", "Update", true, u).on_click(cx.listener(move |w, _, _, cx| w.install(f.clone(), cx)))))
                     .children(leave.map(|(id, yes)| text_button(("leave", yes as usize), if yes { "Stop allowing" } else { "Allow" }, !yes, u).tooltip(tip(if yes { "It no longer runs until you allow it again" } else { "Then it can change your files, start programs and use the network" })).on_click(cx.listener(move |w, _, _, cx| w.change_leave(&id, !yes, cx)))))
                     .children(program.map(|(b, on)| div().text_size(px(12.)).text_color(u.dim).child(if on { format!("Built in, using {b} on this Mac") } else { format!("Built in. Install {b} on this Mac to use it") }))))))
@@ -699,6 +720,7 @@ impl Workspace {
             .child(group("Tools"))
             .child(row("Language servers", "Errors, completion and go to definition. A server can use much more memory than the editor. Rust's starts with the project, the others with their first file, and each stops when you close its last file.").child(toggle("kalpa.languageServers", true)))
             .child(row("Offer to install language tools", "For TypeScript, JavaScript, Python and HTML. To install one yourself, run Install Language Tools from the command palette.").child(toggle("kalpa.offerLanguageTools", true)))
+            .child(row("Fix problems with Claude", "A card in the editor with the file's errors and warnings, while Claude Code is signed in. Claude gets the file when you press a button on it.").child(toggle("kalpa.problemsCard", true)))
             .child(row("Look for new versions of Kalpa Code", "Once a day. It asks before it downloads one.").child(toggle("kalpa.checkForUpdates", true)))
             .child(row("Update extensions by themselves", "The ones from Kalpa's library").child(toggle("extensions.autoUpdate", true)))
             .child(row("Terminal font size", "").child(step("terminal.integrated.fontSize", 12., 8., 30.))))

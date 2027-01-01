@@ -177,6 +177,11 @@ func (p *Provider) Boot(a *nimbus.App) error {
 		return nil
 	}
 	a.Router.Route("/code", get, func(c *nhttp.Context) error { return page(c, http.StatusOK, "code.html", p.load()) })
+	// The second design, until it takes the first one's place. Its style and script are the site's.
+	a.Router.Route("/v2/code", get, func(c *nhttp.Context) error {
+		c.Response.Header().Set("X-Robots-Tag", "noindex")
+		return page(c, http.StatusOK, "v2.html", p.load())
+	})
 	a.Router.Route("/code/extensions", get, func(c *nhttp.Context) error {
 		http.Redirect(c.Response, c.Request, "/code#extensions", http.StatusFound)
 		return nil

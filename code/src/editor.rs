@@ -959,6 +959,8 @@ impl Editor {
         self.refind(cx);
         cx.notify();
     }
+    /// Whether the bar for finding text covers the top right corner.
+    pub fn finding(&self) -> bool { self.find.is_some() }
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.find = None; window.focus(&self.focus, cx); cx.notify(); }
     fn refind(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };

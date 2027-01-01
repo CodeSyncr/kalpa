@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Kalpa: a Linux operating system built from source</title>
+<meta name="description" content="A Linux operating system built from source, with its own desktop and updates that undo themselves. In development, and only run in virtual machines so far.">
+<link rel="icon" href="/site/icon.svg">
+<link rel="preload" href="/site/rozha-one.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/v2.css">
+<script src="/site/v2.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#desktop">Skip to the desktop</a>
+<div class="frame">
+<header>
+  <div class="bar">
+    <a class="brand" href="/v2" aria-label="Kalpa"><img src="/site/wordmark.svg" width="71" height="24" alt=""></a>
+    <nav aria-label="Kalpa"><a href="#desktop">Desktop</a><a href="#updates">Updates</a><a href="#parts">Parts</a><a href="#works">What works</a><a href="/v2/code">Kalpa Code</a></nav>
+  </div>
+  <div class="hero">
+    <div>
+      <h1>An operating system, all the way down</h1>
+      <p class="lead">Kalpa is a Linux operating system built from source, from the clock on the desktop to the compiler. It has only run in virtual machines so far, so there is nothing to install yet.</p>
+      <p class="do"><a class="action" href="https://github.com/CodeSyncr/kalpa">Read the source on GitHub</a></p>
+    </div>
+    <button class="perch tree" type="button" aria-label="Say hello to Kalpa, the tree"><svg viewBox="0 -8 100 126" aria-hidden="true"><g>
+      <g class="body">
+        <path class="twig" d="M43 90Q30 92 25 99"/><path class="hand" d="M25 98Q14 95 15 106Q25 109 25 98Z"/>
+        <path class="twig" d="M57 90Q68 93 75 99"/><path class="hand" d="M75.0 99.0Q83.16 102.80 77.08 110.82Q68.64 105.36 75.0 99.0Z"/>
+        <path class="trunk" d="M41 74Q43 96 35 112Q33 116 39 116L47 116Q50 109 53 116L61 116Q67 116 65 112Q57 96 59 74Z"/>
+        <path class="trunk-shade" d="M51 74L59 74Q57 96 65 112Q67 116 61 116L53 116Q51.4 112.6 50.2 112.6Q53 96 51 74Z"/>
+        <g class="crown">
+          <path class="leaf-back" d="M80.02 63.96A13.60 13.60 0 0 1 62.74 79.52A13.60 13.60 0 0 1 39.49 80.34A13.60 13.60 0 0 1 21.17 66.02A13.60 13.60 0 0 1 16.33 43.27A13.60 13.60 0 0 1 27.25 22.73A13.60 13.60 0 0 1 48.81 14.02A13.60 13.60 0 0 1 70.93 21.21A13.60 13.60 0 0 1 83.26 40.93A13.60 13.60 0 0 1 80.02 63.96Z"/>
+          <path class="leaf" d="M81.69 50.45A12.80 12.80 0 0 1 71.41 69.78A12.80 12.80 0 0 1 51.12 77.98A12.80 12.80 0 0 1 30.30 71.22A12.80 12.80 0 0 1 18.70 52.65A12.80 12.80 0 0 1 21.75 30.98A12.80 12.80 0 0 1 38.01 16.33A12.80 12.80 0 0 1 59.89 15.57A12.80 12.80 0 0 1 77.14 29.04A12.80 12.80 0 0 1 81.69 50.45Z"/>
+          <path class="leaf-lit" d="M63.00 35.00A7.60 7.60 0 0 1 58.55 47.21A7.60 7.60 0 0 1 47.30 53.71A7.60 7.60 0 0 1 34.50 51.45A7.60 7.60 0 0 1 26.15 41.50A7.60 7.60 0 0 1 26.15 28.50A7.60 7.60 0 0 1 34.50 18.55A7.60 7.60 0 0 1 47.30 16.29A7.60 7.60 0 0 1 58.55 22.79A7.60 7.60 0 0 1 63.00 35.00Z"/>
+          <path class="sprout" d="M50 12Q38 10 37 -1Q49 -1 50 12Q52 1 63 1Q62 12 50 12Z"/>
+          <path class="wish" d="M25.00 23.50C25.55 26.91 27.09 28.45 30.50 29.00C27.09 29.55 25.55 31.09 25.00 34.50C24.45 31.09 22.91 29.55 19.50 29.00C22.91 28.45 24.45 26.91 25.00 23.50Z"/><path class="wish" d="M76.00 26.50C76.65 30.53 78.47 32.35 82.50 33.00C78.47 33.65 76.65 35.47 76.00 39.50C75.35 35.47 73.53 33.65 69.50 33.00C73.53 32.35 75.35 30.53 76.00 26.50Z"/><path class="wish" d="M71.00 64.50C71.45 67.29 72.71 68.55 75.50 69.00C72.71 69.45 71.45 70.71 71.00 73.50C70.55 70.71 69.29 69.45 66.50 69.00C69.29 68.55 70.55 67.29 71.00 64.50Z"/>
+          <g class="gaze">
+            <circle class="cheek" cx="31" cy="58" r="4.6"/><circle class="cheek" cx="69" cy="58" r="4.6"/>
+            <g class="open"><g class="pupils"><ellipse cx="40" cy="50" rx="4.1" ry="5.5" fill="#1f2b25"/><ellipse cx="60" cy="50" rx="4.1" ry="5.5" fill="#1f2b25"/><circle cx="41.2" cy="47.9" r="1.5" fill="#fff"/><circle cx="61.2" cy="47.9" r="1.5" fill="#fff"/></g></g>
+            <path class="shut" d="M35.2 50Q40 54.3 44.8 50M55.2 50Q60 54.3 64.8 50"/>
+            <path class="mouth" d="M44 58Q50 65 56 58"/>
+          </g>
+        </g>
+      </g></g></svg></button>
+  </div>
+  <div class="shot">
+    <img src="/site/v2-apps-1200.webp" srcset="/site/v2-apps-1200.webp 1200w, /site/v2-apps-2400.webp 2400w" sizes="(min-width: 1200px) 1088px, 92vw" width="1200" height="750" fetchpriority="high" alt="Kalpa’s desktop: a files window and a text window over a wallpaper of hills at sunrise, with a clock and a calendar at the right and the dock below.">
+    <p class="small">These pictures are drawn by the desktop’s own code, with sample files in it.</p>
+  </div>
+</header>
+<main>
+<section id="desktop" aria-labelledby="h-desktop">
+  <div class="top"><h2 id="h-desktop">A desktop of its own</h2><p>The windows, the dock and the everyday apps are Kalpa’s own work, made to look like one thing. Apps made with GTK, Qt and the older X11 open beside them.</p></div>
+  <div class="pick" data-label="Parts of the desktop">
+    <article>
+      <div><h3>Kalpa Search</h3><p>Press Alt and Space, type a few letters, and open an app without reaching for the dock.</p></div>
+      <img src="/site/v2-launcher-1200.webp" srcset="/site/v2-launcher-1200.webp 1200w, /site/v2-launcher-2400.webp 2400w" sizes="(min-width: 1200px) 700px, (min-width: 900px) 60vw, 92vw" width="1200" height="750" loading="lazy" alt="Kalpa Search open in the middle of the desktop, listing Calculator, Calendar, Clock, Files and other apps.">
+    </article>
+    <article>
+      <div><h3>Quick controls</h3><p>Wi-Fi, Bluetooth, sound and power behind one button in the menu bar.</p></div>
+      <img src="/site/v2-control-1200.webp" srcset="/site/v2-control-1200.webp 1200w, /site/v2-control-2400.webp 2400w" sizes="(min-width: 1200px) 700px, (min-width: 900px) 60vw, 92vw" width="1200" height="750" loading="lazy" alt="The quick controls open at the top right, with Wi-Fi on, a sound slider, and buttons to restart and shut down.">
+    </article>
+    <article>
+      <div><h3>Settings</h3><p>The dock can be larger, smaller or hidden until you need it, and the widgets can go.</p></div>
+      <img src="/site/v2-settings-1200.webp" srcset="/site/v2-settings-1200.webp 1200w, /site/v2-settings-2400.webp 2400w" sizes="(min-width: 1200px) 700px, (min-width: 900px) 60vw, 92vw" width="1200" height="750" loading="lazy" alt="The Settings window at Desktop and Dock, with sliders for size and switches for the dock and the widgets.">
+    </article>
+  </div>
+</section>
+<section id="updates" aria-labelledby="h-updates">
+  <div class="top"><h2 id="h-updates">Go on, try to break an update</h2><p>Kalpa keeps two copies of the system. An update is written to the copy that isn’t running, so there is always one that works.</p></div>
+  <div class="bench">
+    <div class="buttons" hidden>
+      <button type="button" class="plain" data-do="good">Install an update</button>
+      <button type="button" class="plain" data-do="bad">Install a broken one</button>
+      <button type="button" class="plain" data-do="plug">Pull the plug</button>
+    </div>
+    <div class="copies">
+      <div class="copy runs"><b>A</b><p class="version">Version 1</p><p class="state">Running</p><div class="meter" aria-hidden="true"><i></i></div></div>
+      <div class="copy empty"><b>B</b><p class="version">Empty</p><p class="state">Waiting for an update</p><div class="meter" aria-hidden="true"><i></i></div></div>
+      <p class="says" role="status">A new version that fails to start three times is given up, and the copy before it starts again.</p>
+    </div>
+  </div>
+  <p class="note small">This is a drawing of it. The real thing was tested on a virtual PC and a virtual ARM computer. <a href="https://github.com/CodeSyncr/kalpa/blob/main/docs/gates/phase2.md">Read the test record</a></p>
+</section>
+<section id="parts" aria-labelledby="h-parts">
+  <div class="top"><h2 id="h-parts">Every part has a recipe</h2><p>Each one says where the source comes from and how it is built. Pick a part to read its recipe.</p></div>
+  <div class="find" hidden><label for="q">Find a part</label><input id="q" type="search" autocomplete="off" spellcheck="false"><output for="q"></output></div>
+  <div class="wall" role="region" tabindex="0" aria-label="Parts of Kalpa"><ul>{{range .}}
+    <li><a href="https://github.com/CodeSyncr/kalpa/blob/main/recipes/{{.Path}}/recipe.toml" title="{{.What}}"><b>{{.Name}}</b><span>{{.Version}}</span></a></li>{{end}}
+  </ul></div>
+</section>
+<section id="works" aria-labelledby="h-works">
+  <div class="top"><h2 id="h-works">What works, and where we saw it work</h2><p>Last checked on 31 December 2026. <a href="https://github.com/CodeSyncr/kalpa/tree/main/docs/gates">Read the test records</a>, or <a href="https://github.com/CodeSyncr/kalpa/tree/main/docs/adr">the reasons behind each decision</a>.</p></div>
+  <table>
+      <thead><tr><th scope="col">Part</th><th scope="col">What we have seen it do</th><th scope="col">Where</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Updates</th><td>Survive a bad release, a power cut and tampered files.</td><td>Virtual PC and ARM</td></tr>
+        <tr><th scope="row">Desktop</th><td>Run Kalpa’s own apps, and apps made with GTK, Qt and the older X11.</td><td>Virtual ARM, partly PC</td></tr>
+        <tr><th scope="row">Windows programs</th><td>Run installers, .NET, sound, video, and small Direct3D 11 and 12 test programs.</td><td>Virtual PC</td></tr>
+        <tr><th scope="row">Mac programs</th><td>Run small command-line programs in C, Objective-C and Swift. No Mac apps with windows yet.</td><td>Virtual PC and ARM</td></tr>
+        <tr><th scope="row">Game Mode</th><td>Open the library, change controller settings, and join a simulated Wi-Fi network.</td><td>Virtual PC and ARM</td></tr>
+        <tr><th scope="row">Commercial games</th><td>Nothing yet. We haven’t tried one.</td><td>Not tested</td></tr>
+        <tr><th scope="row">Real computers and handhelds</th><td>Nothing yet. A test image is built, and nobody has started it on a device.</td><td>Not tested</td></tr>
+      </tbody>
+    </table>
+</section>
+<section aria-labelledby="h-code">
+  <div class="pair">
+    <div><h2 id="h-code">Kalpa Code runs today</h2><p>Our code editor is the part you can use now, on a Mac, Windows or Linux.</p><a class="plain" href="/v2/code">See Kalpa Code</a></div>
+    <img src="/code/window-1296.webp" srcset="/code/window-1296.webp 1296w, /code/window-2592.webp 2592w" sizes="(min-width: 1200px) 700px, (min-width: 900px) 60vw, 92vw" width="1296" height="846" loading="lazy" alt="Kalpa Code with a Rust file open and a conversation with Claude beside it.">
+  </div>
+</section>
+</main>
+<footer>
+  <div class="words">
+    <p>Kalpa is Sanskrit for an age of the world. The tree is a kalpavriksha, the tree that grants wishes.</p>
+    <p class="small">Kalpa computers get their updates from this address. They send problem reports here too, but only when their owner has turned reports on.</p>
+    <p class="small">This page and its server are a <a href="https://nimbusgo.space">Nimbus</a> app. <a href="https://github.com/CodeSyncr/kalpa/tree/main/server">Read the server’s source</a></p>
+  </div>
+</footer>
+</div>
+</body>
+</html>

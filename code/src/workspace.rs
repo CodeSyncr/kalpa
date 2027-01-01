@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf},
 
 actions!(kalpa, [GitHistory, GitStashes, FileHistory, GitStash, GitAmend, GitUndo, GitClone, ToggleBlame, ShowRun, DebugGo, DebugStop, DebugRestart, DebugPause, StepOver, StepInto, StepOut, ToggleBreak, PickLaunch, EditLaunch, NewWindow, OpenFolder, OpenFile, AddFolder, SaveWorkspace, OpenRecent, CloseFolder, NewFile, Save, SaveAs, SaveAll, CloseTab, CloseWindow, CloseOthers, ReopenTab, NextTab, PrevTab, SplitRight,
     ShowExplorer, ShowSearch, ShowGit, ShowExtensions, ToggleSide, TogglePanel, ToggleTerminal, NewTerminal, ShowProblems, ShowOutput, ShowDebug, ToggleClaude, FocusClaude, NewClaude, ClaudeTab, AskSelection,
-    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, RestartLint, InstallVsix, Welcome, About, CheckUpdates, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, RestartPlugins, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks]);
+    QuickOpen, Commands, GoToLine, PickTheme, PickIcons, PickBranch, OpenSettings, OpenSettingsFile, ZoomIn, ZoomOut, ZoomReset, ImportVsCode, RestartLint, InstallVsix, Welcome, About, CheckUpdates, ToggleMap, RevealInFinder, GoToSymbol, AllSymbols, PickLanguage, InstallTools, RestartPlugins, OpenKeys, OpenKeysFile, BuildTask, TestTask, RerunTask, StopTask, EditTasks, FixAll]);
 /// Runs the named task, or asks which.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = kalpa, no_json)]
@@ -58,7 +58,7 @@ pub struct Workspace {
     pub git: Option<git::Status>, pub colors: HashMap<PathBuf, char>, pub commit: Entity<Editor>, /// How many git commands are at work or wait for their turn.
     pub git_busy: usize, git_turn: Option<futures::channel::oneshot::Receiver<()>>, git_asking: Option<bool>, /// The folders that `git` is about. Until git has answered for them nothing is known.
     pub git_of: Option<Vec<PathBuf>>, pub past: crate::history::Past, pub after_commit: bool, bases: HashMap<PathBuf, Rc<str>>,
-    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub shelf: Vec<Found>, pub ext_busy: Option<String>, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
+    pub ext_query: Entity<Editor>, pub found: Vec<Found>, pub shelf: Vec<Found>, pub ext_busy: Option<String>, pub ticket: Option<String>, pub fixes: crate::fixes::Fixes, pub ext_job: u64, pub facts: HashMap<String, extensions::Facts>, pub details: HashMap<String, extensions::Details>,
     terms: Vec<Entity<Terminal>>, term: usize,
     pub debug: crate::debug::Debug,
     pub claude: Option<Entity<Claude>>, claude_busy: bool,
@@ -128,7 +128,7 @@ impl Workspace {
             pane: Pane::Terminal, panel_open: false, panel_h: 250., panel_s: Spring::new(0., 24.), right_open: false, right_w: 380., right_s: Spring::new(0., 24.), grip: None,
             expanded: Default::default(), entries: Default::default(), picked: None, naming: None, tree_scroll: UniformListScrollHandle::new(), tree_job: 0,
             tree_focus: cx.focus_handle(), replace, query, include, case: false, word: false, regex: false, hits: Default::default(), shut: Default::default(), folded: Default::default(), searching: false, replacing: false, search_job: 0, search_error: None,
-            git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], shelf: vec![], ext_busy: None, ext_job: 0, facts: Default::default(), details: Default::default(),
+            git: None, colors: Default::default(), commit, git_busy: 0, git_turn: None, git_asking: None, git_of: None, past: Default::default(), after_commit: false, bases: Default::default(), ext_query, found: vec![], shelf: vec![], ext_busy: None, ticket: None, fixes: crate::fixes::Fixes::new(), ext_job: 0, facts: Default::default(), details: Default::default(),
             wind: Default::default(), lint: Default::default(), kits: Default::default(), terms: vec![], term: 0, debug, claude: None, claude_busy: false, palette: None, ticked: None, menu: None, output: log, channel: 0, output_rev: (0, 0), _output: None, servers: Default::default(), dead: Default::default(), offer: None, refused: Default::default(), warm: Default::default(), notes, diags: Default::default(), said: Default::default(),
             keeper: crate::recover::Keeper::new(), keys_page: None, task_state: Default::default(), plugins: Default::default(), toasts: vec![], toast_id: 0, comet, big, watcher: None, watch_tx, later: Default::default(), shown: vec![], tidy: None, untitled: 0, _calm: None, _subs: subs, tasks };
         let (dirs, files): (Vec<_>, Vec<_>) = open.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).partition(|p| p.is_dir() || p.extension().is_some_and(|e| e == "code-workspace"));
@@ -649,7 +649,7 @@ impl Workspace {
             lsp::Note::Open(u) => cx.open_url(&u),
             lsp::Note::Trouble(t) => if self.lint.complained.insert(t.clone()) { self.toast(t, false, cx) },
             lsp::Note::AskAgain => self.pull_errors(cx),
-            lsp::Note::Diagnostics(by, p, v) => { let v = crate::tasks::once(lsp::merge(self.diags.get(&p).map_or(&[], |d| &d[..]), by, v)); for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
+            lsp::Note::Diagnostics(by, p, v) => { let v = crate::tasks::once(lsp::merge(self.diags.get(&p).map_or(&[], |d| &d[..]), by, v)); for e in self.editors() { if e.read(cx).buf.borrow().path.as_ref() == Some(&p) { self.fixes.looked_again(&p, &e.read(cx).buf.borrow()); let v = v.clone(); e.update(cx, |e, cx| { e.diags = v; cx.notify(); }); } } if v.is_empty() { self.diags.remove(&p); } else { self.diags.insert(p, v); } }
             lsp::Note::Status(k, s) => { if s.is_empty() { self.said.remove(k); } else { self.said.insert(k, s); } }
             // One that was stopped to start another says so late.
             lsp::Note::Gone(id) => if let Some(k) = self.servers.iter().find(|s| s.1.id == id).map(|s| s.0.0) { self.servers.retain(|s, _| s.0 != k); self.said.remove(k); self.dead.insert(k); for e in self.editors() { e.update(cx, |e, _| { if e.server.as_ref().is_some_and(|s| s.name == k) { e.server = None; } if e.helper.as_ref().is_some_and(|s| s.name == k) { e.helper = None; } if e.wind.as_ref().is_some_and(|s| s.name == k) { e.wind = None; e.untint(); } if e.lint.as_ref().is_some_and(|s| s.name == k) { e.lint = None; } }); } self.toast(if k == "rust-analyzer" { "rust-analyzer isn't running, so Rust has no completion or errors here. To install it: rustup component add rust-analyzer".into() } else { format!("{k} stopped, so its completion and errors are off") }, true, cx); },
@@ -742,7 +742,7 @@ impl Workspace {
             Out::Open(p, l) => { w.beside_claude(c, window, cx); w.open(p, Some((*l, 0)), true, window, cx); }
             Out::Busy => { let on = w.claudes().iter().any(|c| c.read(cx).busy); if on != w.claude_busy { w.claude_busy = on; w.feel(if on { Mood::Thinking } else { Mood::Happy }, cx); } cx.notify(); }
             Out::Install => w.new_terminal(Some(if cfg!(windows) { (config::SHELL.into(), vec!["-NoExit".into(), "-Command".into(), "irm https://claude.ai/install.ps1 | iex".into()]) } else { (config::SHELL.into(), vec!["-lc".into(), "curl -fsSL https://claude.ai/install.sh | bash; exec \"${SHELL:-sh}\" -l".into()]) }), window, cx),
-            Out::SignIn => if let Some(b) = crate::claude::program() { w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
+            Out::SignIn => if let Some(b) = crate::claude::program() { crate::fixes::forget_sign_in(); w.toast("Sign in to Claude in the terminal, then send your message again", false, cx); w.new_terminal(Some((b.display().to_string(), vec!["/login".into()])), window, cx) },
             Out::Terminal(what) => if let Some(b) = crate::claude::program() { w.new_terminal(Some((b.display().to_string(), vec![what.to_string()])), window, cx) },
             Out::Tab(t) => w.claude_tab(t.clone(), window, cx),
             Out::Diff { path, old, new, note, undo } => { w.beside_claude(c, window, cx); let from = undo.then(|| c.downgrade()); w.open_claude_diff(path.clone(), note, old.clone(), new.clone(), from, window, cx) }
@@ -1021,7 +1021,7 @@ if all.is_empty() { return; }
         div().flex().flex_col().flex_1().min_w_0().h_full().bg(u.bg).when(g > 0, |d| d.border_l_1().border_color(u.border))
             .when(!gr.tabs.is_empty(), |d| d.child(self.tab_bar(g, u, cx)))
             .when_some(crumbs, |d, c| { let c = c.trim_start_matches('/'); let n = c.split('/').count(); d.child(div().flex().flex_none().items_center().gap(px(3.)).h(px(23.)).px(px(13.)).text_size(px(12.)).text_color(u.dim).overflow_hidden().children(c.split('/').enumerate().flat_map(|(i, s)| [(i > 0).then(|| icon("chevron-right", 12., u.dim).into_any_element()), Some(div().flex_none().when(i + 1 == n, |d| d.text_color(u.text)).child(SharedString::from(s.to_string())).into_any_element())]).flatten())) })
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(div().relative().flex_1().min_h_0().w_full().child(body).children(self.problems_card(g, u, cx)))
     }
     fn blank(&self, u: &Ui, _: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys: [(&str, Box<dyn Action>); 5] = [("Go to file", Box::new(QuickOpen)), ("Show all commands", Box::new(Commands)), ("Find in files", Box::new(ShowSearch)), ("Open the terminal", Box::new(ToggleTerminal)), ("Talk to Claude", Box::new(FocusClaude))];
@@ -1171,6 +1171,7 @@ impl Focusable for Workspace { fn focus_handle(&self, _: &App) -> FocusHandle { 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::drawn("window");
         self.tell_plugins(false, cx);
+        self.look_at_sign_in(cx);
         if self.plugins_wait() { cx.defer_in(window, |w, window, cx| w.leave_given(window, cx)); }
         if self.plugins_stale(cx) { cx.defer_in(window, |w, window, cx| w.plugins_changed(window, cx)); }
         let u = ui(cx);
@@ -1251,6 +1252,7 @@ impl Render for Workspace {
             OpenKeysFile => |w, window, cx| { let p = crate::keys::file(); w.open(&p, None, false, window, cx); };
             ToggleSide => |w, _, cx| { w.side_open = !w.side_open; cx.notify() };
             NewTerminal => |w, window, cx| w.new_terminal(None, window, cx);
+            FixAll => |w, _, cx| w.fix_all(cx);
             ShowProblems => |w, _, cx| { w.panel_open = !(w.panel_open && w.pane == Pane::Problems); w.pane = Pane::Problems; cx.notify() };
             ShowOutput => |w, window, cx| if w.panel_open && w.pane == Pane::Output { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Output, window, cx) };
             ShowDebug => |w, window, cx| if w.panel_open && w.pane == Pane::Debug { w.panel_open = false; w.focus_tab(window, cx) } else { w.show_pane(Pane::Debug, window, cx) };

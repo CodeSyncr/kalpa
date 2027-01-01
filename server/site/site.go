@@ -40,8 +40,12 @@ var types = map[string]string{
 	".txt":   "text/plain; charset=utf-8",
 	".svg":   "image/svg+xml",
 	".png":   "image/png",
+	".webp":  "image/webp",
 	".woff2": "font/woff2",
 }
+
+// The second design is at /v2 until it takes the first one's place.
+var pages = map[string]string{"index.html": "/", "v2.html": "/v2"}
 
 // Provider mounts the page at / and its files at /site/.
 type Provider struct{}
@@ -59,8 +63,8 @@ func (p *Provider) Boot(app *nimbus.App) error {
 			return err
 		}
 		at := "/site/" + f.Name()
-		if f.Name() == "index.html" {
-			at = "/"
+		if to := pages[f.Name()]; to != "" {
+			at = to
 			if b, err = page(b); err != nil {
 				return err
 			}
@@ -70,13 +74,13 @@ func (p *Provider) Boot(app *nimbus.App) error {
 	return nil
 }
 
-// page fills the list of parts into index.html.
+// page fills the list of parts into a page.
 func page(b []byte) ([]byte, error) {
 	var list []struct{ Name, Version, What, License, Path string }
 	if err := json.Unmarshal(parts, &list); err != nil {
 		return nil, err
 	}
-	t, err := template.New("index.html").Parse(string(b))
+	t, err := template.New("").Parse(string(b))
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +112,9 @@ func serve(name string, b []byte) router.HandlerFunc {
 		h.Set("ETag", etag)
 		h.Set("Cache-Control", "public, max-age=300")
 		h.Set("Vary", "Accept-Encoding")
+		if name == "v2.html" {
+			h.Set("X-Robots-Tag", "noindex")
+		}
 		if c.Request.Header.Get("If-None-Match") == etag {
 			c.Response.WriteHeader(http.StatusNotModified)
 			return nil

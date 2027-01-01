@@ -19,7 +19,14 @@ colours are worked out only for lines that are shown.
 extensions as they are. JavaScript is run only for extensions that were tried here (see below), and is dropped
 when any other is unpacked. The registry is Open VSX, because Microsoft's marketplace is only for Microsoft's products; for the same reason `ms-*`
 extensions aren't copied when importing from VS Code. Each extension is marked Supported or Not supported:
-supported means that what it is mainly for works here, through its data or a language server.
+supported means that what it is mainly for works here, through its data or a language server. For one that isn't, the page
+offers a ticket on GitHub. The app only fills it in, and the browser shows it before anything is sent, so the app needs no
+GitHub account. It looks for an open ticket with the extension's name first, so that wishes gather in one place.
+
+**Claude fixes problems by naming changes, not by making them.** The card over the text (`code/src/fixes.rs`) runs `claude -p` once,
+without tools, MCP servers or project settings, and asks for a list of edits in a fixed shape. The app finds each edit's place in the text as it is by then, by whole lines,
+and leaves out an answer that doesn't fit. So text in a file can't get Claude to do anything but suggest edits to that file, and typing meanwhile does no harm.
+The card shows only if `claude auth status` says that somebody is signed in.
 
 **JavaScript extensions run on QuickJS**, a small engine written in C. The owner allowed that on 2026-12-29: C may be used
 inside, Node may not. V8, the engine inside Node, is faster but far bigger. The program starts itself a second time with a hidden

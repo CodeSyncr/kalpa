@@ -83,3 +83,25 @@ They are in `server/code/static`. Each choice has its reason:
 
 The button offers the download for the visitor's system; without the script it is the Mac's, and all of them are listed below.
 What the pages say comes from the signed lists, so they never name something that can't be installed.
+
+## The second design, at /v2 and /v2/code
+
+Reading this as: the same two pages, made calm enough to take in at a glance, for the same people.
+Dial: ENERGY 1 / RHYTHM 2 / MOTION 1
+
+The owner asked for pages as clean as zed.dev's. What we took from it is the restraint: one column, one ground, modest headings,
+the product first. They wait at /v2, kept out of search engines, until they take the first design's place.
+`server/site/static/v2.{html,css,js}` and `server/code/static/v2.html`; one style sheet and one script serve both.
+
+- **One column between two hairlines**, and hairlines between sections, so the page reads as one sheet. No panels, shadows or changes of ground.
+- **Paper for Kalpa, night for Kalpa Code**: the first is a light desktop, and the editor's own background is that blue.
+- **Rozha One, smaller**: the same voice at 64px and 40px at most.
+- **The character stands on the product's picture**: the tree on the desktop, Ketu on the editor. They look at the pointer and hop when pressed.
+- **A list that picks the picture** for things you look at, and **cells parted by hairlines** for things you look up.
+- **Amber** only on the one main action.
+- **The update demo** is the only other thing that moves, and only when asked. Nothing in it that `docs/gates/phase2.md` doesn't show.
+- **The desktop's pictures** come from `tools/shell-preview` at 3360 by 2100. They are the shell's own code drawn on a Mac, and the page says
+  they hold sample files. Take them again when the look changes.
+
+To put them in place: serve `v2.html` at `/` and `/code`, change the links from `/v2` to `/` and from `/v2/code` to `/code`, drop the
+`X-Robots-Tag`, give the new page the old one's `og:` tags, and restyle the extension pages, which still use `code.css`.

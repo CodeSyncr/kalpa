@@ -84,6 +84,44 @@ func TestPage(t *testing.T) {
 	}
 }
 
+// The second design. Kalpa Code's pictures on it come from the code package.
+func TestV2(t *testing.T) {
+	app := nimbus.New()
+	if err := (&Provider{}).Boot(app); err != nil {
+		t.Fatal(err)
+	}
+	get := func(p string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		app.Router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		return w
+	}
+	w := get("/v2")
+	page := w.Body.String()
+	if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "noindex" || !strings.Contains(page, "/recipe.toml") {
+		t.Fatalf("/v2: %d %v", w.Code, w.Header())
+	}
+	if get("/").Header().Get("X-Robots-Tag") != "" {
+		t.Error("the first page is hidden from search engines")
+	}
+	found := regexp.MustCompile(`/site/[a-z0-9.-]+`).FindAllString(page+get("/site/v2.css").Body.String(), -1)
+	if len(found) < 10 {
+		t.Errorf("only %d files", len(found))
+	}
+	for _, f := range found {
+		if g := get(f); g.Code != 200 || g.Header().Get("Content-Type") == "" {
+			t.Errorf("%s: %d", f, g.Code)
+		}
+	}
+	for _, m := range regexp.MustCompile(`href="#([^"]+)"`).FindAllStringSubmatch(page, -1) {
+		if !strings.Contains(page, `id="`+m[1]+`"`) {
+			t.Errorf("#%s goes nowhere", m[1])
+		}
+	}
+	if m := regexp.MustCompile(`<style|<script>|\s(?:style|on[a-z]+)="`).FindString(page); m != "" {
+		t.Errorf("%q does not work under the page's policy", m)
+	}
+}
+
 func TestParts(t *testing.T) {
 	var list []struct{ Name, Version, What, License, Path string }
 	if err := json.Unmarshal(parts, &list); err != nil || len(list) < 100 {

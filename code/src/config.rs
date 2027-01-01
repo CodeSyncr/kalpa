@@ -62,7 +62,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub const DEFAULTS: &str = r#"{"editor.autoClosingBrackets":"languageDefined","editor.bracketPairColorization.enabled":true,"editor.defaultFormatter":null,"editor.detectIndentation":true,"editor.fontFamily":"Geist Mono","editor.fontLigatures":true,
     "editor.fontSize":13,"editor.formatOnSave":false,"editor.insertSpaces":true,"editor.lineHeight":0,"editor.minimap.enabled":true,"editor.quickSuggestions":true,"editor.tabSize":4,"editor.wordWrap":"off",
     "files.autoSave":"off","files.autoSaveDelay":1000,"files.exclude":{"**/.git":true,"**/.svn":true,"**/.hg":true,"**/.DS_Store":true,"**/Thumbs.db":true},"files.insertFinalNewline":false,"files.trimTrailingWhitespace":false,
-    "extensions.autoUpdate":true,"kalpa.checkForUpdates":true,"kalpa.languageServers":true,"kalpa.offerLanguageTools":true,"kalpa.reduceMotion":false,"kalpa.voiceLanguage":"","task.saveBeforeRun":"always","terminal.integrated.fontSize":12,"workbench.colorTheme":"Kalpa Comet","workbench.iconTheme":"vs-seti"}"#;
+    "extensions.autoUpdate":true,"kalpa.checkForUpdates":true,"kalpa.languageServers":true,"kalpa.offerLanguageTools":true,"kalpa.problemsCard":true,"kalpa.reduceMotion":false,"kalpa.voiceLanguage":"","task.saveBeforeRun":"always","terminal.integrated.fontSize":12,"workbench.colorTheme":"Kalpa Comet","workbench.iconTheme":"vs-seti"}"#;
 
 pub struct Settings { pub map: Map<String, Value> }
 impl Global for Settings {}

@@ -98,7 +98,16 @@ What it wants to find again, such as folders you closed, is kept in `extension-d
 
 Commands of extensions are in the palette and can have shortcuts. Their settings go in `settings.json`, under the names they have in VS Code.
 
-Each extension has a badge, Supported or Not supported, in the list and on its page.
+Each extension has a badge, Supported or Not supported, in the list and on its page. **Ask for support**, on the page of one that isn't,
+opens a ticket for it on GitHub in your browser, for you to check and send. It has the extension's name and version, Kalpa Code's version
+and your system in it. GitHub is asked first whether there is a ticket for that extension, and then you get that one.
+
+## Fixing problems with Claude
+
+While Claude Code is signed in, a file with errors or warnings has a card at its top right. **Fix line** fixes one and **Fix all issues**
+fixes all of them, and one that is opened can be explained first. The changes are made in the open file, not saved, and one undo takes them back.
+Nothing is sent before a button is pressed. Then Claude gets the text of that file, or of a large one the part around the problems, and
+it counts toward your Claude usage. Claude can't use tools for this. `kalpa.problemsCard` turns the card off, and "Fix All Problems with Claude" is in the palette.
 
 ## Updates
 

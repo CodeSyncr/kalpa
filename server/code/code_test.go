@@ -47,6 +47,7 @@ func TestCode(t *testing.T) {
 
 	// Before anything is published.
 	has("/code", 200, "There is no download yet", "None are published yet")
+	has("/v2/code", 200, "There is no download yet", "None are published yet")
 	has("/code/v1/library.json", 404)
 
 	sum := strings.Repeat("ab", 32)
@@ -59,6 +60,10 @@ func TestCode(t *testing.T) {
 	has("/code", 200, "For &lt;b&gt;Dart", `href="/code/extensions/kalpa.flutter"`, "https://open-vsx.org/extension/a/b.c", "There is no download yet")
 	write("app.json", `{"version":"0.2.0","date":"2027-01-01","notes":["One <i>"],"disk":{"file":"K.dmg","sha256":"`+sum+`","size":1048577},"disk_for":"arm64","others":[{"os":"windows","kind":"exe","arch":"x86_64","file":"K.exe","sha256":"`+sum+`","size":5}]}`)
 	has("/code", 200, "Version 0.2.0, 2 MB", "Apple silicon", "One &lt;i&gt;", "1 January 2027", "/code/v1/files/"+sum+"/K.dmg", "/K.exe", "64-bit Windows")
+	has("/v2/code", 200, "Version 0.2.0, 2 MB", "One &lt;i&gt;", "/K.exe", "For &lt;b&gt;Dart", "https://open-vsx.org/extension/a/b.c", `src="/site/v2.js"`)
+	if get("/v2/code").Header().Get("X-Robots-Tag") != "noindex" {
+		t.Error("search engines may list the second design")
+	}
 	has("/code/extensions/kalpa.dart", 200, "<h2>Run</h2>", `href="kalpacode://extension/kalpa.dart"`, "a.zip")
 	if b := get("/code/extensions/kalpa.dart").Body.String(); strings.Contains(b, "<script") || strings.Contains(b, "javascript:") {
 		t.Error("a readme's own HTML got through")
