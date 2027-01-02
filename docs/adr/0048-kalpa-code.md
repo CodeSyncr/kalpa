@@ -219,3 +219,10 @@ nothing when nothing happens. Reduce motion stills it, and panels then change at
 - Windows is built on Linux with `cargo-xwin`. The toolkit wants its shaders from Microsoft's `fxc.exe`, so they are kept ready-made in
   `code/pc/shaders`, tied to the toolkit's source by its hash. `node.rs` needs Unix, so extensions that were allowed more don't run there.
 - Prettier's process holds 26 to 34 MB. Its results are the same as those of the real Node for nine kinds of files.
+- Zed's extensions come from the list that Zed's own editor uses (`api.zed.dev/extensions`). It needs no sign-in, but Zed doesn't document it
+  for others, and its terms forbid seeking access to non-public APIs. Ask Zed before a version with this list is released.
+- `zed.rs` turns a Zed package into a VS Code-style extension when it is installed, so the rest of the app knows one form only. Of 1,631
+  extensions found in the list in January 2027, 804 are only themes, icons or snippets. Of 190 packages tried, 183 could be converted; the others
+  held only languages or nothing. None of Zed's code is used.
+- Zed's languages (tree-sitter grammars) and language servers are WebAssembly. They would need a WebAssembly engine and a second way to
+  colour text beside TextMate.

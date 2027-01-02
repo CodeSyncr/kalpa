@@ -97,6 +97,7 @@ pub fn supported(id: &str, m: &Value) -> bool {
 #[derive(Clone, Default)]
 pub struct Facts { pub ok: Option<bool>, pub icon: Option<PathBuf> }
 pub fn look(f: &Found) -> Facts {
+    if crate::zed::theirs(&f.id) { return crate::zed::look(f); }
     if crate::library::known(&f.id).is_some() { return Facts { ok: Some(true), icon: None }; }
     Facts { icon: f.icon.as_ref().and_then(|u| picture(u, ICON).ok()).map(|p| p.0), ok: manifest(f).ok().map(|m| supported(&f.id, &m)) }
 }
@@ -111,6 +112,7 @@ pub struct Details { pub categories: Vec<String>, pub license: String, pub repo:
 fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect() }
 pub fn details(id: &str) -> anyhow::Result<Details> {
     if crate::library::ours(id) { return crate::library::details(id); }
+    if crate::zed::theirs(id) { return crate::zed::details(id); }
     let (ns, name) = id.split_once('.').filter(|_| safe_id(id)).ok_or_else(|| anyhow::anyhow!("a bad name"))?;
     let v: Value = serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/{ns}/{name}"), 4 << 20)?)?;
     let repo = v["repository"].as_str().unwrap_or("");
@@ -220,12 +222,13 @@ pub fn fetch(url: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
 /// What fits in Kalpa's own library, and then what the marketplace has. Either will do if the other can't be reached.
 pub fn search(query: &str) -> anyhow::Result<Vec<Found>> {
     let (mut own, rest) = std::thread::scope(|s| { let own = s.spawn(|| crate::library::search(query)); let rest = search_registry(query); (own.join().unwrap_or_default(), rest) });
-    match rest { Ok(v) => own.extend(v.into_iter().filter(|f| !crate::library::ours(&f.id))), Err(e) if own.is_empty() => return Err(e), Err(_) => {} }
+    match rest { Ok(v) => own.extend(v.into_iter().filter(|f| !crate::library::ours(&f.id) && !crate::zed::theirs(&f.id))), Err(e) if own.is_empty() => return Err(e), Err(_) => {} }
     Ok(own)
 }
 /// One by its name.
 pub fn find(id: &str) -> anyhow::Result<Found> {
     if crate::library::ours(id) { return crate::library::find(id); }
+    if crate::zed::theirs(id) { return crate::zed::find(id); }
     let (ns, name) = id.split_once('.').filter(|_| safe_id(id)).ok_or_else(|| anyhow::anyhow!("a bad name"))?;
     found(&serde_json::from_slice(&fetch(&format!("{REGISTRY}/api/{ns}/{name}"), 4 << 20)?)?).ok_or_else(|| anyhow::anyhow!("there is no {id}"))
 }
@@ -244,15 +247,12 @@ fn found(x: &Value) -> Option<Found> {
 pub fn manifest(f: &Found) -> anyhow::Result<Value> {
     Ok(serde_json::from_slice(&irosashi::jsonc_to_json(&fetch(&f.manifest_url, 4 << 20)?))?)
 }
-pub fn install(f: &Found) -> anyhow::Result<String> { if crate::library::ours(&f.id) { return crate::library::install(&f.id); } unpack(&fetch(&f.download, MAX_VSIX)?) }
+pub fn install(f: &Found) -> anyhow::Result<String> { if crate::library::ours(&f.id) { return crate::library::install(&f.id); } if crate::zed::theirs(&f.id) { return crate::zed::install(f); } unpack(&fetch(&f.download, MAX_VSIX)?) }
 
 /// Unpacks a .vsix (a zip) beside the others, then moves it into place.
 pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(vsix))?;
-    std::fs::create_dir_all(dir())?;
-    let tmp = dir().join(format!(".new-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let done = (|| {
+    place(|tmp| {
         let mut total = 0u64;
         let m: Value = zip.by_name("extension/package.json").ok().and_then(|f| { let mut v = vec![]; f.take(4 << 20).read_to_end(&mut v).ok()?; serde_json::from_slice(&irosashi::jsonc_to_json(&v)).ok() }).unwrap_or_default();
         let runs = support(&id_of(&m), &m) == Support::Runs;
@@ -269,6 +269,19 @@ pub fn unpack(vsix: &[u8]) -> anyhow::Result<String> {
             total += std::io::copy(&mut (&mut f).take(MAX_VSIX), &mut std::fs::File::create(to)?)?;
             anyhow::ensure!(total < 2 * MAX_VSIX, "the extension is too large");
         }
+        Ok(())
+    })
+}
+/// Has an extension written to a new folder, and only then puts it where the others are.
+pub fn place(write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(dir())?;
+    let tmp = dir().join(format!(".new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let done = (|| {
+        std::fs::create_dir_all(&tmp)?;
+        write(&tmp)?;
         let e = Extension::read(tmp.clone(), false).ok_or_else(|| anyhow::anyhow!("not an extension"))?;
         let id = e.id();
         anyhow::ensure!(safe_id(&id), "the extension has a bad name");

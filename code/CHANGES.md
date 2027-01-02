@@ -2,6 +2,12 @@
 
 The app shows the points of a version when it offers the update.
 
+## Next
+
+- Themes, file icons and snippets made for Zed can be installed, from a list of their own in the Extensions panel
+- "Fix all issues" asks Claude for fixes to the problems in a file, for you to check before they go in
+- "Ask for support" opens a GitHub ticket for an extension that doesn't run yet
+
 ## 0.3.1
 
 - A download that is cut short goes on from where it stopped, also after you close the app

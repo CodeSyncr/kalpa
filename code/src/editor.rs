@@ -451,7 +451,7 @@ fn unvisual(b: &Buffer, r: &Row, goal: usize, tab: usize) -> usize {
 fn load_snippets(cx: &App, lang: &str) -> Rc<Vec<(String, String, String)>> {
     let mut v = vec![];
     for e in &cx.global::<crate::extensions::Installed>().0 {
-        for s in e.contrib("snippets").iter().filter(|s| s["language"] == lang) {
+        for s in e.contrib("snippets").iter().filter(|s| s["language"] == lang || s["language"] == "*") {
             let Some(Value::Object(m)) = s["path"].as_str().and_then(|p| crate::config::read_jsonc(&e.dir.join(p))) else { continue };
             for (name, d) in m {
                 let body = match &d["body"] { Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"), Value::String(s) => s.clone(), _ => continue };

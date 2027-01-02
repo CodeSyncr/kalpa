@@ -65,6 +65,10 @@ Kalpa's library has Dart, Flutter, Lua, Markdown, Terraform and TOML. They have 
 language Kalpa Code runs. They are listed in the Extensions panel and at https://kalpa.nimbusgo.space/code, and are kept up to date
 (`extensions.autoUpdate`). How to make one is in [library/README.md](library/README.md).
 
+Extensions made for [Zed](https://zed.dev/extensions) have a list of their own: choose **Zed** under the search box. Their themes, file
+icons and snippets work, and are turned into the form that VS Code's have when you install them. Their languages and language servers
+are WebAssembly programs, which Kalpa Code doesn't run, so an extension that has only those says Not supported.
+
 | In the extension | Here |
 | --- | --- |
 | Color themes, file icons, snippets, grammars, language rules | Work |

@@ -511,13 +511,14 @@ impl Workspace {
         self.ext_job += 1;
         let job = self.ext_job;
         let q = self.ext_query.read(cx).text().trim().to_string();
-        if q.is_empty() { self.found.clear(); self.ext_busy = None; return cx.notify(); }
-        self.ext_busy = Some("Searching…".into());
+        let (zed, kind) = (self.zed.on, self.zed.kind);
+        if q.is_empty() && !zed { self.found.clear(); self.ext_busy = None; return cx.notify(); }
+        self.ext_busy = Some(if q.is_empty() { "Loading Zed's list…" } else { "Searching…" }.into());
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(350)).await;
+            cx.background_executor().timer(Duration::from_millis(if q.is_empty() { 0 } else { 350 })).await;
             if this.update(cx, |w, _| w.ext_job != job).unwrap_or(true) { return; }
-            let r = cx.background_spawn(async move { extensions::search(&q) }).await;
-            let _ = this.update(cx, |w, cx| if w.ext_job == job { w.ext_busy = match r { Ok(v) => { let e = v.is_empty(); w.found = v; w.look_up(job, cx); e.then(|| "Nothing found".into()) } Err(_) => Some("The marketplace can't be reached".into()) }; cx.notify(); });
+            let r = cx.background_spawn(async move { if zed { crate::zed::search(&q, kind) } else { extensions::search(&q) } }).await;
+            let _ = this.update(cx, |w, cx| if w.ext_job == job { w.ext_busy = match r { Ok(v) => { let e = v.is_empty(); w.found = v; if zed { w.zed_facts(); w.zed_top.scroll_to_item(0, ScrollStrategy::Top); } else { w.look_up(job, cx); } e.then(|| "Nothing found".into()) } Err(_) => { w.found.clear(); Some(if zed { "Zed's list can't be reached" } else { "The marketplace can't be reached" }.into()) } }; cx.notify(); });
         }).detach();
         cx.notify();
     }
@@ -534,6 +535,23 @@ impl Workspace {
                 let Ok(true) = this.update(cx, |w, cx| { w.facts.insert(id, r); cx.notify(); w.ext_job == job }) else { return };
             }).detach();
         }
+    }
+    /// Zed's list says by itself what most of them are.
+    fn zed_facts(&mut self) { for f in &self.found { if let Some(ok) = crate::zed::fits(&f.id) { self.facts.insert(f.id.clone(), extensions::Facts { ok: Some(ok), icon: None }); } } }
+    /// Looks into those on the screen that the list says nothing about.
+    fn zed_look(&mut self, r: Range<usize>, cx: &mut Context<Self>) {
+        for f in self.found.get(r).unwrap_or(&[]).to_vec() {
+            if self.facts.contains_key(&f.id) { continue; }
+            self.facts.insert(f.id.clone(), Default::default());
+            cx.spawn(async move |this, cx| { let id = f.id.clone(); let r = cx.background_spawn(async move { crate::zed::look(&f) }).await; let _ = this.update(cx, |w, cx| { w.facts.insert(id, r); cx.notify(); }); }).detach();
+        }
+    }
+    fn pick_list(&mut self, zed: bool, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if zed != self.zed.on { self.found.clear(); }
+        self.zed = crate::zed::Shelf { on: zed, kind };
+        self.ext_query.clone().update(cx, |e, cx| { e.placeholder = if zed { "Search Zed's extensions" } else { "Search the marketplace" }.into(); cx.notify(); });
+        window.focus(&self.ext_query.focus_handle(cx), cx);
+        self.find_extensions(cx);
     }
     /// What Kalpa's own library has, to show where nothing is searched for.
     pub fn look_at_library(&mut self, cx: &mut Context<Self>) {
@@ -608,31 +626,41 @@ impl Workspace {
         self.show(Tab::Extension(f), window, cx);
     }
     fn ext_side(&self, u: &Rc<Ui>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: if crate::library::ours(&e.id()) { "Kalpa".into() } else { e.text("publisher") }, about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new(), icon: None }).collect();
-        let asked = !self.ext_query.read(cx).text().trim().is_empty();
-        let list = if asked { self.found.clone() } else { mine };
+        let mine: Vec<Found> = cx.global::<Installed>().0.iter().filter(|e| !e.builtin).map(|e| Found { id: e.id(), name: e.name(), publisher: if crate::library::ours(&e.id()) { "Kalpa".into() } else if crate::zed::theirs(&e.id()) { e.text("author") } else { e.text("publisher") }, about: e.text("description"), downloads: 0, version: e.text("version"), manifest_url: String::new(), download: String::new(), icon: None }).collect();
+        let (zed, kind) = (self.zed.on, self.zed.kind);
+        let asked = zed || !self.ext_query.read(cx).text().trim().is_empty();
+        let list = if zed { vec![] } else if asked { self.found.clone() } else { mine };
         let none = list.is_empty() && !asked;
         // Under what is installed: what else Kalpa's library has.
         let own = list.len();
         let mut list = list;
         if !asked { list.extend(self.shelf.iter().filter(|f| Self::installed(&f.id, cx).is_none()).cloned()); }
+        let chip = |t: &'static str, on: bool, u: &Ui| { let (h, a) = (u.hover, u.active); div().id(t).px(px(9.)).py(px(3.)).rounded(px(12.)).border_1().border_color(if on { u.accent } else { u.input_border }).text_size(px(12.)).when(on, |d| d.bg(a)).when(!on, |d| d.hover(move |s| s.bg(h))).child(t) };
+        let half = |t: &'static str, on: bool, u: &Ui| { let h = u.hover; div().id(t).flex_1().flex().justify_center().py(px(4.)).rounded(px(5.)).text_size(px(12.)).map(|d| if on { d.bg(u.active).text_color(u.active_fg).font_weight(FontWeight::MEDIUM) } else { d.text_color(u.dim).hover(move |s| s.bg(h)) }).child(t) };
         div().size_full().flex().flex_col().child(self.head("Extensions", u).child(button("vi", "cloud-download", "Import from VS Code", u).on_click(|_, w, cx| w.dispatch_action(Box::new(ImportVsCode), cx))).child(button("vx", "package", "Install from a .vsix file", u).on_click(|_, w, cx| w.dispatch_action(Box::new(InstallVsix), cx))))
-            .child(div().px(px(12.)).pb(px(8.)).flex().flex_col().gap(px(8.)).child(boxed(&self.ext_query, u)).when_some(self.ext_busy.clone(), |d, t| d.child(div().text_size(px(12.)).text_color(u.dim).child(SharedString::from(t))))
-                .when(!asked, |d| d.child(div().flex().gap(px(6.)).children(["Themes", "Icons", "Snippets"].map(|t| div().id(t).px(px(9.)).py(px(3.)).rounded(px(12.)).border_1().border_color(u.input_border).text_size(px(12.)).hover(|s| s.bg(u.hover)).child(t).on_click(cx.listener(move |w, _, _, cx| { let q = match t { "Icons" => "icon theme", "Themes" => "theme", _ => "snippets" }; w.ext_query.clone().update(cx, |e, cx| e.set_text(q, cx)); w.find_extensions(cx); })))))))
+            .child(div().px(px(12.)).pb(px(8.)).flex().flex_col().gap(px(8.)).child(boxed(&self.ext_query, u))
+                .child(div().flex().gap(px(2.)).p(px(2.)).rounded(px(7.)).border_1().border_color(u.input_border).child(half("VS Code", !zed, u).on_click(cx.listener(|w, _, window, cx| if w.zed.on { w.pick_list(false, "", window, cx) }))).child(half("Zed", zed, u).on_click(cx.listener(|w, _, window, cx| if !w.zed.on { w.pick_list(true, "", window, cx) }))))
+                .when(zed, |d| d.child(div().flex().flex_wrap().gap(px(6.)).children([("All", ""), ("Themes", "themes"), ("Icons", "icon-themes"), ("Snippets", "snippets")].map(|(t, k)| chip(t, k == kind, u).on_click(cx.listener(move |w, _, window, cx| w.pick_list(true, k, window, cx)))))))
+                .when_some(self.ext_busy.clone(), |d, t| d.child(div().text_size(px(12.)).text_color(u.dim).child(SharedString::from(t))))
+                .when(!asked, |d| d.child(div().flex().gap(px(6.)).children(["Themes", "Icons", "Snippets"].map(|t| chip(t, false, u).on_click(cx.listener(move |w, _, _, cx| { let q = match t { "Icons" => "icon theme", "Themes" => "theme", _ => "snippets" }; w.ext_query.clone().update(cx, |e, cx| e.set_text(q, cx)); w.find_extensions(cx); })))))))
             .when(none, |d| d.child(div().px(px(16.)).text_size(px(12.5)).text_color(u.dim).child("Nothing is installed yet. VS Code extensions with themes, icons, snippets or languages work here, and so do some that run code. A badge says which.")))
-            .child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().flat_map(|(i, f)| {
+            .when(zed, |d| d.child(uniform_list("zed", self.found.len(), cx.processor(|w: &mut Self, r: Range<usize>, _, cx| { let u = ui(cx); w.zed_look(r.clone(), cx); r.filter_map(|i| { let f = w.found.get(i)?.clone(); Some(w.ext_row(i, f, true, &u, cx)) }).collect::<Vec<_>>() })).track_scroll(&self.zed_top).flex_1().min_h_0().px(px(6.))))
+            .when(!zed, |d| d.child(div().id("exts").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).children(list.into_iter().enumerate().flat_map(|(i, f)| {
                 let title = (i == own && !asked).then(|| div().px(px(8.)).pt(px(14.)).pb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(u.dim).child("From Kalpa's library").into_any_element());
-                let has = Self::installed(&f.id, cx).is_some();
-                let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
-                let (g, h, k, t) = (f.clone(), f.clone(), f.clone(), f.clone());
-                let row = div().id(("ext", i)).flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
-                        .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(icon("cloud-download", 11., u.dim)).child(SharedString::from(count(f.downloads)))))
-                        .child(div().flex().items_center().h(px(22.)).children(ok.map(|ok| verdict(ok, u))).child(div().flex_1()).when(!has && ok == Some(true) && !matches!(extensions::support(&f.id, &Value::Null), Support::Server(..)), |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child("Installed")))))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, t, id) = (k.clone(), t.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).when(ok == Some(false), |m| m.add("Ask for Support on GitHub", move |w, _, cx| w.ask_for(t.clone(), cx))).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
-                    .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)));
-                title.into_iter().chain([row.into_any_element()])
-            })))
+                title.into_iter().chain([self.ext_row(i, f, asked, u, cx)])
+            }))))
+    }
+    fn ext_row(&self, i: usize, f: Found, asked: bool, u: &Rc<Ui>, cx: &mut Context<Self>) -> AnyElement {
+        let has = Self::installed(&f.id, cx).is_some();
+        let ok = self.facts.get(&f.id.to_lowercase()).and_then(|x| x.ok);
+        let (g, h, k, t) = (f.clone(), f.clone(), f.clone(), f.clone());
+        let row = div().id(("ext", i)).w_full().flex().gap(px(10.)).p(px(8.)).rounded(px(8.)).hover(|s| s.bg(u.hover)).child(self.tile(&f.id, &f.name, 40., u))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().font_weight(FontWeight::MEDIUM).child(SharedString::from(f.name.clone()))).child(div().truncate().text_size(px(12.)).text_color(u.dim).child(SharedString::from(f.about.clone())))
+                .child(div().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(u.dim).child(div().flex_1().min_w_0().truncate().child(SharedString::from(f.publisher.clone()))).when(f.downloads > 0, |d| d.child(icon("cloud-download", 11., u.dim)).child(SharedString::from(count(f.downloads)))))
+                .child(div().flex().items_center().h(px(22.)).children(ok.map(|ok| verdict(ok, u))).child(div().flex_1()).when(!has && ok == Some(true) && !matches!(extensions::support(&f.id, &Value::Null), Support::Server(..)), |d| d.child(text_button("i", "Install", true, u).h(px(20.)).px(px(8.)).text_size(px(11.5)).on_click(cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.install(g.clone(), cx) })))).when(has && asked, |d| d.child(div().text_size(px(11.5)).text_color(u.dim).child("Installed")))))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |w, e: &MouseDownEvent, window, cx| { let (a, t, id) = (k.clone(), t.clone(), k.id.clone()); let m = Items::default().add("Show Details", move |w, window, cx| w.show_extension(a.clone(), window, cx)).when(ok == Some(false), |m| m.add("Ask for Support on GitHub", move |w, _, cx| w.ask_for(t.clone(), cx))).copy("Copy Extension ID", k.id.clone()).when(has, |m| m.line().add("Uninstall", move |w, _, cx| w.uninstall(&id, cx))); w.open_menu(e.position, m, window, cx); }))
+            .on_click(cx.listener(move |w, _, window, cx| w.show_extension(h.clone(), window, cx)));
+        row.into_any_element()
     }
     fn tile(&self, id: &str, name: &str, size: f32, u: &Ui) -> AnyElement {
         if let Some(p) = self.facts.get(&id.to_lowercase()).and_then(|f| f.icon.clone()) { return img(p).flex_none().size(px(size)).object_fit(ObjectFit::Contain).into_any_element(); }
@@ -654,7 +682,7 @@ impl Workspace {
         let link = |id: &'static str, t: &'static str, url: String| div().id(id).text_color(u.link).cursor_pointer().hover(|s| s.underline()).child(t).on_click(move |_, _, cx| cx.open_url(&url));
         let fact = |k: &'static str, v: String| (!v.is_empty()).then(|| div().flex().gap(px(10.)).child(div().w(px(82.)).flex_none().text_color(u.dim).child(k)).child(div().flex_1().min_w_0().child(SharedString::from(v))));
         let own = crate::library::ours(&f.id);
-        let (site, registry) = if own { ("Web page", format!("{}/extensions/{key}", crate::library::SITE)) } else { ("Open VSX page", f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{a}/{b}")).unwrap_or_default()) };
+        let (site, registry) = if crate::zed::theirs(&f.id) { ("Zed page", crate::zed::page(&f.id)) } else if own { ("Web page", format!("{}/extensions/{key}", crate::library::SITE)) } else { ("Open VSX page", f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{a}/{b}")).unwrap_or_default()) };
         let fresh = (mine.is_some() && crate::library::stale(&f.id)).then(|| f.clone());
         let readme: Vec<AnyElement> = match d {
             None => vec![div().text_color(u.dim).child("Loading details…").into_any_element()],

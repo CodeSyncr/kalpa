@@ -14,7 +14,7 @@ fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"
 /// A new ticket with everything filled in but what the extension is wanted for.
 pub fn new(f: &Found) -> String {
     let name: String = f.name.chars().filter(|c| !c.is_control()).take(100).collect();
-    let page = f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{}/{}", enc(a), enc(b))).unwrap_or_default();
+    let page = if crate::zed::theirs(&f.id) { crate::zed::page(&f.id) } else { f.id.split_once('.').map(|(a, b)| format!("https://open-vsx.org/extension/{}/{}", enc(a), enc(b))).unwrap_or_default() };
     let version: String = f.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-+".contains(*c)).take(40).collect();
     let system = match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", "linux" => "Linux", o => o };
     let body = format!("**What I use this extension for:**\n\n\n\n---\nExtension: `{}` {version}\nPage: {page}\nKalpa Code: {} on {system} ({})\n", f.id, env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);

@@ -77,7 +77,9 @@ pub fn file_icon(cx: &App, name: &str, folder: Option<bool>) -> AnyElement {
     let u = ui(cx);
     let set = cx.global::<FileIcons>();
     if let Some(open) = folder && set.font { return icon(if open { "chevron-down" } else { "chevron-right" }, 14., u.dim).into_any_element(); }
-    let Some(key) = set.key(!u.dark, name, folder) else { return icon("file", 14., u.dim).into_any_element() };
+    let Some(key) = set.key(!u.dark, name, folder) else {
+        if let Some(open) = folder { return icon(if open { "folder-opened" } else { "folder" }, 14., u.dim).into_any_element(); }
+        return icon("file", 14., u.dim).into_any_element() };
     let def = &set.doc["iconDefinitions"][key];
     if let Some(p) = def["iconPath"].as_str() {
         return img(set.dir.join(p)).flex_none().size(px(16.)).into_any_element();
